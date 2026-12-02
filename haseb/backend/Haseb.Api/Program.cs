@@ -67,8 +67,10 @@ app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
 
 app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
 {
-    if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0)
-        return Results.BadRequest(new { error = "کد، نام و قیمت معتبر الزامی است." });
+    if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0
+        || input.Code.Trim().Length > 50 || input.Name.Trim().Length > 200
+        || (input.Category?.Length ?? 0) > 100 || (input.Unit?.Length ?? 0) > 30)
+        return Results.BadRequest(new { error = "کد، نام، گروه، واحد یا قیمت کالا معتبر نیست؛ طول فیلدها را بررسی کنید." });
 
     var normalizedCode = input.Code.Trim();
     if (await db.Products.AnyAsync(p => p.Code == normalizedCode))
@@ -93,8 +95,10 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
 {
     var product = await db.Products.FindAsync(id);
     if (product is null) return Results.NotFound();
-    if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0)
-        return Results.BadRequest(new { error = "اطلاعات کالا معتبر نیست." });
+    if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0
+        || input.Code.Trim().Length > 50 || input.Name.Trim().Length > 200
+        || (input.Category?.Length ?? 0) > 100 || (input.Unit?.Length ?? 0) > 30)
+        return Results.BadRequest(new { error = "اطلاعات کالا معتبر نیست؛ طول کد، نام، گروه و واحد را بررسی کنید." });
 
     var normalizedCode = input.Code.Trim();
     if (await db.Products.AnyAsync(p => p.Code == normalizedCode && p.Id != id))
