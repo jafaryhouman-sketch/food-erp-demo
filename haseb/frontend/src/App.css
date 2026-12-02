@@ -113,3 +113,6 @@ tbody tr:last-child td { border-bottom: 0; }
   .table-heading { align-items: flex-start; flex-direction: column; padding: 16px; }
   .table-actions, .search-box { width: 100%; }
 }
+
+.connection-error { color: #c44747; display: flex; align-items: center; gap: 7px; }
+.connection-error i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; background: #d44c4c; }
