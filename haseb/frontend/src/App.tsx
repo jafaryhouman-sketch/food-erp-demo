@@ -44,14 +44,19 @@ export default function App() {
   const [apiConnected, setApiConnected] = useState<boolean | null>(null)
 
   async function loadProducts() {
-    const response = await fetch('/api/v1/products')
-    if (!response.ok) {
+    try {
+      const response = await fetch('/api/v1/products')
+      if (!response.ok) {
+        setApiConnected(false)
+        throw new Error('دریافت فهرست کالاها ناموفق بود.')
+      }
+      const data = (await response.json()) as Product[]
+      setProducts(data)
+      setApiConnected(true)
+    } catch (err) {
       setApiConnected(false)
-      throw new Error('دریافت فهرست کالاها ناموفق بود.')
+      throw err
     }
-    const data = (await response.json()) as Product[]
-    setProducts(data)
-    setApiConnected(true)
   }
 
   useEffect(() => {
