@@ -181,6 +181,9 @@ app.MapPost("/api/v1/inventory/movements", async (
     if (input.ProductId <= 0 || input.Quantity <= 0)
         return Results.BadRequest(new { error = "شناسه کالا و مقدار باید معتبر و مثبت باشند." });
 
+    if ((input.Description?.Trim().Length ?? 0) > 500)
+        return Results.BadRequest(new { error = "شرح گردش نمی‌تواند بیشتر از ۵۰۰ نویسه باشد." });
+
     var type = input.Type?.Trim().ToLowerInvariant();
     if (type is not ("in" or "out"))
         return Results.BadRequest(new { error = "نوع گردش باید in یا out باشد." });
