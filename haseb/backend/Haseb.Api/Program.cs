@@ -233,6 +233,24 @@ app.MapPost("/api/v1/inventory/movements", async (
     });
 });
 
+// تاریخچه سراسری گردش انبار؛ جدیدترین ۲۰۰ رویداد
+app.MapGet("/api/v1/inventory/movements", async (HasebDbContext db) =>
+{
+    var movements = await db.StockMovements.AsNoTracking()
+        .OrderByDescending(m => m.CreatedAt)
+        .ThenByDescending(m => m.Id)
+        .Take(200)
+        .Select(m => new
+        {
+            m.Id, m.ProductId, productName = m.Product!.Name, productCode = m.Product.Code,
+            m.Type, m.Quantity, m.BalanceAfter, m.Description, m.CreatedAt,
+            unit = m.Product.Unit
+        })
+        .ToListAsync();
+
+    return Results.Ok(movements);
+});
+
 // تاریخچه گردش یک کالا
 app.MapGet("/api/v1/inventory/{productId:int}/movements", async (
     int productId, HasebDbContext db) =>
