@@ -70,7 +70,8 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
     if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0)
         return Results.BadRequest(new { error = "کد، نام و قیمت معتبر الزامی است." });
 
-    if (await db.Products.AnyAsync(p => p.Code == input.Code))
+    var normalizedCode = input.Code.Trim();
+    if (await db.Products.AnyAsync(p => p.Code == normalizedCode))
         return Results.Conflict(new { error = "کد کالا تکراری است." });
 
     var product = new Product
@@ -95,7 +96,8 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
     if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0)
         return Results.BadRequest(new { error = "اطلاعات کالا معتبر نیست." });
 
-    if (await db.Products.AnyAsync(p => p.Code == input.Code && p.Id != id))
+    var normalizedCode = input.Code.Trim();
+    if (await db.Products.AnyAsync(p => p.Code == normalizedCode && p.Id != id))
         return Results.Conflict(new { error = "کد کالا تکراری است." });
 
     product.Code = input.Code.Trim();
