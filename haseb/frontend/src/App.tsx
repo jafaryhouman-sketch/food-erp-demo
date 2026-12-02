@@ -11,6 +11,9 @@ type Product = {
   isActive: boolean
 }
 
+type InventoryRow = { productId: number; code: string; name: string; category: string; unit: string; quantity: number; minimumQuantity: number; isLowStock: boolean }
+type Movement = { id: number; productId: number; productName: string; productCode: string; type: string; quantity: number; balanceAfter: number; description?: string; createdAt: string; unit: string }
+
 type ProductForm = {
   code: string
   name: string
@@ -34,6 +37,14 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
+  const [activePage, setActivePage] = useState<'products' | 'inventory'>('products')
+  const [inventory, setInventory] = useState<InventoryRow[]>([])
+  const [movements, setMovements] = useState<Movement[]>([])
+  const [movementProductId, setMovementProductId] = useState('')
+  const [movementType, setMovementType] = useState<'in' | 'out'>('in')
+  const [movementQuantity, setMovementQuantity] = useState('')
+  const [movementDescription, setMovementDescription] = useState('')
+  const [movementSaving, setMovementSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -57,6 +68,39 @@ export default function App() {
       setApiConnected(false)
       throw err
     }
+  }
+
+  async function loadInventory() {
+    const [stockResponse, movementResponse] = await Promise.all([
+      fetch('/api/v1/inventory'), fetch('/api/v1/inventory/movements'),
+    ])
+    if (!stockResponse.ok || !movementResponse.ok) throw new Error('دریافت اطلاعات انبار ناموفق بود.')
+    setInventory(await stockResponse.json())
+    setMovements(await movementResponse.json())
+  }
+
+  async function saveMovement(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const quantity = Number(movementQuantity)
+    if (!movementProductId || !Number.isFinite(quantity) || quantity <= 0) {
+      setError('کالا و مقدار مثبت را وارد کنید.')
+      return
+    }
+    setMovementSaving(true)
+    setError('')
+    try {
+      const response = await fetch('/api/v1/inventory/movements', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: Number(movementProductId), type: movementType, quantity, description: movementDescription }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ثبت گردش انبار ناموفق بود.')
+      setMovementQuantity('')
+      setMovementDescription('')
+      await loadInventory()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ثبت گردش')
+    } finally { setMovementSaving(false) }
   }
 
   useEffect(() => {
@@ -162,8 +206,8 @@ export default function App() {
         <nav className="navigation">
           <div className="nav-item"><span>▦</span> نمای کلی</div>
           <div className="nav-item"><span>↗</span> فروش و سفارش‌ها</div>
-          <div className="nav-item selected"><span>▤</span> کالاها و خدمات</div>
-          <div className="nav-item"><span>▣</span> انبار و موجودی</div>
+          <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>
+          <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>
           <div className="nav-item"><span>♧</span> مشتریان</div>
           <div className="nav-item"><span>⇄</span> تأمین‌کنندگان</div>
           <div className="nav-item"><span>◫</span> گزارش‌ها</div>
@@ -188,7 +232,7 @@ export default function App() {
           </div>
         </header>
 
-        <section className="page-content">
+        {activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>
@@ -292,7 +336,28 @@ export default function App() {
               <span className={apiConnected ? "connected" : "connection-error"}><i /> {apiConnected === null ? "در حال بررسی اتصال" : apiConnected ? "اتصال به سامانه برقرار است" : "اتصال به سامانه برقرار نیست"}</span>
             </div>
           </section>
+        </section> : <section className="page-content">
+        <div className="page-heading"><div><div className="eyebrow">مدیریت انبار</div><h1>انبار و موجودی</h1><p>موجودی لحظه‌ای، هشدار کمبود و ثبت ورود یا خروج کالا.</p></div></div>
+        {error && <div className="alert">{error}</div>}
+        <section className="stats-grid">
+          <article className="stat-card"><div className="stat-icon violet">▣</div><div><span>اقلام انبار</span><strong>{money(inventory.length)}</strong></div></article>
+          <article className="stat-card"><div className="stat-icon orange">!</div><div><span>کمبود موجودی</span><strong>{money(inventory.filter(x => x.isLowStock).length)}</strong></div></article>
+          <article className="stat-card"><div className="stat-icon green">↻</div><div><span>گردش‌های اخیر</span><strong>{money(movements.length)}</strong></div></article>
         </section>
+        <section className="table-card"><div className="table-heading"><div><h2>ثبت ورود / خروج</h2><span>ثبت گردش، موجودی را به‌روزرسانی می‌کند.</span></div></div>
+          <form className="inventory-form" onSubmit={saveMovement}>
+            <label>کالا<select required value={movementProductId} onChange={e => setMovementProductId(e.target.value)}><option value="">انتخاب کالا</option>{products.filter(p=>p.isActive).map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></label>
+            <label>نوع گردش<select value={movementType} onChange={e=>setMovementType(e.target.value as 'in'|'out')}><option value="in">ورود به انبار</option><option value="out">خروج از انبار</option></select></label>
+            <label>مقدار<input required type="number" min="0.001" step="0.001" value={movementQuantity} onChange={e=>setMovementQuantity(e.target.value)} /></label>
+            <label>شرح<input maxLength={500} value={movementDescription} onChange={e=>setMovementDescription(e.target.value)} placeholder="اختیاری" /></label>
+            <button className="primary-button" disabled={movementSaving}>{movementSaving ? 'در حال ثبت…' : 'ثبت گردش'}</button>
+          </form>
+        </section>
+        <section className="table-card"><div className="table-heading"><div><h2>وضعیت موجودی</h2><span>موجودی کمتر یا مساوی حداقل، هشدار محسوب می‌شود.</span></div><button className="refresh-button" onClick={()=>{setLoading(true);loadInventory().catch((err:Error)=>setError(err.message)).finally(()=>setLoading(false))}}>↻</button></div>
+          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی</th><th>حداقل</th><th>واحد</th><th>وضعیت</th></tr></thead><tbody>{loading ? <tr><td colSpan={7} className="empty-state">در حال دریافت…</td></tr> : inventory.map(row=><tr key={row.productId}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td></tr>)}</tbody></table></div>
+        </section>
+        <section className="table-card"><div className="table-heading"><div><h2>آخرین گردش‌های انبار</h2><span>تا ۲۰۰ رویداد اخیر</span></div></div><div className="table-wrap"><table><thead><tr><th>زمان</th><th>کد کالا</th><th>کالا</th><th>نوع</th><th>مقدار</th><th>مانده</th><th>شرح</th></tr></thead><tbody>{movements.map(m=><tr key={m.id}><td>{new Date(m.createdAt).toLocaleString('fa-IR')}</td><td>{m.productCode}</td><td>{m.productName}</td><td>{m.type==='in'?'ورود':'خروج'}</td><td>{money(m.quantity)} {m.unit}</td><td>{money(m.balanceAfter)} {m.unit}</td><td>{m.description||'—'}</td></tr>)}</tbody></table></div></section>
+      </section>}
       </main>
 
       {modalOpen && (
