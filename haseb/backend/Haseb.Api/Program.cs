@@ -257,20 +257,27 @@ app.MapGet("/api/v1/inventory/{productId:int}/movements", async (
 // هشدار کالاهای زیر حداقل موجودی
 app.MapGet("/api/v1/inventory/low-stock", async (HasebDbContext db) =>
 {
-    var result = await db.Inventories.AsNoTracking()
-        .Include(i => i.Product)
-        .Where(i => i.Product != null && i.Quantity <= i.MinimumQuantity)
-        .OrderBy(i => i.Quantity)
-        .Select(i => new
+    // کالاهای فعال بدون رکورد موجودی نیز در نمای موجودی با مقدار صفر نمایش داده می‌شوند.
+    // این endpoint باید همان منطق را داشته باشد تا هشدار کمبود موجودی ناقص نباشد.
+    var inventory = await db.Products.AsNoTracking()
+        .Where(p => p.IsActive)
+        .Select(p => new
         {
-            i.ProductId,
-            productName = i.Product!.Name,
-            code = i.Product!.Code,
-            i.Quantity,
-            i.MinimumQuantity,
-            unit = i.Product!.Unit
+            productId = p.Id,
+            productName = p.Name,
+            code = p.Code,
+            quantity = db.Inventories.Where(i => i.ProductId == p.Id)
+                .Select(i => (decimal?)i.Quantity).FirstOrDefault() ?? 0,
+            minimumQuantity = db.Inventories.Where(i => i.ProductId == p.Id)
+                .Select(i => (decimal?)i.MinimumQuantity).FirstOrDefault() ?? 0,
+            unit = p.Unit
         })
         .ToListAsync();
+
+    var result = inventory
+        .Where(i => i.quantity <= i.minimumQuantity)
+        .OrderBy(i => i.quantity)
+        .ToList();
 
     return Results.Ok(result);
 });
