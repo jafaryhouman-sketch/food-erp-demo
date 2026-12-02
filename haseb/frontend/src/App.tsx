@@ -41,12 +41,17 @@ export default function App() {
   const [editingId, setEditingId] = useState<number | null>(null)
   const [form, setForm] = useState<ProductForm>(emptyForm)
   const [saving, setSaving] = useState(false)
+  const [apiConnected, setApiConnected] = useState<boolean | null>(null)
 
   async function loadProducts() {
     const response = await fetch('/api/v1/products')
-    if (!response.ok) throw new Error('دریافت فهرست کالاها ناموفق بود.')
+    if (!response.ok) {
+      setApiConnected(false)
+      throw new Error('دریافت فهرست کالاها ناموفق بود.')
+    }
     const data = (await response.json()) as Product[]
     setProducts(data)
+    setApiConnected(true)
   }
 
   useEffect(() => {
@@ -279,7 +284,7 @@ export default function App() {
             </div>
             <div className="table-footer">
               <span>نمایش {money(filteredProducts.length)} از {money(products.length)} کالا</span>
-              <span className="connected"><i /> اتصال به سامانه برقرار است</span>
+              <span className={apiConnected ? "connected" : "connection-error"}><i /> {apiConnected === null ? "در حال بررسی اتصال" : apiConnected ? "اتصال به سامانه برقرار است" : "اتصال به سامانه برقرار نیست"}</span>
             </div>
           </section>
         </section>
