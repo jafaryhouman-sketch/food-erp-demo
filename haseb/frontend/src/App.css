@@ -126,3 +126,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .inventory-form .primary-button { min-height: 42px; justify-content: center; }
 @media (max-width: 900px) { .inventory-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .inventory-form { grid-template-columns: 1fr; } }
+
+.minimum-editor { display: flex; align-items: center; gap: 6px; min-width: 150px; }
+.minimum-editor input { width: 82px; min-width: 0; padding: 7px; border: 1px solid var(--border, #e4e7ec); border-radius: 7px; font: inherit; }
+.minimum-editor .text-button { white-space: nowrap; }
