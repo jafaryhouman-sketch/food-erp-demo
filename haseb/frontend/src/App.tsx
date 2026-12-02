@@ -45,6 +45,7 @@ export default function App() {
   const [movementQuantity, setMovementQuantity] = useState('')
   const [movementDescription, setMovementDescription] = useState('')
   const [movementSaving, setMovementSaving] = useState(false)
+  const [minimumDrafts, setMinimumDrafts] = useState<Record<number, string>>({})
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -77,6 +78,28 @@ export default function App() {
     if (!stockResponse.ok || !movementResponse.ok) throw new Error('دریافت اطلاعات انبار ناموفق بود.')
     setInventory(await stockResponse.json())
     setMovements(await movementResponse.json())
+  }
+
+  async function saveMinimum(productId: number, current: number) {
+    const raw = minimumDrafts[productId] ?? String(current)
+    const minimumQuantity = Number(raw)
+    if (!Number.isFinite(minimumQuantity) || minimumQuantity < 0) {
+      setError('حداقل موجودی باید صفر یا بیشتر باشد.')
+      return
+    }
+    setError('')
+    try {
+      const response = await fetch(`/api/v1/inventory/${productId}/minimum`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ minimumQuantity }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ذخیره حداقل موجودی ناموفق بود.')
+      setMinimumDrafts(previous => { const next = { ...previous }; delete next[productId]; return next })
+      await loadInventory()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ذخیره حداقل موجودی')
+    }
   }
 
   async function saveMovement(event: React.FormEvent<HTMLFormElement>) {
@@ -354,7 +377,7 @@ export default function App() {
           </form>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>وضعیت موجودی</h2><span>موجودی کمتر یا مساوی حداقل، هشدار محسوب می‌شود.</span></div><button className="refresh-button" onClick={()=>{setLoading(true);loadInventory().catch((err:Error)=>setError(err.message)).finally(()=>setLoading(false))}}>↻</button></div>
-          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی</th><th>حداقل</th><th>واحد</th><th>وضعیت</th></tr></thead><tbody>{loading ? <tr><td colSpan={7} className="empty-state">در حال دریافت…</td></tr> : inventory.map(row=><tr key={row.productId}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={8} className="empty-state">در حال دریافت…</td></tr> : inventory.map(row=><tr key={row.productId}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/><button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button></div></td></tr>)}</tbody></table></div>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>آخرین گردش‌های انبار</h2><span>تا ۲۰۰ رویداد اخیر</span></div></div><div className="table-wrap"><table><thead><tr><th>زمان</th><th>کد کالا</th><th>کالا</th><th>نوع</th><th>مقدار</th><th>مانده</th><th>شرح</th></tr></thead><tbody>{movements.map(m=><tr key={m.id}><td>{new Date(m.createdAt).toLocaleString('fa-IR')}</td><td>{m.productCode}</td><td>{m.productName}</td><td>{m.type==='in'?'ورود':'خروج'}</td><td>{money(m.quantity)} {m.unit}</td><td>{money(m.balanceAfter)} {m.unit}</td><td>{m.description||'—'}</td></tr>)}</tbody></table></div></section>
       </section>}
