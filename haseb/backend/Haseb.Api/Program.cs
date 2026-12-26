@@ -72,14 +72,19 @@ if (salesSettings.MaxDiscountPercent is < 0 or > 100
 // purchasing-suppliers-fa بخش ۶):
 //   Purchasing:TaxRatePercent           نرخ مالیات خرید، پیش‌فرض ۱۰٪
 //   Purchasing:DefaultPaymentTermsDays  مهلت پرداخت پیش‌فرض تأمین‌کننده، پیش‌فرض ۳۰ روز
+//   Purchasing:InvoicePriceTolerancePercent  تلرانس مغایرت بهای فاکتور خرید، پیش‌فرض ۲٪
 var purchasingSettings = new PurchasingSettings(
     builder.Configuration.GetValue("Purchasing:TaxRatePercent", 10m),
-    builder.Configuration.GetValue("Purchasing:DefaultPaymentTermsDays", 30));
+    builder.Configuration.GetValue("Purchasing:DefaultPaymentTermsDays", 30),
+    builder.Configuration.GetValue(
+        "Purchasing:InvoicePriceTolerancePercent", 2m));
 if (purchasingSettings.TaxRatePercent is < 0 or > 100
     || purchasingSettings.DefaultPaymentTermsDays is < 0
-        or > PurchasingService.MaxPaymentTermsDays)
+        or > PurchasingService.MaxPaymentTermsDays
+    || purchasingSettings.InvoicePriceTolerancePercent is < 0 or > 100)
     throw new InvalidOperationException(
-        "تنظیمات خرید معتبر نیست؛ Purchasing:TaxRatePercent باید بین ۰ تا ۱۰۰ و " +
+        "تنظیمات خرید معتبر نیست؛ Purchasing:TaxRatePercent و " +
+        "Purchasing:InvoicePriceTolerancePercent باید بین ۰ تا ۱۰۰ و " +
         "Purchasing:DefaultPaymentTermsDays بین ۰ تا ۳۶۵ باشد.");
 
 // احراز هویت فاز A (سند طراحی docs/design/auth-roles-audit-fa.md):
@@ -302,7 +307,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -2444,6 +2449,10 @@ static IResult PurchasingError(PurchasingStatus status, string? error) => status
 {
     PurchasingStatus.NotFound => Results.NotFound(new { error }),
     PurchasingStatus.Conflict => Results.Conflict(new { error }),
+    // استثناهای خرید (بیش‌دریافت، رسید بدون سفارش، مقدار فاکتور بیشتر از
+    // دریافتی) بدون دسترسی ویژه ۴۰۳ فارسی می‌گیرند.
+    PurchasingStatus.Forbidden => Results.Json(
+        new { error, code = "forbidden" }, statusCode: 403),
     _ => Results.BadRequest(new { error })
 };
 
@@ -2749,6 +2758,294 @@ app.MapPost("/api/v1/purchase-orders/{id:int}/complete", async (
 }).RequirePermission("purchase-orders.complete");
 
 
+// رسید خرید و فاکتور خرید (فاز B خرید؛ سند طراحی بخش‌های ۲٫۳، ۲٫۴ و ۴).
+// رسید تنها راه ورود موجودی خرید است و فاکتور هنگام ثبت نهایی می‌شود؛
+// اصلاح فاکتور فقط با سند برگشتی است.
+static async Task<object> PurchaseReceiptBodyAsync(
+    HasebDbContext db, PurchaseReceipt r)
+{
+    var lineIds = r.Lines.Select(l => l.Id).ToList();
+    var invoiced = await db.PurchaseInvoiceLines.AsNoTracking()
+        .Where(l => l.PurchaseReceiptLineId != null
+            && lineIds.Contains(l.PurchaseReceiptLineId.Value)
+            && l.PurchaseInvoice!.DocumentType
+                == PurchaseInvoiceDocumentTypes.Invoice
+            && l.PurchaseInvoice.Status == PurchaseInvoiceStatuses.Finalized)
+        .GroupBy(l => l.PurchaseReceiptLineId!.Value)
+        .Select(g => new { Id = g.Key, Quantity = g.Sum(l => l.BaseQuantity) })
+        .ToDictionaryAsync(g => g.Id, g => g.Quantity);
+    return new
+    {
+        r.Id, r.ReceiptNumber, r.PurchaseOrderId,
+        orderNumber = r.PurchaseOrder?.OrderNumber,
+        r.SupplierId, supplierCode = r.Supplier?.Code,
+        supplierName = r.Supplier?.Name,
+        r.WarehouseId, warehouseName = r.Warehouse?.Name,
+        r.ReceiptDate, r.Notes, r.IsOverReceipt, r.OverReceiptReason,
+        r.WithoutOrderReason, r.CreatedByUserId, r.CreatedAt,
+        acceptedBaseQuantity = r.Lines.Sum(l => l.BaseQuantity),
+        rejectedBaseQuantity = r.Lines.Sum(l => l.RejectedBaseQuantity),
+        lines = r.Lines.OrderBy(l => l.SortOrder).ThenBy(l => l.Id)
+            .Select(l => new
+            {
+                l.Id, l.PurchaseOrderLineId, l.ProductId,
+                productCode = l.Product?.Code, productName = l.Product?.Name,
+                baseUnit = l.Product?.Unit,
+                trackBatch = l.Product?.TrackBatch,
+                trackExpiry = l.Product?.TrackExpiry,
+                l.Quantity, l.Unit, l.ConversionFactorToBase, l.BaseQuantity,
+                l.RejectedQuantity, l.RejectedBaseQuantity,
+                l.RejectedDisposition,
+                rejectedDispositionLabel =
+                    RejectedDispositions.Label(l.RejectedDisposition),
+                l.RejectionReason, l.QuarantineWarehouseId,
+                l.WarehouseId, warehouseName = l.Warehouse?.Name,
+                warehouseType = l.Warehouse?.Type,
+                l.StockBatchId, l.BatchCode, l.ProductionDate, l.ExpiryDate,
+                l.UnitCost, l.BaseUnitCost, l.OrderedBaseUnitCost,
+                l.CostVarianceAmount, l.StockMovementId,
+                l.RejectedStockMovementId,
+                invoicedBaseQuantity = invoiced.GetValueOrDefault(l.Id),
+                remainingToInvoiceBaseQuantity =
+                    l.BaseQuantity - invoiced.GetValueOrDefault(l.Id)
+            })
+    };
+}
+
+app.MapGet("/api/v1/purchase-receipts", async (
+    int? purchaseOrderId, int? supplierId, int? page, int? pageSize,
+    HasebDbContext db) =>
+{
+    var query = db.PurchaseReceipts.AsNoTracking()
+        .Include(r => r.Supplier).Include(r => r.Warehouse)
+        .Include(r => r.PurchaseOrder)
+        .Include(r => r.Lines).ThenInclude(l => l.Product)
+        .Include(r => r.Lines).ThenInclude(l => l.Warehouse)
+        .AsQueryable();
+    if (purchaseOrderId is not null)
+        query = query.Where(r => r.PurchaseOrderId == purchaseOrderId);
+    if (supplierId is not null)
+        query = query.Where(r => r.SupplierId == supplierId);
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var receipts = await query.OrderByDescending(r => r.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    var items = new List<object>();
+    foreach (var receipt in receipts)
+        items.Add(await PurchaseReceiptBodyAsync(db, receipt));
+    return Results.Ok(new
+    {
+        items, total, page = safePage, pageSize = safePageSize
+    });
+}).RequirePermission("purchase-receipts.view");
+
+app.MapGet("/api/v1/purchase-receipts/{id:int}", async (
+    int id, HasebDbContext db) =>
+{
+    var receipt = await PurchaseReceiptService.LoadReceiptAsync(db, id);
+    return receipt is null
+        ? Results.NotFound(new { error = "رسید خرید پیدا نشد." })
+        : Results.Ok(await PurchaseReceiptBodyAsync(db, receipt));
+}).RequirePermission("purchase-receipts.view");
+
+app.MapPost("/api/v1/purchase-receipts", async (
+    PurchaseReceiptInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchaseReceiptService.CreateAsync(db,
+        new PurchaseReceiptRequest(
+            input.PurchaseOrderId, input.SupplierId, input.WarehouseId,
+            input.ReceiptDate,
+            input.Lines?.Select(l => new PurchaseReceiptLineRequest(
+                l.PurchaseOrderLineId, l.ProductId, l.Quantity, l.Unit,
+                l.BatchCode, l.ProductionDate, l.ExpiryDate, l.UnitCost,
+                l.WarehouseId, l.RejectedQuantity, l.RejectedDisposition,
+                l.RejectionReason, l.QuarantineWarehouseId)).ToList(),
+            input.Notes, input.OverReceiptReason, input.WithoutOrderReason,
+            idempotencyKey),
+        actor: Actor(context));
+    if (result.Receipt is null
+        || result.Status is not (PurchasingStatus.Created
+            or PurchasingStatus.Replayed))
+        return PurchasingError(result.Status, result.Error);
+    var body = new
+    {
+        receipt = await PurchaseReceiptBodyAsync(db, result.Receipt),
+        order = result.Order is null ? null : PurchaseOrderBody(result.Order)
+    };
+    return result.Status == PurchasingStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/purchase-receipts/{result.Receipt.Id}", body);
+}).RequirePermission("purchase-receipts.create");
+
+static object PurchaseInvoiceBody(PurchaseInvoice i) => new
+{
+    i.Id, i.InvoiceNumber, i.DocumentType,
+    documentTypeLabel = PurchaseInvoiceDocumentTypes.Label(i.DocumentType),
+    i.SupplierId, supplierCode = i.Supplier?.Code,
+    supplierName = i.Supplier?.Name,
+    i.PurchaseOrderId, orderNumber = i.PurchaseOrder?.OrderNumber,
+    i.SupplierInvoiceNumber, i.IssueDate, i.DueDate, i.PaymentTermsDays,
+    i.Status, statusLabel = PurchaseInvoiceStatuses.Label(i.Status),
+    i.MatchStatus,
+    matchStatusLabel = PurchaseInvoiceMatchStatuses.Label(i.MatchStatus),
+    i.PriceTolerancePercent, i.MatchExceptionReason, i.Notes,
+    i.Subtotal, i.DiscountTotal, i.TaxTotal, i.GrandTotal,
+    i.ReversalOfInvoiceId, i.ReversalReason,
+    i.CreatedByUserId, i.CreatedAt,
+    lines = i.Lines.OrderBy(l => l.SortOrder).ThenBy(l => l.Id).Select(l => new
+    {
+        l.Id, l.PurchaseReceiptLineId,
+        receiptNumber = l.PurchaseReceiptLine?.PurchaseReceipt?.ReceiptNumber,
+        l.PurchaseOrderLineId, l.ProductId,
+        productCode = l.Product?.Code, productName = l.Product?.Name,
+        baseUnit = l.Product?.Unit,
+        l.Quantity, l.Unit, l.ConversionFactorToBase, l.BaseQuantity,
+        l.UnitCost, l.BaseUnitCost, l.DiscountPercent, l.TaxRatePercent,
+        l.LineSubtotal, l.LineDiscountAmount, l.LineTaxAmount, l.LineTotal,
+        l.OrderedBaseQuantity, l.ReceivedBaseQuantity,
+        l.InvoicedBaseQuantity, l.QuantityVariance,
+        l.OrderedBaseUnitCost, l.UnitCostVariancePercent, l.HasVariance
+    })
+};
+
+app.MapGet("/api/v1/purchase-invoices", async (
+    int? supplierId, int? purchaseOrderId, string? status,
+    string? matchStatus, string? search, int? page, int? pageSize,
+    HasebDbContext db) =>
+{
+    var query = db.PurchaseInvoices.AsNoTracking()
+        .Include(i => i.Supplier).Include(i => i.PurchaseOrder)
+        .Include(i => i.Lines).ThenInclude(l => l.Product)
+        .Include(i => i.Lines).ThenInclude(l => l.PurchaseReceiptLine)
+            .ThenInclude(rl => rl!.PurchaseReceipt)
+        .AsQueryable();
+    if (supplierId is not null)
+        query = query.Where(i => i.SupplierId == supplierId);
+    if (purchaseOrderId is not null)
+        query = query.Where(i => i.PurchaseOrderId == purchaseOrderId);
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(i => i.Status == status.Trim());
+    if (!string.IsNullOrWhiteSpace(matchStatus))
+        query = query.Where(i => i.MatchStatus == matchStatus.Trim());
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(i => i.InvoiceNumber.Contains(term)
+            || i.SupplierInvoiceNumber.Contains(term)
+            || i.Supplier!.Code.Contains(term) || i.Supplier.Name.Contains(term));
+    }
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var invoices = await query.OrderByDescending(i => i.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    return Results.Ok(new
+    {
+        items = invoices.Select(PurchaseInvoiceBody), total,
+        page = safePage, pageSize = safePageSize,
+        priceTolerancePercent = purchasingSettings.InvoicePriceTolerancePercent
+    });
+}).RequirePermission("purchase-invoices.view");
+
+app.MapGet("/api/v1/purchase-invoices/{id:int}", async (
+    int id, HasebDbContext db) =>
+{
+    var invoice = await PurchaseInvoiceService.LoadInvoiceAsync(db, id);
+    return invoice is null
+        ? Results.NotFound(new { error = "فاکتور خرید پیدا نشد." })
+        : Results.Ok(PurchaseInvoiceBody(invoice));
+}).RequirePermission("purchase-invoices.view");
+
+app.MapPost("/api/v1/purchase-invoices", async (
+    PurchaseInvoiceInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchaseInvoiceService.CreateAsync(db,
+        new PurchaseInvoiceRequest(
+            input.SupplierId, input.SupplierInvoiceNumber, input.IssueDate,
+            input.Lines?.Select(l => new PurchaseInvoiceLineRequest(
+                l.PurchaseReceiptLineId, l.Quantity, l.Unit, l.UnitCost,
+                l.DiscountPercent, l.TaxRatePercent)).ToList(),
+            input.Notes, input.MatchExceptionReason, idempotencyKey),
+        purchasingSettings, actor: Actor(context));
+    if (result.Invoice is null
+        || result.Status is not (PurchasingStatus.Created
+            or PurchasingStatus.Replayed))
+        return PurchasingError(result.Status, result.Error);
+    return result.Status == PurchasingStatus.Replayed
+        ? Results.Ok(PurchaseInvoiceBody(result.Invoice))
+        : Results.Created($"/api/v1/purchase-invoices/{result.Invoice.Id}",
+            PurchaseInvoiceBody(result.Invoice));
+}).RequirePermission("purchase-invoices.create");
+
+app.MapPost("/api/v1/purchase-invoices/{id:int}/reverse", async (
+    int id, PurchaseOrderActionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new PurchaseOrderActionInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchaseInvoiceService.ReverseAsync(
+        db, id, input.Reason, idempotencyKey, actor: Actor(context));
+    if (result.Invoice is null
+        || result.Status is not (PurchasingStatus.Created
+            or PurchasingStatus.Replayed))
+        return PurchasingError(result.Status, result.Error);
+    return result.Status == PurchasingStatus.Replayed
+        ? Results.Ok(PurchaseInvoiceBody(result.Invoice))
+        : Results.Created($"/api/v1/purchase-invoices/{result.Invoice.Id}",
+            PurchaseInvoiceBody(result.Invoice));
+}).RequirePermission("purchase-invoices.reverse");
+
+// تطبیق سه‌جانبه‌ی زنده‌ی سفارش خرید: سفارش، رسید و فاکتور کنار هم.
+app.MapGet("/api/v1/purchase-orders/{id:int}/three-way-match", async (
+    int id, HasebDbContext db) =>
+{
+    var match = await PurchaseInvoiceService.ComputeOrderMatchAsync(
+        db, id, purchasingSettings.InvoicePriceTolerancePercent);
+    return match is null
+        ? Results.NotFound(new { error = "سفارش خرید پیدا نشد." })
+        : Results.Ok(new
+        {
+            match.PurchaseOrderId, match.OrderNumber, match.MatchStatus,
+            matchStatusLabel =
+                PurchaseInvoiceMatchStatuses.Label(match.MatchStatus),
+            match.PriceTolerancePercent,
+            lines = match.Lines.Select(l => new
+            {
+                l.PurchaseOrderLineId, l.ProductId, l.ProductCode,
+                l.ProductName, l.BaseUnit, l.OrderedBaseQuantity,
+                l.ReceivedBaseQuantity, l.InvoicedBaseQuantity,
+                l.QuantityVariance, l.OrderedBaseUnitCost,
+                l.LastInvoicedBaseUnitCost, l.UnitCostVariancePercent,
+                l.HasQuantityVariance, l.HasPriceVariance, l.HasVariance
+            })
+        });
+}).RequirePermission("purchase-invoices.view");
+
+// مانده‌ی بدهی تأمین‌کننده محاسبه‌ای است؛ پرداخت فاز C از آن کم می‌شود.
+app.MapGet("/api/v1/suppliers/{id:int}/payable", async (
+    int id, HasebDbContext db) =>
+{
+    var payable = await PurchaseInvoiceService.ComputePayableAsync(db, id);
+    return payable is null
+        ? Results.NotFound(new { error = "تأمین‌کننده پیدا نشد." })
+        : Results.Ok(new
+        {
+            payable.SupplierId, payable.TotalInvoiced,
+            payable.TotalCreditNotes, payable.PayableBalance,
+            payable.OpenInvoiceCount, payable.OpenInvoiceAmount,
+            payable.OverdueInvoiceCount, payable.OverdueAmount
+        });
+}).RequirePermission("suppliers.balance.view");
+
+
 // مدیریت کاربران، نقش‌ها و گزارش ممیزی (فاز B؛ سند طراحی بخش‌های ۷ تا ۹).
 // رابط کاربری این بخش در فاز C می‌آید؛ API از همین حالا با دسترسی جدا و
 // ممیزی کامل محافظت می‌شود.
@@ -3000,6 +3297,26 @@ record PurchaseOrderLineInput(int ProductId, decimal Quantity,
     string? Unit = null, decimal UnitCost = 0, decimal DiscountPercent = 0);
 record PurchaseOrderActionInput(string? Reason = null,
     string? IdempotencyKey = null);
+record PurchaseReceiptInput(int? PurchaseOrderId = null,
+    int? SupplierId = null, int? WarehouseId = null,
+    DateOnly? ReceiptDate = null,
+    List<PurchaseReceiptLineInput>? Lines = null, string? Notes = null,
+    string? OverReceiptReason = null, string? WithoutOrderReason = null,
+    string? IdempotencyKey = null);
+record PurchaseReceiptLineInput(int? PurchaseOrderLineId = null,
+    int? ProductId = null, decimal Quantity = 0, string? Unit = null,
+    string? BatchCode = null, DateOnly? ProductionDate = null,
+    DateOnly? ExpiryDate = null, decimal? UnitCost = null,
+    int? WarehouseId = null, decimal RejectedQuantity = 0,
+    string? RejectedDisposition = null, string? RejectionReason = null,
+    int? QuarantineWarehouseId = null);
+record PurchaseInvoiceInput(int? SupplierId = null,
+    string? SupplierInvoiceNumber = null, DateOnly? IssueDate = null,
+    List<PurchaseInvoiceLineInput>? Lines = null, string? Notes = null,
+    string? MatchExceptionReason = null, string? IdempotencyKey = null);
+record PurchaseInvoiceLineInput(int PurchaseReceiptLineId,
+    decimal Quantity, string? Unit = null, decimal? UnitCost = null,
+    decimal DiscountPercent = 0, decimal? TaxRatePercent = null);
 
 record LoginInput(string? Username = null, string? Password = null,
     string? ClientType = null);

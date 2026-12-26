@@ -10,14 +10,17 @@ namespace Haseb.Api.Services;
 // هیچ عملیات این سرویس موجودی انبار را تغییر نمی‌دهد؛ رسید فاز B تنها
 // راه ورود موجودی خرید است.
 
-public enum PurchasingStatus { Created, Ok, Replayed, NotFound, BadRequest, Conflict }
+public enum PurchasingStatus { Created, Ok, Replayed, NotFound, BadRequest, Conflict, Forbidden }
 
 // تنظیمات خرید از پیکربندی (Program.cs اعتبارسنجی می‌کند):
 // Purchasing:TaxRatePercent پیش‌فرض ۱۰،
-// Purchasing:DefaultPaymentTermsDays پیش‌فرض ۳۰.
+// Purchasing:DefaultPaymentTermsDays پیش‌فرض ۳۰،
+// Purchasing:InvoicePriceTolerancePercent پیش‌فرض ۲ (تلرانس مغایرت بهای
+// فاکتور خرید نسبت به سفارش در تطبیق سه‌جانبه‌ی فاز B).
 public record PurchasingSettings(
     decimal TaxRatePercent = 10m,
-    int DefaultPaymentTermsDays = 30);
+    int DefaultPaymentTermsDays = 30,
+    decimal InvoicePriceTolerancePercent = 2m);
 
 public record SupplierRequest(
     string? Code, string? Name, string? ContactName = null,
@@ -54,10 +57,10 @@ public static class PurchasingService
     // مشتری/ممیزی) تا تأیید/لغو/تکمیل هم‌زمان یک سند سریالی شود.
     private const int PurchaseOrderLockNamespace = 727004;
 
-    private static decimal Money(decimal value) =>
+    internal static decimal Money(decimal value) =>
         Math.Round(value, 2, MidpointRounding.AwayFromZero);
 
-    private static string? Trimmed(string? value) =>
+    internal static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static PurchaseOrderResult Bad(string error) =>
@@ -77,7 +80,9 @@ public static class PurchasingService
         return $"سفارش خرید {order.OrderNumber} در وضعیت «{PurchaseOrderStatuses.Label(order.Status)}» است و {action} روی آن ممکن نیست؛ {allowedText}.";
     }
 
-    private static async Task LockOrderAsync(
+    // رسید خرید فاز B هم زیر همین قفل سفارش انجام می‌شود تا رسیدهای
+    // هم‌زمان روی یک سفارش سریالی شوند و بیش‌دریافت از مسابقه درنیاید.
+    internal static async Task LockOrderAsync(
         HasebDbContext db, int orderId, CancellationToken ct)
     {
         if (db.Database.ProviderName?.Contains("Npgsql",
@@ -257,7 +262,9 @@ public static class PurchasingService
             return new SupplierResult(PurchasingStatus.NotFound,
                 Error: "تأمین‌کننده پیدا نشد.");
         if (await db.PurchaseOrders.AnyAsync(o => o.SupplierId == id, ct)
-            || await db.StockBatches.AnyAsync(b => b.SupplierId == id, ct))
+            || await db.StockBatches.AnyAsync(b => b.SupplierId == id, ct)
+            || await db.PurchaseReceipts.AnyAsync(r => r.SupplierId == id, ct)
+            || await db.PurchaseInvoices.AnyAsync(i => i.SupplierId == id, ct))
             return new SupplierResult(PurchasingStatus.Conflict,
                 Error: "این تأمین‌کننده سابقه‌ی خرید دارد و قابل حذف نیست؛ به‌جای حذف، تأمین‌کننده را غیرفعال کنید.");
         db.Suppliers.Remove(supplier);

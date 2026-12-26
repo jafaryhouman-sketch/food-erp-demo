@@ -80,6 +80,17 @@ public static class AuthSeed
         ("purchase-orders.confirm", "تأیید سفارش خرید", "سفارش‌های خرید"),
         ("purchase-orders.cancel", "لغو سفارش خرید", "سفارش‌های خرید"),
         ("purchase-orders.complete", "تکمیل و بستن باقی‌مانده سفارش خرید", "سفارش‌های خرید"),
+        // رسید خرید و فاکتور خرید فاز B (سند طراحی purchasing-suppliers-fa
+        // بخش‌های ۲٫۳، ۲٫۴، ۴ و ۵٫۲)؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
+        ("purchase-receipts.view", "مشاهده رسیدهای خرید", "رسیدهای خرید"),
+        ("purchase-receipts.create", "ثبت رسید خرید", "رسیدهای خرید"),
+        ("purchase-orders.over-receive", "تأیید بیش‌دریافت سفارش خرید", "رسیدهای خرید"),
+        ("purchase-receipts.without-order", "ثبت رسید خرید بدون سفارش", "رسیدهای خرید"),
+        ("purchase-invoices.view", "مشاهده فاکتورهای خرید", "فاکتورهای خرید"),
+        ("purchase-invoices.create", "ثبت و نهایی‌کردن فاکتور خرید", "فاکتورهای خرید"),
+        ("purchase-invoices.reverse", "ثبت سند برگشتی فاکتور خرید", "فاکتورهای خرید"),
+        ("purchase-invoices.match.approve", "تأیید استثنای تطبیق سه‌جانبه فاکتور خرید", "فاکتورهای خرید"),
+        ("suppliers.balance.view", "مانده و بدهی تأمین‌کننده", "تأمین‌کنندگان"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -139,6 +150,10 @@ public static class AuthSeed
             "orders.view", "returns.view", "returns.approve",
             // مشاهده‌ی خرید برای آمادگی رسید (فاز B خرید).
             "suppliers.view", "purchase-orders.view",
+            // رسید خرید با انبار است؛ بیش‌دریافت و رسید بدون سفارش با مدیر
+            // خرید می‌ماند تا تعهد خرید را انبار نسازد.
+            "purchase-receipts.view", "purchase-receipts.create",
+            "purchase-invoices.view",
         ],
         ["storekeeper"] =
         [
@@ -151,6 +166,7 @@ public static class AuthSeed
             "quarantine.return",
             "orders.view", "orders.load",
             "suppliers.view", "purchase-orders.view",
+            "purchase-receipts.view", "purchase-receipts.create",
         ],
         ["distribution-manager"] =
         [
@@ -176,6 +192,12 @@ public static class AuthSeed
             "reports.overdue.view",
             // مشاهده‌ی خرید برای آمادگی فاکتور و پرداخت (فاز C خرید).
             "suppliers.view", "purchase-orders.view",
+            // فاکتور خرید و مانده‌ی تأمین‌کننده با مالی است؛ استثنای تطبیق
+            // سه‌جانبه را مدیر خرید یا مالی تأیید می‌کند (سند طراحی بخش ۴).
+            "purchase-receipts.view",
+            "purchase-invoices.view", "purchase-invoices.create",
+            "purchase-invoices.reverse", "purchase-invoices.match.approve",
+            "suppliers.balance.view",
         ],
         ["purchasing-manager"] =
         [
@@ -186,6 +208,11 @@ public static class AuthSeed
             "purchase-orders.view", "purchase-orders.create",
             "purchase-orders.update", "purchase-orders.confirm",
             "purchase-orders.cancel", "purchase-orders.complete",
+            "purchase-receipts.view", "purchase-receipts.create",
+            "purchase-orders.over-receive", "purchase-receipts.without-order",
+            "purchase-invoices.view", "purchase-invoices.create",
+            "purchase-invoices.reverse", "purchase-invoices.match.approve",
+            "suppliers.balance.view",
         ],
         ["purchasing-specialist"] =
         [
@@ -193,6 +220,11 @@ public static class AuthSeed
             "suppliers.view", "suppliers.create", "suppliers.update",
             "purchase-orders.view", "purchase-orders.create",
             "purchase-orders.update",
+            // کارشناس فاکتور را ثبت می‌کند ولی برگشت و استثنای تطبیق با
+            // مدیر خرید/مالی است؛ رسید و بیش‌دریافت هم کار او نیست.
+            "purchase-receipts.view",
+            "purchase-invoices.view", "purchase-invoices.create",
+            "suppliers.balance.view",
         ],
         ["operator"] =
         [

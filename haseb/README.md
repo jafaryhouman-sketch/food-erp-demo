@@ -870,9 +870,9 @@ Codespaces.
 
 Design: `docs/design/purchasing-suppliers-fa.md` (Persian; entities, purchase
 order lifecycle, three-way matching, supplier balance, returns to supplier,
-permissions/audit, and the A/B/C phase plan). Phase A is implemented;
-purchase receipts (Phase B) and purchase invoices / three-way matching /
-supplier payments and balance (Phase C) are designed but **not built yet**.
+permissions/audit, and the A/B/C phase plan). Phases A and B are implemented;
+returns to supplier and supplier payments (Phase C) are designed but
+**not built yet**.
 
 What exists now:
 
@@ -929,7 +929,82 @@ What exists now:
   untouched. Deleting a product that has purchase order lines now also
   returns 409.
 
-Not yet built (do not treat as done): purchase receipts and partial
-receipts, over-receipt approval, returns to supplier, purchase invoices,
-three-way matching, supplier payments, supplier balance/statement, and
-unreceived-order alerts. Those are Phases B and C in the design doc.
+## Purchasing + suppliers — Phase B (goods receipt and supplier invoice)
+
+- Goods receipts (`/api/v1/purchase-receipts`, number `GR-000001`): the only
+  way purchasing stock enters inventory. A receipt is finalized on create
+  (no draft, never deleted) against a confirmed purchase order, supports
+  partial receipts, and recomputes the order status
+  (`Confirmed → PartiallyReceived → Received`) from received quantities.
+  Each line carries accepted quantity with unit conversion (the order line's
+  snapshotted factor for its own unit), batch code and production/expiry
+  dates under the same batch/expiry rules as manual inventory receipts,
+  destination warehouse (the order warehouse by default), actual unit cost
+  (defaulting to the order cost; edits record the line cost variance), and
+  an explicit accepted/rejected split: rejected quantity is either not
+  received or goes to quarantine with a reason, never silently into main
+  stock, and never fills the order's received quantity. Expired goods are
+  rejected into main stock and only enter quarantine with a reason. Stock
+  is created through the existing warehouse+product advisory locks, batch,
+  balance and immutable movement ledger; movements reference the receipt
+  document and the batch supplier comes from the order. Over-receipt needs
+  the `purchase-orders.over-receive` permission plus a reason, receipt
+  without an order needs `purchase-receipts.without-order` plus a reason
+  (otherwise explicitly rejected with 403), creation is idempotent, and
+  concurrent receipts against one order are serialized by the per-order
+  advisory lock so they cannot over-receive.
+- Supplier invoices (`/api/v1/purchase-invoices`, internal number
+  `PI-000001`): finalized on create against receipt lines of one purchase
+  order (receipts without an order can also be invoiced), with the
+  supplier's own invoice number unique per supplier (duplicates get a
+  Persian 409, including numbers consumed by reversed invoices), issue
+  date, due date from the order's snapshotted payment terms, server-side
+  totals with the same rounding rule as purchase orders, and a three-way
+  match snapshot per line (ordered vs received vs invoiced quantities,
+  quantity variance, unit-cost variance percent). Price variance beyond
+  `Purchasing:InvoicePriceTolerancePercent` (default 2%, snapshotted on
+  the invoice) or invoiced quantity beyond received quantity flags the
+  invoice `Variance`; quantity beyond received additionally needs the
+  `purchase-invoices.match.approve` permission and a reason. Match status
+  is `Matched` / `Partial` / `Variance`, and
+  `GET /api/v1/purchase-orders/{id}/three-way-match` recomputes the live
+  match per order. Correction is only by a full reversal credit-note
+  document with a reason (`POST /api/v1/purchase-invoices/{id}/reverse`,
+  idempotent); finalized invoices are never edited or deleted, and the
+  receipt can be re-invoiced under a new supplier number afterwards.
+- Supplier payable (`GET /api/v1/suppliers/{id}/payable`,
+  `suppliers.balance.view`): always computed, never a stored column —
+  total invoiced minus credit notes, with open and overdue invoice counts
+  and amounts. Supplier payments (Phase C) will subtract from this balance.
+- Permissions: 9 new codes (`purchase-receipts.view/create`,
+  `purchase-orders.over-receive`, `purchase-receipts.without-order`,
+  `purchase-invoices.view/create/reverse`,
+  `purchase-invoices.match.approve`, `suppliers.balance.view`) appended to
+  the catalog (now 75). Storekeeper and warehouse manager record receipts;
+  over-receipt and without-order receipts stay with the purchasing manager;
+  the purchasing specialist enters invoices but reversal and match
+  exceptions stay with purchasing/finance managers. Receipt creation,
+  over-receipt approval, without-order receipt, invoice finalization,
+  match exception and invoice reversal are written to the hash-chained
+  audit log with the authenticated actor.
+- Frontend: receipt form launched from the purchase order detail (remaining
+  quantities, batch/expiry fields conditional on the product, rejected
+  split, over-receipt reason), receipt list/detail, supplier invoice
+  entry/list/detail with variance highlighting, three-way match view from
+  the order detail and the invoices tab, and supplier payable from the
+  supplier list and invoice detail (`frontend/src/PurchasingDocuments.tsx`),
+  all Persian RTL with permission visibility, server error messages and
+  stable idempotency keys.
+- Configuration: `Purchasing:InvoicePriceTolerancePercent` (default 2)
+  joins the Phase A purchasing settings, validated at startup; in Docker
+  Compose set `Purchasing__InvoicePriceTolerancePercent` if the default
+  does not fit.
+- Migration `PurchasingPhaseB` creates `PurchaseReceipts`,
+  `PurchaseReceiptLines`, `PurchaseInvoices` and `PurchaseInvoiceLines`
+  and seeds the new permissions and matrix rows; existing business data is
+  untouched. Deleting a supplier or product with receipt/invoice history
+  now also returns 409.
+
+Not yet built (do not treat as done): returns to supplier, supplier
+payments and allocation, supplier statement, and unreceived-order alerts.
+Those are Phase C in the design doc.
