@@ -24,7 +24,9 @@ public record SupplierPaymentRequest(
     string? Notes = null,
     IReadOnlyList<SupplierPaymentAllocationRequest>? Allocations = null,
     string? VarianceApprovalReason = null,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null,
+    // حساب خزانه‌ی پرداخت (فاز A مالی)؛ خالی یعنی حساب پیش‌فرض فعال.
+    int? TreasuryAccountId = null);
 
 public record SupplierPaymentResult(
     PurchasingStatus Status,
@@ -96,6 +98,7 @@ public static class SupplierFinanceService
         HasebDbContext db, int id, CancellationToken ct = default) =>
         await db.SupplierPayments.AsNoTracking()
             .Include(p => p.Supplier)
+            .Include(p => p.TreasuryAccount)
             .Include(p => p.Allocations).ThenInclude(a => a.PurchaseInvoice)
             .SingleOrDefaultAsync(p => p.Id == id, ct);
 
@@ -488,6 +491,19 @@ public static class SupplierFinanceService
                     return Bad("پرداخت فاکتور دارای مغایرت دلیل تأیید می‌خواهد.");
             }
 
+            // حساب خزانه‌ی پرداخت (فاز A مالی): انتخاب صریح یا حساب
+            // پیش‌فرض فعال؛ قفل حساب پس از قفل تأمین‌کننده گرفته می‌شود.
+            var (treasuryAccount, accountError) =
+                await FinanceService.ResolveAndLockAccountAsync(
+                    db, input.TreasuryAccountId, ct);
+            if (accountError is not null)
+                return accountError.Status switch
+                {
+                    FinanceStatus.NotFound => NotFound(accountError.Error!),
+                    FinanceStatus.Conflict => Conflict(accountError.Error!),
+                    _ => Bad(accountError.Error!)
+                };
+
             var payment = new SupplierPayment
             {
                 SupplierId = input.SupplierId,
@@ -496,6 +512,7 @@ public static class SupplierFinanceService
                 PaymentDate = paymentDate.ToUniversalTime(),
                 Reference = reference,
                 Notes = notes,
+                TreasuryAccountId = treasuryAccount!.Id,
                 VarianceApprovalReason = hasVarianceInvoice
                     ? varianceReason : null,
                 CreatedByUserId = actor?.UserId,
@@ -512,6 +529,16 @@ public static class SupplierFinanceService
             await db.SaveChangesAsync(ct);
             payment.PaymentNumber = $"SPAY-{payment.Id:D6}";
             await db.SaveChangesAsync(ct);
+            // ردیف دفتر خزانه در همان تراکنش سند؛ موجودی ناکافی حساب
+            // بدون اجازه‌ی مانده‌ی منفی کل پرداخت را برمی‌گرداند.
+            var (_, entryError) = await FinanceService.PostEntryAsync(
+                db, treasuryAccount, FinancialEntryTypes.SupplierPayment,
+                FinancialEntrySourceTypes.SupplierPayment, payment.Id,
+                payment.PaymentNumber, -payment.Amount, payment.PaymentDate,
+                $"پرداخت به تأمین‌کننده {supplier.Name}", ct,
+                supplierId: supplier.Id, actor: actor);
+            if (entryError is not null)
+                return Conflict(entryError);
             await AuditService.AppendAsync(db, actor,
                 "supplier-payments.create", "SupplierPayment",
                 payment.Id.ToString(),
@@ -524,6 +551,7 @@ public static class SupplierFinanceService
                     allocatedAmount = allocations.Sum(a => a.Amount),
                     prepaymentAmount =
                         payment.Amount - allocations.Sum(a => a.Amount),
+                    treasuryAccountId = payment.TreasuryAccountId,
                     invoiceIds = allocations
                         .Select(a => a.PurchaseInvoiceId).ToArray()
                 }), ct: ct);
@@ -580,6 +608,9 @@ public static class SupplierFinanceService
         if (existing is null)
             return NotFound("سند پرداخت پیدا نشد.");
         await LockSupplierAsync(db, existing.SupplierId, ct);
+        if (existing.TreasuryAccountId is not null)
+            await FinanceService.LockAccountAsync(
+                db, existing.TreasuryAccountId.Value, ct);
         db.ChangeTracker.Clear();
         var payment = await db.SupplierPayments
             .SingleOrDefaultAsync(p => p.Id == paymentId, ct);
@@ -603,6 +634,29 @@ public static class SupplierFinanceService
         payment.ReversalReason = reversalReason;
         payment.ReverseIdempotencyKey = key;
         await db.SaveChangesAsync(ct);
+        // ردیف معکوس دفتر روی همان حساب؛ برگشت روی حساب غیرفعال هم ثبت
+        // می‌شود. پرداخت پیش از خزانه‌داری حساب و ردیف دفتر ندارد.
+        if (payment.TreasuryAccountId is not null)
+        {
+            var account = await db.TreasuryAccounts.SingleAsync(
+                a => a.Id == payment.TreasuryAccountId.Value, ct);
+            var originalEntryId = await db.FinancialEntries.AsNoTracking()
+                .Where(e => e.SourceType
+                        == FinancialEntrySourceTypes.SupplierPayment
+                    && e.SourceId == payment.Id
+                    && e.EntryType == FinancialEntryTypes.SupplierPayment)
+                .Select(e => (int?)e.Id).FirstOrDefaultAsync(ct);
+            var (_, entryError) = await FinanceService.PostEntryAsync(
+                db, account, FinancialEntryTypes.SupplierPaymentReversal,
+                FinancialEntrySourceTypes.SupplierPayment, payment.Id,
+                payment.PaymentNumber, payment.Amount, DateTime.UtcNow,
+                $"برگشت پرداخت {payment.PaymentNumber}", ct,
+                supplierId: payment.SupplierId,
+                reversalOfEntryId: originalEntryId, actor: actor,
+                allowNegativeOverride: true);
+            if (entryError is not null)
+                return Conflict(entryError);
+        }
         await AuditService.AppendAsync(db, actor,
             "supplier-payments.reverse", "SupplierPayment",
             payment.Id.ToString(),

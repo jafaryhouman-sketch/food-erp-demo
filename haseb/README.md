@@ -1088,3 +1088,67 @@ What exists now:
 Purchasing Phases A–C are complete. Not yet built (do not treat as done):
 unreceived/late-delivery order alerts and a supplier price list; see the
 open decisions in the design doc.
+
+## Finance + reports — Phase A (treasury and financial entries)
+
+Design: `docs/design/finance-reports-fa.md` (all three phases: treasury,
+reports/aging/cheques, dashboard). Full double-entry accounting is
+explicitly deferred; this phase is treasury plus an immutable financial
+entry ledger designed so a future journal can be layered on the same
+documents. No tax filing is built or implied.
+
+- Treasury accounts (cash/bank): unique code, optional bank/account/IBAN/
+  card identifiers (always masked in API responses and UI, never written
+  to the audit log), active flag, exactly one active default account, and
+  a per-account allow-negative-balance flag (default off). Accounts are
+  never deleted; unused ones are deactivated, and the default account
+  cannot be deactivated before another account becomes default.
+- The migration seeds a default cash account `CASH-MAIN` (صندوق اصلی)
+  with allow-negative on, so existing receipt/payment flows keep working
+  before the real opening balance is recorded; turn it off after entering
+  the opening document. Receipts/payments from before this phase have no
+  treasury account and no ledger entry — the opening document must show
+  the actual money on that day, not the historical receipt/payment sums.
+- Financial documents: opening balance (one finalized per account, may be
+  negative only on allow-negative accounts), expense and other income
+  with a required category (seeded categories, manageable by the finance
+  manager), and account-to-account transfer (two equal entries, atomic).
+  Finalized documents are never edited or deleted; correction is a
+  reversal document with a required reason that posts opposite entries.
+- Immutable ledger (`FinancialEntries`): every money movement posts a
+  signed entry with running `BalanceAfter` computed under a per-account
+  PostgreSQL advisory lock. Account balance is always the sum of its
+  entries and reconciles with the last entry's `BalanceAfter`; a unique
+  index on (source type, source id, entry type, account) blocks double
+  posting at the database level.
+- Customer receipts and supplier payments now select a treasury account
+  (explicit choice or the active default) and post their ledger entry in
+  the same transaction; reversing them posts the opposite entry on the
+  same account, even if it was deactivated since. A supplier payment that
+  would drive a no-negative account below zero is rejected with 409 and
+  leaves no payment or entry. Cheque method still posts immediately in
+  this phase; the cheque lifecycle (received → deposited → cleared/
+  bounced, issued cheques) is Phase B in the design doc.
+- Permissions: 6 new codes (`finance.accounts.view/manage`,
+  `finance.entries.view`, `finance.documents.view/create/reverse`)
+  appended to the catalog (now 87). Finance manager has all of them; new
+  roles `finance-operator` (view + create documents, no account
+  management, no reversal) and `finance-viewer` (view only). Account and
+  category changes, document create/reverse and receipt/payment create are
+  written to the hash-chained audit log.
+- Frontend: Persian treasury page (`frontend/src/FinancePage.tsx`) with
+  account balances, account/category management, expense/income/transfer/
+  opening forms, document list with reversal, and the entry ledger with
+  running balances; treasury account selectors in the customer receipt
+  form and the supplier payment form.
+- Migration `FinancePhaseA` creates `TreasuryAccounts`,
+  `FinanceCategories`, `FinancialDocuments` and `FinancialEntries`, adds
+  nullable `TreasuryAccountId` to `CustomerPayments`/`SupplierPayments`,
+  and seeds the default account, categories, permissions, roles and
+  matrix rows; existing business data is untouched.
+
+Finance Phase A is complete. Not yet built (do not treat as done): cheque
+lifecycle, cash-flow/sales/gross-profit/purchase/expense reports, AR/AP
+aging, inventory valuation report (Phase B), and the management
+dashboard, report exports and bank reconciliation (Phase C); see the
+design doc for exact formulas.

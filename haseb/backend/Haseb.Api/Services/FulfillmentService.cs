@@ -55,7 +55,9 @@ public record CreatePaymentRequest(
     DateTime? PaymentDate = null, string? Reference = null,
     string? Notes = null,
     IReadOnlyList<PaymentAllocationRequest>? Allocations = null,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null,
+    // حساب خزانه‌ی دریافت (فاز A مالی)؛ خالی یعنی حساب پیش‌فرض فعال.
+    int? TreasuryAccountId = null);
 
 public record ReversePaymentRequest(
     string? Reason = null, string? IdempotencyKey = null);
@@ -185,6 +187,7 @@ public static class FulfillmentService
         HasebDbContext db, int id, CancellationToken ct = default) =>
         await db.CustomerPayments.AsNoTracking()
             .Include(p => p.Customer)
+            .Include(p => p.TreasuryAccount)
             .Include(p => p.Allocations).ThenInclude(a => a.SalesInvoice)
             .SingleOrDefaultAsync(p => p.Id == id, ct);
 
@@ -1484,7 +1487,7 @@ public static class FulfillmentService
     // ممنوع است و باقی‌مانده‌ی تخصیص‌نیافته پیش‌دریافت مشتری می‌ماند.
     public static async Task<FulfillmentResult> CreatePaymentAsync(
         HasebDbContext db, CreatePaymentRequest input,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         var keyError = InventoryService.ValidateIdempotencyKey(
             input.IdempotencyKey, out var key);
@@ -1568,6 +1571,19 @@ public static class FulfillmentService
                 }
             }
 
+            // حساب خزانه‌ی دریافت (فاز A مالی): انتخاب صریح یا حساب
+            // پیش‌فرض فعال؛ قفل حساب پس از قفل مشتری گرفته می‌شود.
+            var (treasuryAccount, accountError) =
+                await FinanceService.ResolveAndLockAccountAsync(
+                    db, input.TreasuryAccountId, ct);
+            if (accountError is not null)
+                return accountError.Status switch
+                {
+                    FinanceStatus.NotFound => NotFound(accountError.Error!),
+                    FinanceStatus.Conflict => Conflict(accountError.Error!),
+                    _ => Bad(accountError.Error!)
+                };
+
             var payment = new CustomerPayment
             {
                 CustomerId = input.CustomerId,
@@ -1576,6 +1592,7 @@ public static class FulfillmentService
                 PaymentDate = paymentDate.ToUniversalTime(),
                 Reference = Trimmed(input.Reference),
                 Notes = Trimmed(input.Notes),
+                TreasuryAccountId = treasuryAccount!.Id,
                 CreatedAt = DateTime.UtcNow,
                 IdempotencyKey = key,
                 Allocations = allocations.Select(a => new PaymentAllocation
@@ -1588,6 +1605,24 @@ public static class FulfillmentService
             await db.SaveChangesAsync(ct);
             payment.PaymentNumber = $"PAY-{payment.Id:D6}";
             await db.SaveChangesAsync(ct);
+            // ردیف دفتر خزانه در همان تراکنش سند ساخته می‌شود.
+            var (_, entryError) = await FinanceService.PostEntryAsync(
+                db, treasuryAccount, FinancialEntryTypes.CustomerReceipt,
+                FinancialEntrySourceTypes.CustomerPayment, payment.Id,
+                payment.PaymentNumber, payment.Amount, payment.PaymentDate,
+                $"دریافت از مشتری {customer.Name}", ct,
+                customerId: customer.Id, actor: actor);
+            if (entryError is not null)
+                return Conflict(entryError);
+            await AuditService.AppendAsync(db, actor,
+                "payments.create", "CustomerPayment", payment.Id.ToString(),
+                afterJson: AuditService.Json(new
+                {
+                    paymentNumber = payment.PaymentNumber,
+                    customerId = payment.CustomerId,
+                    amount = payment.Amount, method = payment.Method,
+                    treasuryAccountId = payment.TreasuryAccountId
+                }), ct: ct);
             await tx.CommitAsync(ct);
 
             db.ChangeTracker.Clear();
@@ -1629,6 +1664,9 @@ public static class FulfillmentService
         if (existing is null)
             return NotFound("سند دریافت پیدا نشد.");
         await LockAsync(db, CustomerLockNamespace, existing.CustomerId, ct);
+        if (existing.TreasuryAccountId is not null)
+            await FinanceService.LockAccountAsync(
+                db, existing.TreasuryAccountId.Value, ct);
         db.ChangeTracker.Clear();
         var payment = await db.CustomerPayments
             .SingleOrDefaultAsync(p => p.Id == paymentId, ct);
@@ -1652,6 +1690,30 @@ public static class FulfillmentService
         payment.ReversalReason = reason;
         payment.ReverseIdempotencyKey = key;
         await db.SaveChangesAsync(ct);
+        // ردیف معکوس دفتر روی همان حساب؛ برگشت روی حساب غیرفعال و با
+        // مانده‌ی منفی هم ثبت می‌شود. دریافت پیش از خزانه‌داری حساب و
+        // ردیف دفتر ندارد.
+        if (payment.TreasuryAccountId is not null)
+        {
+            var account = await db.TreasuryAccounts.SingleAsync(
+                a => a.Id == payment.TreasuryAccountId.Value, ct);
+            var originalEntryId = await db.FinancialEntries.AsNoTracking()
+                .Where(e => e.SourceType
+                        == FinancialEntrySourceTypes.CustomerPayment
+                    && e.SourceId == payment.Id
+                    && e.EntryType == FinancialEntryTypes.CustomerReceipt)
+                .Select(e => (int?)e.Id).FirstOrDefaultAsync(ct);
+            var (_, entryError) = await FinanceService.PostEntryAsync(
+                db, account, FinancialEntryTypes.CustomerReceiptReversal,
+                FinancialEntrySourceTypes.CustomerPayment, payment.Id,
+                payment.PaymentNumber, -payment.Amount, DateTime.UtcNow,
+                $"برگشت دریافت {payment.PaymentNumber}", ct,
+                customerId: payment.CustomerId,
+                reversalOfEntryId: originalEntryId, actor: actor,
+                allowNegativeOverride: true);
+            if (entryError is not null)
+                return Conflict(entryError);
+        }
         await AuditService.AppendAsync(db, actor,
             "payments.reverse", "CustomerPayment", payment.Id.ToString(),
             afterJson: AuditService.Json(new

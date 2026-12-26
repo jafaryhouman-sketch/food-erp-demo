@@ -307,7 +307,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -2023,6 +2023,8 @@ static object PaymentBody(CustomerPayment p) => new
     customerCode = p.Customer?.Code, customerName = p.Customer?.Name,
     p.Amount, p.Method, methodLabel = PaymentMethods.Label(p.Method),
     p.PaymentDate, p.Reference, p.Notes, p.CreatedAt,
+    p.TreasuryAccountId, treasuryAccountName = p.TreasuryAccount?.Name,
+    treasuryAccountCode = p.TreasuryAccount?.Code,
     p.IsReversed, p.ReversedAt, p.ReversalReason,
     allocatedAmount = p.Allocations.Sum(a => a.Amount),
     unallocatedAmount = p.IsReversed
@@ -2309,6 +2311,7 @@ app.MapGet("/api/v1/payments", async (
 {
     var query = db.CustomerPayments.AsNoTracking()
         .Include(p => p.Customer)
+        .Include(p => p.TreasuryAccount)
         .Include(p => p.Allocations).ThenInclude(a => a.SalesInvoice)
         .AsQueryable();
     if (customerId is not null)
@@ -2331,7 +2334,8 @@ app.MapGet("/api/v1/payments/{id:int}", async (int id, HasebDbContext db) =>
 }).RequirePermission("payments.view");
 
 app.MapPost("/api/v1/payments", async (
-    CreatePaymentInput input, HttpRequest request, HasebDbContext db) =>
+    CreatePaymentInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     var key = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
@@ -2339,7 +2343,9 @@ app.MapPost("/api/v1/payments", async (
         new CreatePaymentRequest(input.CustomerId, input.Amount, input.Method,
             input.PaymentDate, input.Reference, input.Notes,
             input.Allocations?.Select(a => new PaymentAllocationRequest(
-                a.InvoiceId, a.Amount)).ToList(), key));
+                a.InvoiceId, a.Amount)).ToList(), key,
+            input.TreasuryAccountId),
+        actor: Actor(context));
     if (IsFulfillmentError(result))
         return FulfillmentError(result);
     return result.Status == FulfillmentStatus.Replayed
@@ -2392,6 +2398,7 @@ app.MapGet("/api/v1/customers/{id:int}/statement", async (
     var summaries = await FulfillmentService.SummarizeInvoicesAsync(db, invoices);
     var payments = await db.CustomerPayments.AsNoTracking()
         .Include(p => p.Customer)
+        .Include(p => p.TreasuryAccount)
         .Include(p => p.Allocations).ThenInclude(a => a.SalesInvoice)
         .Where(p => p.CustomerId == id).OrderBy(p => p.Id).ToListAsync();
     var returns = await db.SalesReturns.AsNoTracking()
@@ -3100,6 +3107,8 @@ static async Task<object> SupplierPaymentBodyAsync(
         supplierCode = p.Supplier?.Code, supplierName = p.Supplier?.Name,
         p.Amount, p.Method, methodLabel = PaymentMethods.Label(p.Method),
         p.PaymentDate, p.Reference, p.Notes, p.VarianceApprovalReason,
+        p.TreasuryAccountId, treasuryAccountName = p.TreasuryAccount?.Name,
+        treasuryAccountCode = p.TreasuryAccount?.Code,
         p.CreatedByUserId, p.CreatedAt,
         p.IsReversed, p.ReversedAt, p.ReversedByUserId, p.ReversalReason,
         allocatedAmount = allocated,
@@ -3122,6 +3131,7 @@ app.MapGet("/api/v1/supplier-payments", async (
 {
     var query = db.SupplierPayments.AsNoTracking()
         .Include(p => p.Supplier)
+        .Include(p => p.TreasuryAccount)
         .Include(p => p.Allocations).ThenInclude(a => a.PurchaseInvoice)
         .AsQueryable();
     if (supplierId is not null)
@@ -3162,7 +3172,8 @@ app.MapPost("/api/v1/supplier-payments", async (
             input.Allocations?.Select(a =>
                 new SupplierPaymentAllocationRequest(
                     a.PurchaseInvoiceId, a.Amount)).ToList(),
-            input.VarianceApprovalReason, idempotencyKey),
+            input.VarianceApprovalReason, idempotencyKey,
+            input.TreasuryAccountId),
         actor: Actor(context));
     if (result.Payment is null
         || result.Status is not (PurchasingStatus.Created
@@ -3233,6 +3244,335 @@ app.MapGet("/api/v1/suppliers/{id:int}/statement", async (
             })
         });
 }).RequirePermission("suppliers.balance.view");
+
+// ---- خزانه‌داری و دفتر اسناد مالی (فاز A مالی؛ سند طراحی
+// finance-reports-fa بخش‌های ۲ و ۳). مانده‌ی هر حساب جمع ردیف‌های دفتر
+// است و شناسه‌های بانکی ماسک‌شده برمی‌گردند.
+
+static IResult FinanceError(FinanceResult result) => result.Status switch
+{
+    FinanceStatus.NotFound => Results.NotFound(new { error = result.Error }),
+    FinanceStatus.Conflict => Results.Conflict(new { error = result.Error }),
+    FinanceStatus.Forbidden => Results.Json(
+        new { error = result.Error, code = "forbidden" }, statusCode: 403),
+    _ => Results.BadRequest(new { error = result.Error })
+};
+
+static object TreasuryAccountBody(TreasuryAccountBalance item) => new
+{
+    item.Account.Id, item.Account.Code, item.Account.Name,
+    item.Account.Type, typeLabel = TreasuryAccountTypes.Label(item.Account.Type),
+    item.Account.BankName,
+    accountNumberMasked = FinanceService.Mask(item.Account.AccountNumber),
+    ibanMasked = FinanceService.Mask(item.Account.Iban),
+    cardNumberMasked = FinanceService.Mask(item.Account.CardNumber),
+    item.Account.IsActive, item.Account.IsDefault,
+    item.Account.AllowNegativeBalance, item.Account.Notes,
+    balance = item.Balance, entryCount = item.EntryCount,
+    lastBalanceAfter = item.LastBalanceAfter, reconciled = item.Reconciled,
+    item.Account.CreatedAt, item.Account.UpdatedAt
+};
+
+static async Task<object> TreasuryAccountBodyAsync(
+    HasebDbContext db, TreasuryAccount account)
+{
+    var items = await FinanceService.AccountsWithBalancesAsync(db);
+    return TreasuryAccountBody(items.Single(i => i.Account.Id == account.Id));
+}
+
+static object FinanceCategoryBody(FinanceCategory c) => new
+{
+    c.Id, c.Kind, kindLabel = FinanceCategoryKinds.Label(c.Kind),
+    c.Name, c.IsActive, c.IsSystem, c.SortOrder, c.CreatedAt
+};
+
+static object FinancialEntryBody(FinancialEntry e) => new
+{
+    e.Id, e.TreasuryAccountId,
+    treasuryAccountName = e.TreasuryAccount?.Name,
+    treasuryAccountCode = e.TreasuryAccount?.Code,
+    e.EntryType, entryTypeLabel = FinancialEntryTypes.Label(e.EntryType),
+    e.SourceType, e.SourceId, e.SourceDocumentNumber,
+    e.FinancialDocumentId, e.FinanceCategoryId,
+    financeCategoryName = e.FinanceCategory?.Name,
+    e.CustomerId, customerName = e.Customer?.Name,
+    e.SupplierId, supplierName = e.Supplier?.Name,
+    e.Amount, e.BalanceAfter, e.EntryDate, e.Description,
+    e.ReversalOfEntryId, e.CreatedByUserId, e.CreatedAt
+};
+
+static object FinancialDocumentBody(FinancialDocument d) => new
+{
+    d.Id, d.DocumentNumber, d.Type,
+    typeLabel = FinancialDocumentTypes.Label(d.Type),
+    d.Status, statusLabel = FinancialDocumentStatuses.Label(d.Status),
+    d.TreasuryAccountId, treasuryAccountName = d.TreasuryAccount?.Name,
+    treasuryAccountCode = d.TreasuryAccount?.Code,
+    d.CounterTreasuryAccountId,
+    counterTreasuryAccountName = d.CounterTreasuryAccount?.Name,
+    d.FinanceCategoryId, financeCategoryName = d.FinanceCategory?.Name,
+    d.Amount, d.DocumentDate, d.Reference, d.Notes,
+    d.ReversesDocumentId,
+    reversesDocumentNumber = d.ReversesDocument?.DocumentNumber,
+    d.ReversalReason, d.ReversedByDocumentId, d.ReversedAt,
+    d.CreatedByUserId, d.CreatedAt,
+    entries = d.Entries.OrderBy(e => e.Id).Select(FinancialEntryBody)
+};
+
+app.MapGet("/api/v1/finance/accounts", async (
+    bool? includeInactive, HasebDbContext db) =>
+{
+    var items = await FinanceService.AccountsWithBalancesAsync(db);
+    if (includeInactive != true)
+        items = items.Where(i => i.Account.IsActive).ToList();
+    return Results.Ok(new
+    {
+        items = items.Select(TreasuryAccountBody),
+        total = items.Count,
+        totalBalance = items.Where(i => i.Account.IsActive)
+            .Sum(i => i.Balance),
+        cashBalance = items.Where(i => i.Account.IsActive
+                && i.Account.Type == TreasuryAccountTypes.Cash)
+            .Sum(i => i.Balance),
+        bankBalance = items.Where(i => i.Account.IsActive
+                && i.Account.Type == TreasuryAccountTypes.Bank)
+            .Sum(i => i.Balance)
+    });
+}).RequirePermission("finance.accounts.view");
+
+app.MapGet("/api/v1/finance/accounts/{id:int}", async (
+    int id, HasebDbContext db) =>
+{
+    var items = await FinanceService.AccountsWithBalancesAsync(db);
+    var item = items.SingleOrDefault(i => i.Account.Id == id);
+    return item is null
+        ? Results.NotFound(new { error = "حساب خزانه پیدا نشد." })
+        : Results.Ok(TreasuryAccountBody(item));
+}).RequirePermission("finance.accounts.view");
+
+app.MapPost("/api/v1/finance/accounts", async (
+    TreasuryAccountInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FinanceService.CreateAccountAsync(db,
+        new TreasuryAccountRequest(input.Code, input.Name, input.Type,
+            input.BankName, input.AccountNumber, input.Iban,
+            input.CardNumber, input.AllowNegativeBalance, input.IsDefault,
+            input.Notes, key),
+        actor: Actor(context));
+    if (result.Account is null)
+        return FinanceError(result);
+    var body = await TreasuryAccountBodyAsync(db, result.Account);
+    return result.Status == FinanceStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/finance/accounts/{result.Account.Id}",
+            body);
+}).RequirePermission("finance.accounts.manage");
+
+app.MapPut("/api/v1/finance/accounts/{id:int}", async (
+    int id, UpdateTreasuryAccountInput input, HasebDbContext db,
+    HttpContext context) =>
+{
+    var result = await FinanceService.UpdateAccountAsync(db, id,
+        new UpdateTreasuryAccountRequest(input.Name, input.BankName,
+            input.AccountNumber, input.Iban, input.CardNumber,
+            input.AllowNegativeBalance, input.Notes),
+        actor: Actor(context));
+    return result.Account is null
+        ? FinanceError(result)
+        : Results.Ok(await TreasuryAccountBodyAsync(db, result.Account));
+}).RequirePermission("finance.accounts.manage");
+
+app.MapPost("/api/v1/finance/accounts/{id:int}/activate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FinanceService.SetAccountActiveAsync(
+        db, id, true, actor: Actor(context));
+    return result.Account is null
+        ? FinanceError(result)
+        : Results.Ok(await TreasuryAccountBodyAsync(db, result.Account));
+}).RequirePermission("finance.accounts.manage");
+
+app.MapPost("/api/v1/finance/accounts/{id:int}/deactivate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FinanceService.SetAccountActiveAsync(
+        db, id, false, actor: Actor(context));
+    return result.Account is null
+        ? FinanceError(result)
+        : Results.Ok(await TreasuryAccountBodyAsync(db, result.Account));
+}).RequirePermission("finance.accounts.manage");
+
+app.MapPost("/api/v1/finance/accounts/{id:int}/set-default", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FinanceService.SetDefaultAccountAsync(
+        db, id, actor: Actor(context));
+    return result.Account is null
+        ? FinanceError(result)
+        : Results.Ok(await TreasuryAccountBodyAsync(db, result.Account));
+}).RequirePermission("finance.accounts.manage");
+
+app.MapGet("/api/v1/finance/categories", async (
+    string? kind, bool? includeInactive, HasebDbContext db) =>
+{
+    var query = db.FinanceCategories.AsNoTracking().AsQueryable();
+    if (!string.IsNullOrWhiteSpace(kind))
+        query = query.Where(c => c.Kind == kind);
+    if (includeInactive != true)
+        query = query.Where(c => c.IsActive);
+    var items = await query
+        .OrderBy(c => c.Kind).ThenBy(c => c.SortOrder).ThenBy(c => c.Id)
+        .ToListAsync();
+    return Results.Ok(new
+    {
+        items = items.Select(FinanceCategoryBody), total = items.Count
+    });
+}).RequirePermission("finance.accounts.view");
+
+app.MapPost("/api/v1/finance/categories", async (
+    FinanceCategoryInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FinanceService.CreateCategoryAsync(db,
+        new FinanceCategoryRequest(input.Kind, input.Name, key),
+        actor: Actor(context));
+    if (result.Category is null)
+        return FinanceError(result);
+    return result.Status == FinanceStatus.Replayed
+        ? Results.Ok(FinanceCategoryBody(result.Category))
+        : Results.Created(
+            $"/api/v1/finance/categories/{result.Category.Id}",
+            FinanceCategoryBody(result.Category));
+}).RequirePermission("finance.accounts.manage");
+
+app.MapPut("/api/v1/finance/categories/{id:int}", async (
+    int id, UpdateFinanceCategoryInput input, HasebDbContext db,
+    HttpContext context) =>
+{
+    var result = await FinanceService.UpdateCategoryAsync(db, id,
+        new UpdateFinanceCategoryRequest(input.Name, input.IsActive),
+        actor: Actor(context));
+    return result.Category is null
+        ? FinanceError(result)
+        : Results.Ok(FinanceCategoryBody(result.Category));
+}).RequirePermission("finance.accounts.manage");
+
+app.MapGet("/api/v1/finance/documents", async (
+    string? type, int? treasuryAccountId, string? status,
+    DateTime? from, DateTime? to, int? page, int? pageSize,
+    HasebDbContext db) =>
+{
+    var query = db.FinancialDocuments.AsNoTracking()
+        .Include(d => d.TreasuryAccount)
+        .Include(d => d.CounterTreasuryAccount)
+        .Include(d => d.FinanceCategory)
+        .Include(d => d.ReversesDocument)
+        .Include(d => d.Entries).ThenInclude(e => e.TreasuryAccount)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(type))
+        query = query.Where(d => d.Type == type);
+    if (treasuryAccountId is not null)
+        query = query.Where(d => d.TreasuryAccountId == treasuryAccountId
+            || d.CounterTreasuryAccountId == treasuryAccountId);
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(d => d.Status == status);
+    if (from is not null)
+        query = query.Where(d => d.DocumentDate >= from);
+    if (to is not null)
+        query = query.Where(d => d.DocumentDate <= to);
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var documents = await query.OrderByDescending(d => d.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    return Results.Ok(new
+    {
+        items = documents.Select(FinancialDocumentBody), total,
+        page = safePage, pageSize = safePageSize
+    });
+}).RequirePermission("finance.documents.view");
+
+app.MapGet("/api/v1/finance/documents/{id:int}", async (
+    int id, HasebDbContext db) =>
+{
+    var document = await FinanceService.LoadDocumentAsync(db, id);
+    return document is null
+        ? Results.NotFound(new { error = "سند مالی پیدا نشد." })
+        : Results.Ok(FinancialDocumentBody(document));
+}).RequirePermission("finance.documents.view");
+
+app.MapPost("/api/v1/finance/documents", async (
+    FinancialDocumentInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FinanceService.CreateDocumentAsync(db,
+        new FinancialDocumentRequest(input.Type, input.TreasuryAccountId,
+            input.Amount, input.CounterTreasuryAccountId,
+            input.FinanceCategoryId, input.DocumentDate, input.Reference,
+            input.Notes, key),
+        actor: Actor(context));
+    if (result.Document is null)
+        return FinanceError(result);
+    return result.Status == FinanceStatus.Replayed
+        ? Results.Ok(FinancialDocumentBody(result.Document))
+        : Results.Created(
+            $"/api/v1/finance/documents/{result.Document.Id}",
+            FinancialDocumentBody(result.Document));
+}).RequirePermission("finance.documents.create");
+
+app.MapPost("/api/v1/finance/documents/{id:int}/reverse", async (
+    int id, PurchaseOrderActionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new PurchaseOrderActionInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FinanceService.ReverseDocumentAsync(
+        db, id, input.Reason, key, actor: Actor(context));
+    return result.Document is null
+        ? FinanceError(result)
+        : Results.Ok(FinancialDocumentBody(result.Document));
+}).RequirePermission("finance.documents.reverse");
+
+app.MapGet("/api/v1/finance/entries", async (
+    int? treasuryAccountId, string? entryType, DateTime? from, DateTime? to,
+    int? page, int? pageSize, HasebDbContext db) =>
+{
+    var query = db.FinancialEntries.AsNoTracking()
+        .Include(e => e.TreasuryAccount)
+        .Include(e => e.FinanceCategory)
+        .Include(e => e.Customer)
+        .Include(e => e.Supplier)
+        .AsQueryable();
+    if (treasuryAccountId is not null)
+        query = query.Where(e => e.TreasuryAccountId == treasuryAccountId);
+    if (!string.IsNullOrWhiteSpace(entryType))
+        query = query.Where(e => e.EntryType == entryType);
+    if (from is not null)
+        query = query.Where(e => e.EntryDate >= from);
+    if (to is not null)
+        query = query.Where(e => e.EntryDate <= to);
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var entries = await query.OrderByDescending(e => e.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    return Results.Ok(new
+    {
+        items = entries.Select(FinancialEntryBody), total,
+        page = safePage, pageSize = safePageSize,
+        // جمع ردیف‌های پالایش‌شده برای آشتی با مانده‌ی حساب.
+        filteredAmountTotal = await query.SumAsync(
+            e => (decimal?)e.Amount) ?? 0m
+    });
+}).RequirePermission("finance.entries.view");
 
 static object PurchaseReturnBody(PurchaseReturn r) => new
 {
@@ -3619,7 +3959,7 @@ record CreatePaymentInput(int CustomerId, decimal Amount,
     string? Method = null, DateTime? PaymentDate = null,
     string? Reference = null, string? Notes = null,
     List<PaymentAllocationInput>? Allocations = null,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null, int? TreasuryAccountId = null);
 record ReversePaymentInput(string? Reason = null, string? IdempotencyKey = null);
 record ApplyCreditInput(int InvoiceId, decimal? Amount = null,
     string? IdempotencyKey = null);
@@ -3663,7 +4003,8 @@ record SupplierPaymentInput(int SupplierId, decimal Amount,
     string? Method = null, DateTime? PaymentDate = null,
     string? Reference = null, string? Notes = null,
     List<SupplierPaymentAllocationInput>? Allocations = null,
-    string? VarianceApprovalReason = null, string? IdempotencyKey = null);
+    string? VarianceApprovalReason = null, string? IdempotencyKey = null,
+    int? TreasuryAccountId = null);
 record SupplierPaymentAllocationInput(int PurchaseInvoiceId, decimal Amount);
 record ApplySupplierCreditInput(int PurchaseInvoiceId,
     decimal? Amount = null, string? VarianceApprovalReason = null,
@@ -3674,6 +4015,25 @@ record PurchaseReturnInput(int? SupplierId = null, string? Reason = null,
 record PurchaseReturnLineInput(int PurchaseReceiptLineId,
     decimal Quantity, string? Unit = null, string? SourceKind = null,
     int? WarehouseId = null, int? PurchaseInvoiceLineId = null);
+
+record TreasuryAccountInput(string? Code, string? Name, string? Type,
+    string? BankName = null, string? AccountNumber = null,
+    string? Iban = null, string? CardNumber = null,
+    bool AllowNegativeBalance = false, bool IsDefault = false,
+    string? Notes = null, string? IdempotencyKey = null);
+record UpdateTreasuryAccountInput(string? Name, string? BankName = null,
+    string? AccountNumber = null, string? Iban = null,
+    string? CardNumber = null, bool? AllowNegativeBalance = null,
+    string? Notes = null);
+record FinanceCategoryInput(string? Kind, string? Name,
+    string? IdempotencyKey = null);
+record UpdateFinanceCategoryInput(string? Name = null,
+    bool? IsActive = null);
+record FinancialDocumentInput(string? Type, int TreasuryAccountId,
+    decimal Amount, int? CounterTreasuryAccountId = null,
+    int? FinanceCategoryId = null, DateTime? DocumentDate = null,
+    string? Reference = null, string? Notes = null,
+    string? IdempotencyKey = null);
 
 record LoginInput(string? Username = null, string? Password = null,
     string? ClientType = null);

@@ -100,6 +100,14 @@ public static class AuthSeed
         ("supplier-payments.view", "مشاهده پرداخت‌های تأمین‌کننده", "پرداخت تأمین‌کننده"),
         ("supplier-payments.create", "ثبت پرداخت به تأمین‌کننده", "پرداخت تأمین‌کننده"),
         ("supplier-payments.reverse", "برگشت پرداخت تأمین‌کننده", "پرداخت تأمین‌کننده"),
+        // خزانه‌داری و اسناد مالی فاز A (سند طراحی finance-reports-fa
+        // بخش ۳)؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
+        ("finance.accounts.view", "مشاهده حساب‌های خزانه و مانده‌ها", "خزانه‌داری"),
+        ("finance.accounts.manage", "مدیریت حساب‌های خزانه و دسته‌بندی مالی", "خزانه‌داری"),
+        ("finance.entries.view", "مشاهده دفتر اسناد مالی", "خزانه‌داری"),
+        ("finance.documents.view", "مشاهده سندهای مالی", "خزانه‌داری"),
+        ("finance.documents.create", "ثبت سند مالی (هزینه/درآمد/انتقال/افتتاحیه)", "خزانه‌داری"),
+        ("finance.documents.reverse", "برگشت سند مالی", "خزانه‌داری"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -117,6 +125,10 @@ public static class AuthSeed
         // خرید فاز A: سازنده و تأییدکننده‌ی تعهد خرید یکی نیستند.
         ("purchasing-manager", "مدیر خرید", "تأمین‌کننده، سفارش خرید و تأیید/لغو/تکمیل آن"),
         ("purchasing-specialist", "کارشناس خرید", "ثبت تأمین‌کننده و پیش‌نویس سفارش خرید، بدون تأیید تعهد"),
+        // خزانه‌داری فاز A: کارشناس مالی سند ثبت می‌کند ولی حساب مدیریت
+        // نمی‌کند و سند برگشت نمی‌زند؛ مشاهده‌گر مالی فقط می‌بیند.
+        ("finance-operator", "کارشناس مالی", "مشاهده خزانه و دفتر و ثبت سند مالی، بدون مدیریت حساب و برگشت سند"),
+        ("finance-viewer", "مشاهده‌گر مالی", "فقط مشاهده حساب‌های خزانه، دفتر و سندهای مالی"),
     ];
 
     // ماتریس پیش‌فرض؛ مدیر سیستم همه‌ی دسترسی‌ها را دارد.
@@ -215,6 +227,27 @@ public static class AuthSeed
             "purchase-returns.view", "purchase-returns.approve",
             "supplier-payments.view", "supplier-payments.create",
             "supplier-payments.reverse",
+            // خزانه‌داری فاز A با مدیر مالی است: حساب، دفتر، سند و برگشت.
+            "finance.accounts.view", "finance.accounts.manage",
+            "finance.entries.view", "finance.documents.view",
+            "finance.documents.create", "finance.documents.reverse",
+        ],
+        ["finance-operator"] =
+        [
+            "customers.view", "customers.balance.view",
+            "invoices.view", "payments.view", "payments.create",
+            "suppliers.view", "suppliers.balance.view",
+            "purchase-invoices.view",
+            "supplier-payments.view", "supplier-payments.create",
+            "finance.accounts.view", "finance.entries.view",
+            "finance.documents.view", "finance.documents.create",
+        ],
+        ["finance-viewer"] =
+        [
+            "invoices.view", "payments.view",
+            "supplier-payments.view",
+            "finance.accounts.view", "finance.entries.view",
+            "finance.documents.view",
         ],
         ["purchasing-manager"] =
         [

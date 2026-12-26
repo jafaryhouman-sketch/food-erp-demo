@@ -264,6 +264,10 @@ public class CustomerPayment
     public DateTime PaymentDate { get; set; } = DateTime.UtcNow;
     public string? Reference { get; set; }
     public string? Notes { get; set; }
+    // حساب خزانه‌ی دریافت (فاز A مالی)؛ دریافت‌های پیش از خزانه‌داری
+    // خالی‌اند و ردیف دفتر ندارند. دریافت تازه بدون انتخاب حساب روی
+    // حساب پیش‌فرض می‌نشیند و ردیف دفتر مثبت می‌سازد.
+    public int? TreasuryAccountId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? IdempotencyKey { get; set; }
 
@@ -274,6 +278,7 @@ public class CustomerPayment
     public string? ReverseIdempotencyKey { get; set; }
 
     public Customer? Customer { get; set; }
+    public TreasuryAccount? TreasuryAccount { get; set; }
     public List<PaymentAllocation> Allocations { get; set; } = new();
 }
 

@@ -7,6 +7,7 @@ import {
 import { ChangePasswordScreen, LoginScreen } from './AuthScreens'
 import AdminPage from './AdminPage'
 import PurchasingPage from './PurchasingPage'
+import FinancePage, { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
 type Product = {
@@ -117,6 +118,7 @@ type CustomerPayment = {
   paymentDate: string; reference?: string | null; notes?: string | null
   isReversed: boolean; reversedAt?: string | null
   reversalReason?: string | null
+  treasuryAccountId?: number | null; treasuryAccountName?: string | null
   allocatedAmount: number; unallocatedAmount: number
   allocations: PaymentAllocation[]
 }
@@ -284,7 +286,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'admin'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'admin'>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -454,6 +456,8 @@ export default function App() {
   const [paymentMethod, setPaymentMethod] = useState('Cash')
   const [paymentDate, setPaymentDate] = useState('')
   const [paymentReference, setPaymentReference] = useState('')
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccount[]>([])
+  const [paymentTreasuryAccountId, setPaymentTreasuryAccountId] = useState('')
   const [paymentAllocations, setPaymentAllocations] = useState<Record<number, string>>({})
   const [paymentSaving, setPaymentSaving] = useState(false)
   const paymentCreateKey = useRef<string | null>(null)
@@ -1960,6 +1964,10 @@ export default function App() {
       setSalesReturns((await returnResponse.json()).items as SalesReturn[])
     if (customerResponse.ok)
       setCustomers((await customerResponse.json()).items as Customer[])
+    if (can('finance.accounts.view')) {
+      try { setTreasuryAccounts(await loadTreasuryAccounts()) }
+      catch { setTreasuryAccounts([]) }
+    }
     setApiConnected(true)
   }
 
@@ -2057,6 +2065,8 @@ export default function App() {
           paymentDate: paymentDate
             ? new Date(paymentDate).toISOString() : null,
           reference: paymentReference || null, allocations,
+          treasuryAccountId: paymentTreasuryAccountId
+            ? Number(paymentTreasuryAccountId) : null,
         }),
       })
       const body = await response.json().catch(() => null)
@@ -2132,6 +2142,7 @@ export default function App() {
           {can('invoices.view') && <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>}
           {can('customers.view') && <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([can('products.view') ? loadProducts() : Promise.resolve(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>}
           {canAny(['suppliers.view', 'purchase-orders.view', 'purchase-receipts.view', 'purchase-invoices.view', 'supplier-payments.view', 'purchase-returns.view']) && <button className={`nav-item ${activePage === 'purchasing' ? 'selected' : ''}`} onClick={() => setActivePage('purchasing')}><span>⇩</span> خرید و تأمین‌کنندگان</button>}
+          {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری و اسناد مالی</button>}
           {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
         </nav>
 
@@ -2147,14 +2158,14 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری و اسناد مالی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>
@@ -2702,6 +2713,18 @@ export default function App() {
                     <option key={value} value={value}>{label}</option>
                   ))}
                 </select>
+                {treasuryAccounts.length > 0 && (
+                  <select aria-label="حساب خزانه‌ی دریافت"
+                    value={paymentTreasuryAccountId}
+                    onChange={(e) => setPaymentTreasuryAccountId(e.target.value)}>
+                    <option value="">حساب پیش‌فرض خزانه</option>
+                    {treasuryAccounts.map(a => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.typeLabel}، مانده {money(a.balance)} تومان)
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <input aria-label="تاریخ دریافت" type="date" value={paymentDate}
                   onChange={(e) => setPaymentDate(e.target.value)} />
                 <input aria-label="مرجع دریافت" value={paymentReference}
@@ -2770,6 +2793,7 @@ export default function App() {
                       <td><span className="product-code">{payment.paymentNumber}</span></td>
                       <td className="product-name">{payment.customerName || '—'}</td>
                       <td>{new Date(payment.paymentDate).toLocaleDateString('fa-IR')} — {payment.methodLabel}
+                        {payment.treasuryAccountName ? <><br /><small>حساب: {payment.treasuryAccountName}</small></> : null}
                         {payment.reference ? <><br /><small>مرجع: {payment.reference}</small></> : null}</td>
                       <td className="price-cell">{money(payment.amount)} <small>تومان</small></td>
                       <td>{payment.allocations.length === 0 ? '—'
