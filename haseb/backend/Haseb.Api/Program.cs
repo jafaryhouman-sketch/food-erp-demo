@@ -319,7 +319,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -1427,6 +1427,8 @@ static object CustomerBody(Customer c, CustomerBalance? balance = null) => new
     c.ContactName, c.Phone, c.City, c.Address, c.TaxId,
     c.CreditLimit, c.PaymentTermsDays, c.PriceListId,
     priceListName = c.PriceList?.Name, c.IsActive,
+    c.RouteId, routeName = c.Route?.Name, routeCode = c.Route?.Code,
+    c.RouteSequence, c.Latitude, c.Longitude,
     c.CreatedAt, c.UpdatedAt,
     receivables = balance?.Receivables ?? 0m,
     confirmedOrderExposure = balance?.ConfirmedOrderExposure ?? 0m,
@@ -1445,12 +1447,14 @@ static IResult CustomerError(CustomerStatus status, string? error) => status swi
 static CustomerRequest ToCustomerRequest(CustomerInput input, string? idempotencyKey) => new(
     input.Code, input.Name, input.Type, input.ContactName, input.Phone,
     input.City, input.Address, input.TaxId, input.CreditLimit,
-    input.PaymentTermsDays, input.PriceListId, input.IsActive, idempotencyKey);
+    input.PaymentTermsDays, input.PriceListId, input.IsActive, idempotencyKey,
+    input.Latitude, input.Longitude);
 
 app.MapGet("/api/v1/customers", async (
     string? search, bool? isActive, int? page, int? pageSize, HasebDbContext db) =>
 {
-    var query = db.Customers.AsNoTracking().Include(c => c.PriceList).AsQueryable();
+    var query = db.Customers.AsNoTracking().Include(c => c.PriceList)
+        .Include(c => c.Route).AsQueryable();
     if (isActive is not null)
         query = query.Where(c => c.IsActive == isActive);
     if (!string.IsNullOrWhiteSpace(search))
@@ -1475,6 +1479,7 @@ app.MapGet("/api/v1/customers", async (
 app.MapGet("/api/v1/customers/{id:int}", async (int id, HasebDbContext db) =>
 {
     var customer = await db.Customers.AsNoTracking().Include(c => c.PriceList)
+        .Include(c => c.Route)
         .SingleOrDefaultAsync(c => c.Id == id);
     return customer is null
         ? Results.NotFound(new { error = "مشتری پیدا نشد." })
@@ -4195,6 +4200,465 @@ app.MapGet("/api/v1/audit-logs/verify", async (HasebDbContext db) =>
     return Results.Ok(new { valid, count, brokenAtId });
 }).RequirePermission("audit.view");
 
+
+// توزیع و ناوگان فاز A (سند طراحی distribution-fleet-fa): خودرو با
+// انبار در راه اختصاصی، راننده با اتصال اختیاری به کاربر و مسیر توزیع
+// با انتساب مشتری. سفر و بارگیری روی خودرو در فاز B می‌آید.
+static object VehicleBody(Vehicle v, decimal stockQuantity = 0) => new
+{
+    v.Id, v.BranchId, v.PlateNumber, v.PlateNormalized, v.Type,
+    typeLabel = VehicleTypes.Label(v.Type),
+    v.CapacityWeightKg, v.CapacityVolumeM3, v.IsRefrigerated,
+    v.Status, statusLabel = VehicleStatuses.Label(v.Status),
+    v.WarehouseId, warehouseCode = v.Warehouse?.Code,
+    warehouseName = v.Warehouse?.Name,
+    warehouseType = v.Warehouse?.Type,
+    warehouseIsActive = v.Warehouse?.IsActive,
+    stockQuantity, v.Notes, v.CreatedAt, v.UpdatedAt
+};
+
+static object DriverBody(Driver d) => new
+{
+    d.Id, d.BranchId, d.FullName, d.Phone, d.LicenseNumber,
+    d.LicenseType, d.LicenseExpiryDate,
+    licenseExpired = d.LicenseExpiryDate is not null
+        && d.LicenseExpiryDate < DateOnly.FromDateTime(DateTime.UtcNow),
+    d.IsActive, d.UserId, username = d.User?.Username,
+    userDisplayName = d.User?.DisplayName,
+    d.Notes, d.CreatedAt, d.UpdatedAt
+};
+
+static object RouteBody(DistributionRoute r, int customerCount = 0) => new
+{
+    r.Id, r.BranchId, r.Code, r.Name, r.City, r.Area, r.Description,
+    r.IsActive, r.CenterLatitude, r.CenterLongitude,
+    customerCount, r.CreatedAt, r.UpdatedAt
+};
+
+static IResult FleetError(FleetStatus status, string? error) => status switch
+{
+    FleetStatus.NotFound => Results.NotFound(new { error }),
+    FleetStatus.Conflict => Results.Conflict(new { error }),
+    _ => Results.BadRequest(new { error })
+};
+
+app.MapGet("/api/v1/fleet/vehicles", async (
+    string? search, string? status, HasebDbContext db) =>
+{
+    var query = db.Vehicles.AsNoTracking().Include(v => v.Warehouse)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(v => v.Status == status.Trim());
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        var normalized = FleetService.NormalizePlate(term);
+        query = query.Where(v => v.PlateNumber.Contains(term)
+            || v.PlateNormalized.Contains(normalized));
+    }
+    var vehicles = await query.OrderBy(v => v.PlateNumber).ThenBy(v => v.Id)
+        .Take(500).ToListAsync();
+    var items = new List<object>();
+    foreach (var vehicle in vehicles)
+        items.Add(VehicleBody(vehicle,
+            await FleetService.VehicleStockQuantityAsync(db, vehicle.WarehouseId)));
+    return Results.Ok(new { items, total = items.Count });
+}).RequirePermission("fleet.vehicles.view");
+
+app.MapGet("/api/v1/fleet/vehicles/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var vehicle = await db.Vehicles.AsNoTracking().Include(v => v.Warehouse)
+        .SingleOrDefaultAsync(v => v.Id == id);
+    return vehicle is null
+        ? Results.NotFound(new { error = "خودرو پیدا نشد." })
+        : Results.Ok(VehicleBody(vehicle,
+            await FleetService.VehicleStockQuantityAsync(db, vehicle.WarehouseId)));
+}).RequirePermission("fleet.vehicles.view");
+
+app.MapPost("/api/v1/fleet/vehicles", async (
+    VehicleInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var result = await FleetService.CreateVehicleAsync(db, new VehicleRequest(
+        input.PlateNumber, input.Type, input.CapacityWeightKg,
+        input.CapacityVolumeM3, input.IsRefrigerated, input.Status,
+        input.WarehouseId, input.Notes,
+        request.Headers["Idempotency-Key"].FirstOrDefault()
+            ?? input.IdempotencyKey));
+    if (result.Vehicle is null)
+        return FleetError(result.Status, result.Error);
+    if (result.Status == FleetStatus.Created)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.vehicles.create", "Vehicle", result.Vehicle.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                plateNumber = result.Vehicle.PlateNumber,
+                type = result.Vehicle.Type,
+                status = result.Vehicle.Status,
+                warehouseId = result.Vehicle.WarehouseId
+            }));
+    var body = VehicleBody(result.Vehicle);
+    return result.Status == FleetStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/fleet/vehicles/{result.Vehicle.Id}", body);
+}).RequirePermission("fleet.vehicles.manage");
+
+app.MapPut("/api/v1/fleet/vehicles/{id:int}", async (
+    int id, VehicleInput input, HasebDbContext db, HttpContext context) =>
+{
+    var before = await db.Vehicles.AsNoTracking().Where(v => v.Id == id)
+        .Select(v => new { v.PlateNumber, v.Type, v.Status, v.IsRefrigerated })
+        .SingleOrDefaultAsync();
+    var result = await FleetService.UpdateVehicleAsync(db, id, new VehicleRequest(
+        input.PlateNumber, input.Type, input.CapacityWeightKg,
+        input.CapacityVolumeM3, input.IsRefrigerated, input.Status,
+        null, input.Notes));
+    if (result.Vehicle is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.vehicles.update", "Vehicle", id.ToString(),
+            beforeJson: AuditService.Json(before),
+            afterJson: AuditService.Json(new
+            {
+                plateNumber = result.Vehicle.PlateNumber,
+                type = result.Vehicle.Type,
+                status = result.Vehicle.Status,
+                isRefrigerated = result.Vehicle.IsRefrigerated
+            }));
+    return result.Vehicle is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(VehicleBody(result.Vehicle,
+            await FleetService.VehicleStockQuantityAsync(
+                db, result.Vehicle.WarehouseId)));
+}).RequirePermission("fleet.vehicles.manage");
+
+app.MapPost("/api/v1/fleet/vehicles/{id:int}/status", async (
+    int id, VehicleStatusInput input, HasebDbContext db, HttpContext context) =>
+{
+    var before = await db.Vehicles.AsNoTracking().Where(v => v.Id == id)
+        .Select(v => v.Status).SingleOrDefaultAsync();
+    var result = await FleetService.SetVehicleStatusAsync(db, id, input.Status);
+    if (result.Vehicle is not null && before != result.Vehicle.Status)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.vehicles.status", "Vehicle", id.ToString(),
+            beforeJson: AuditService.Json(new { status = before }),
+            afterJson: AuditService.Json(new { status = result.Vehicle.Status }),
+            reason: input.Reason);
+    return result.Vehicle is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(VehicleBody(result.Vehicle));
+}).RequirePermission("fleet.vehicles.manage");
+
+app.MapDelete("/api/v1/fleet/vehicles/{id:int}", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.DeleteVehicleAsync(db, id);
+    if (result.Status == FleetStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.vehicles.delete", "Vehicle", id.ToString());
+    return result.Status == FleetStatus.Ok
+        ? Results.NoContent()
+        : FleetError(result.Status, result.Error);
+}).RequirePermission("fleet.vehicles.delete");
+
+app.MapGet("/api/v1/fleet/drivers", async (
+    string? search, bool? isActive, HasebDbContext db) =>
+{
+    var query = db.Drivers.AsNoTracking().Include(d => d.User).AsQueryable();
+    if (isActive is not null)
+        query = query.Where(d => d.IsActive == isActive);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(d => d.FullName.Contains(term)
+            || d.Phone.Contains(term)
+            || (d.LicenseNumber != null && d.LicenseNumber.Contains(term)));
+    }
+    var drivers = await query.OrderBy(d => d.FullName).ThenBy(d => d.Id)
+        .Take(500).ToListAsync();
+    return Results.Ok(new
+    {
+        items = drivers.Select(DriverBody).ToList(), total = drivers.Count
+    });
+}).RequirePermission("fleet.drivers.view");
+
+app.MapGet("/api/v1/fleet/drivers/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var driver = await db.Drivers.AsNoTracking().Include(d => d.User)
+        .SingleOrDefaultAsync(d => d.Id == id);
+    return driver is null
+        ? Results.NotFound(new { error = "راننده پیدا نشد." })
+        : Results.Ok(DriverBody(driver));
+}).RequirePermission("fleet.drivers.view");
+
+// فهرست حساب‌ها برای اتصال راننده؛ مدیر توزیع به مدیریت کاربران دسترسی
+// ندارد ولی برای این انتخاب به فهرست محدود نیاز دارد.
+app.MapGet("/api/v1/fleet/driver-user-options", async (HasebDbContext db) =>
+{
+    var linked = await db.Drivers.AsNoTracking()
+        .Where(d => d.UserId != null)
+        .Select(d => new { d.Id, d.UserId, d.FullName }).ToListAsync();
+    var users = await db.Users.AsNoTracking()
+        .OrderBy(u => u.Username).Take(500).ToListAsync();
+    return Results.Ok(new
+    {
+        items = users.Select(u => new
+        {
+            id = u.Id, username = u.Username, displayName = u.DisplayName,
+            isActive = u.IsActive,
+            linkedDriverId = linked.FirstOrDefault(l => l.UserId == u.Id)?.Id,
+            linkedDriverName = linked.FirstOrDefault(l => l.UserId == u.Id)?.FullName
+        }).ToList()
+    });
+}).RequirePermission("fleet.drivers.manage");
+
+app.MapPost("/api/v1/fleet/drivers", async (
+    DriverInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var result = await FleetService.CreateDriverAsync(db, new DriverRequest(
+        input.FullName, input.Phone, input.LicenseNumber, input.LicenseType,
+        input.LicenseExpiryDate, input.IsActive, input.UserId, input.Notes,
+        request.Headers["Idempotency-Key"].FirstOrDefault()
+            ?? input.IdempotencyKey));
+    if (result.Driver is null)
+        return FleetError(result.Status, result.Error);
+    if (result.Status == FleetStatus.Created)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.drivers.create", "Driver", result.Driver.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                fullName = result.Driver.FullName,
+                userId = result.Driver.UserId,
+                isActive = result.Driver.IsActive
+            }));
+    var body = DriverBody(result.Driver);
+    return result.Status == FleetStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/fleet/drivers/{result.Driver.Id}", body);
+}).RequirePermission("fleet.drivers.manage");
+
+app.MapPut("/api/v1/fleet/drivers/{id:int}", async (
+    int id, DriverInput input, HasebDbContext db, HttpContext context) =>
+{
+    var before = await db.Drivers.AsNoTracking().Where(d => d.Id == id)
+        .Select(d => new { d.FullName, d.UserId, d.IsActive })
+        .SingleOrDefaultAsync();
+    var result = await FleetService.UpdateDriverAsync(db, id, new DriverRequest(
+        input.FullName, input.Phone, input.LicenseNumber, input.LicenseType,
+        input.LicenseExpiryDate, input.IsActive, input.UserId, input.Notes));
+    if (result.Driver is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.drivers.update", "Driver", id.ToString(),
+            beforeJson: AuditService.Json(before),
+            afterJson: AuditService.Json(new
+            {
+                fullName = result.Driver.FullName,
+                userId = result.Driver.UserId,
+                isActive = result.Driver.IsActive
+            }));
+    return result.Driver is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(DriverBody(result.Driver));
+}).RequirePermission("fleet.drivers.manage");
+
+app.MapPost("/api/v1/fleet/drivers/{id:int}/activate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.SetDriverActiveAsync(db, id, isActive: true);
+    if (result.Driver is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.drivers.activate", "Driver", id.ToString());
+    return result.Driver is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(DriverBody(result.Driver));
+}).RequirePermission("fleet.drivers.manage");
+
+app.MapPost("/api/v1/fleet/drivers/{id:int}/deactivate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.SetDriverActiveAsync(db, id, isActive: false);
+    if (result.Driver is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.drivers.deactivate", "Driver", id.ToString());
+    return result.Driver is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(DriverBody(result.Driver));
+}).RequirePermission("fleet.drivers.manage");
+
+app.MapDelete("/api/v1/fleet/drivers/{id:int}", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.DeleteDriverAsync(db, id);
+    if (result.Status == FleetStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.drivers.delete", "Driver", id.ToString());
+    return result.Status == FleetStatus.Ok
+        ? Results.NoContent()
+        : FleetError(result.Status, result.Error);
+}).RequirePermission("fleet.drivers.delete");
+
+app.MapGet("/api/v1/fleet/routes", async (
+    string? search, bool? isActive, HasebDbContext db) =>
+{
+    var query = db.DistributionRoutes.AsNoTracking().AsQueryable();
+    if (isActive is not null)
+        query = query.Where(r => r.IsActive == isActive);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(r => r.Code.Contains(term) || r.Name.Contains(term)
+            || (r.City != null && r.City.Contains(term))
+            || (r.Area != null && r.Area.Contains(term)));
+    }
+    var routes = await query.OrderBy(r => r.Code).ThenBy(r => r.Id)
+        .Take(500).ToListAsync();
+    var counts = await db.Customers.AsNoTracking()
+        .Where(c => c.RouteId != null)
+        .GroupBy(c => c.RouteId!.Value)
+        .Select(g => new { RouteId = g.Key, Count = g.Count() })
+        .ToDictionaryAsync(x => x.RouteId, x => x.Count);
+    return Results.Ok(new
+    {
+        items = routes.Select(r => RouteBody(r, counts.GetValueOrDefault(r.Id)))
+            .ToList(),
+        total = routes.Count
+    });
+}).RequirePermission("fleet.routes.view");
+
+app.MapGet("/api/v1/fleet/routes/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var route = await db.DistributionRoutes.AsNoTracking()
+        .SingleOrDefaultAsync(r => r.Id == id);
+    if (route is null)
+        return Results.NotFound(new { error = "مسیر توزیع پیدا نشد." });
+    var customers = await db.Customers.AsNoTracking()
+        .Where(c => c.RouteId == id)
+        .OrderBy(c => c.RouteSequence ?? int.MaxValue).ThenBy(c => c.Code)
+        .Select(c => new
+        {
+            c.Id, c.Code, c.Name, c.City, c.Phone, c.IsActive,
+            c.RouteSequence, c.Latitude, c.Longitude
+        }).ToListAsync();
+    return Results.Ok(new
+    {
+        route = RouteBody(route, customers.Count), customers
+    });
+}).RequirePermission("fleet.routes.view");
+
+app.MapPost("/api/v1/fleet/routes", async (
+    RouteInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var result = await FleetService.CreateRouteAsync(db, new RouteRequest(
+        input.Code, input.Name, input.City, input.Area, input.Description,
+        input.IsActive, input.CenterLatitude, input.CenterLongitude,
+        request.Headers["Idempotency-Key"].FirstOrDefault()
+            ?? input.IdempotencyKey));
+    if (result.Route is null)
+        return FleetError(result.Status, result.Error);
+    if (result.Status == FleetStatus.Created)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.routes.create", "DistributionRoute",
+            result.Route.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                code = result.Route.Code, name = result.Route.Name,
+                isActive = result.Route.IsActive
+            }));
+    var body = RouteBody(result.Route);
+    return result.Status == FleetStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/fleet/routes/{result.Route.Id}", body);
+}).RequirePermission("fleet.routes.manage");
+
+app.MapPut("/api/v1/fleet/routes/{id:int}", async (
+    int id, RouteInput input, HasebDbContext db, HttpContext context) =>
+{
+    var before = await db.DistributionRoutes.AsNoTracking()
+        .Where(r => r.Id == id)
+        .Select(r => new { r.Code, r.Name, r.IsActive })
+        .SingleOrDefaultAsync();
+    var result = await FleetService.UpdateRouteAsync(db, id, new RouteRequest(
+        input.Code, input.Name, input.City, input.Area, input.Description,
+        input.IsActive, input.CenterLatitude, input.CenterLongitude));
+    if (result.Route is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.routes.update", "DistributionRoute", id.ToString(),
+            beforeJson: AuditService.Json(before),
+            afterJson: AuditService.Json(new
+            {
+                code = result.Route.Code, name = result.Route.Name,
+                isActive = result.Route.IsActive
+            }));
+    if (result.Route is null)
+        return FleetError(result.Status, result.Error);
+    var count = await db.Customers.CountAsync(c => c.RouteId == id);
+    return Results.Ok(RouteBody(result.Route, count));
+}).RequirePermission("fleet.routes.manage");
+
+app.MapPost("/api/v1/fleet/routes/{id:int}/activate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.SetRouteActiveAsync(db, id, isActive: true);
+    if (result.Route is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.routes.activate", "DistributionRoute", id.ToString());
+    return result.Route is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(RouteBody(result.Route,
+            await db.Customers.CountAsync(c => c.RouteId == id)));
+}).RequirePermission("fleet.routes.manage");
+
+app.MapPost("/api/v1/fleet/routes/{id:int}/deactivate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.SetRouteActiveAsync(db, id, isActive: false);
+    if (result.Route is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.routes.deactivate", "DistributionRoute", id.ToString());
+    return result.Route is null
+        ? FleetError(result.Status, result.Error)
+        : Results.Ok(RouteBody(result.Route,
+            await db.Customers.CountAsync(c => c.RouteId == id)));
+}).RequirePermission("fleet.routes.manage");
+
+app.MapDelete("/api/v1/fleet/routes/{id:int}", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await FleetService.DeleteRouteAsync(db, id);
+    if (result.Status == FleetStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "fleet.routes.delete", "DistributionRoute", id.ToString());
+    return result.Status == FleetStatus.Ok
+        ? Results.NoContent()
+        : FleetError(result.Status, result.Error);
+}).RequirePermission("fleet.routes.delete");
+
+app.MapPut("/api/v1/fleet/routes/{id:int}/customers", async (
+    int id, RouteCustomersInput input, HasebDbContext db,
+    HttpContext context) =>
+{
+    var result = await FleetService.AssignRouteCustomersAsync(
+        db, id, input.CustomerIds);
+    if (result.Route is null)
+        return FleetError(result.Status, result.Error);
+    await AuditService.AppendAsync(db, Actor(context),
+        "fleet.routes.assign", "DistributionRoute", id.ToString(),
+        afterJson: AuditService.Json(new
+        {
+            assignedCustomerIds = result.AssignedCustomerIds,
+            removedCustomerIds = result.RemovedCustomerIds,
+            movedCustomerIds = result.MovedCustomerIds
+        }));
+    return Results.Ok(new
+    {
+        route = RouteBody(result.Route, result.AssignedCustomerIds?.Count ?? 0),
+        assignedCustomerIds = result.AssignedCustomerIds,
+        removedCustomerIds = result.RemovedCustomerIds,
+        movedCustomerIds = result.MovedCustomerIds
+    });
+}).RequirePermission("fleet.routes.assign");
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -4243,7 +4707,8 @@ record CustomerInput(string? Code, string? Name, string? Type = null,
     string? ContactName = null, string? Phone = null, string? City = null,
     string? Address = null, string? TaxId = null, decimal CreditLimit = 0,
     int? PaymentTermsDays = null, int? PriceListId = null, bool IsActive = true,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null, decimal? Latitude = null,
+    decimal? Longitude = null);
 record PriceListInput(string? Code, string? Name, string? Description = null,
     bool IsActive = true, bool IsDefault = false, string? IdempotencyKey = null);
 record PriceListItemInput(int ProductId, decimal UnitPrice,
@@ -4361,6 +4826,23 @@ record FinancialDocumentInput(string? Type, int TreasuryAccountId,
     int? FinanceCategoryId = null, DateTime? DocumentDate = null,
     string? Reference = null, string? Notes = null,
     string? IdempotencyKey = null);
+
+record VehicleInput(string? PlateNumber, string? Type = null,
+    decimal? CapacityWeightKg = null, decimal? CapacityVolumeM3 = null,
+    bool IsRefrigerated = false, string? Status = null,
+    int? WarehouseId = null, string? Notes = null,
+    string? IdempotencyKey = null);
+record VehicleStatusInput(string? Status, string? Reason = null);
+record DriverInput(string? FullName, string? Phone,
+    string? LicenseNumber = null, string? LicenseType = null,
+    DateOnly? LicenseExpiryDate = null, bool IsActive = true,
+    int? UserId = null, string? Notes = null,
+    string? IdempotencyKey = null);
+record RouteInput(string? Code, string? Name, string? City = null,
+    string? Area = null, string? Description = null, bool IsActive = true,
+    decimal? CenterLatitude = null, decimal? CenterLongitude = null,
+    string? IdempotencyKey = null);
+record RouteCustomersInput(List<int>? CustomerIds = null);
 
 record LoginInput(string? Username = null, string? Password = null,
     string? ClientType = null);

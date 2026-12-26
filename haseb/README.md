@@ -1247,3 +1247,53 @@ alerts) are complete. Not yet built (do not treat as done): bank
 statement matching (reconciled flag on ledger entries), cheque
 endorsement, double-entry journal and any tax filing; see the design
 doc for exact formulas.
+
+## Distribution + fleet — Phase A (fleet master data)
+
+Design: `docs/design/distribution-fleet-fa.md`. Trip/dispatch (Phase B)
+and driver cash collection + vehicle reconciliation (Phase C) are
+designed there but **not built yet**; route optimization and live GPS
+remain deferred — only coordinate fields are stored, with no external
+map dependency.
+
+- Vehicles (`Vehicles`): unique normalized plate (Persian/Arabic digits
+  and separators normalized, display plate kept as entered), type
+  (Truck/Pickup/Van/Motorcycle/Other), optional weight/volume capacity,
+  refrigerated flag and status (Active/Maintenance/Inactive). Creating
+  a vehicle auto-creates its own in-transit warehouse (`VEH-{id}`,
+  "خودرو {plate}", type `Transit`, not sellable) in the same
+  transaction, or maps an existing unassigned transit warehouse.
+  Maintenance/inactive is rejected with 409 while the vehicle warehouse
+  still holds loaded stock; deactivation also deactivates the vehicle
+  warehouse. Delete only without stock/loading history, otherwise 409
+  Persian + deactivate; deleting a history-free vehicle also removes
+  its auto-created warehouse (a mapped warehouse is kept).
+- Drivers (`Drivers`): name and phone required, optional license
+  number/type/expiry (expired license is flagged, not blocking),
+  active flag and an optional unique link to a user account (inactive
+  users cannot be linked). Phase B "my trips" reads this link.
+- Routes (`DistributionRoutes`): branch-unique code, name, city/area,
+  active flag and optional center coordinates. Customers get one
+  primary route via `Customer.RouteId` + `RouteSequence` (visit order)
+  and optional `Latitude`/`Longitude`; assignment is a replace-set
+  `PUT /api/v1/fleet/routes/{id}/customers` that moves customers from
+  other routes and unassigns removed ones. Deleting a route with
+  assigned customers is 409.
+- API under `/api/v1/fleet` (vehicles, drivers, routes, driver
+  user-options for the link picker), idempotency keys on creates,
+  Persian errors, hash-chain audit on create/update/status/deactivate/
+  delete/assign.
+- Permissions: 10 new codes (`fleet.vehicles.view/manage/delete`,
+  `fleet.drivers.view/manage/delete`, `fleet.routes.view/manage/
+  delete`, `fleet.routes.assign`) appended to the catalog (now 102).
+  Distribution manager has all ten; warehouse manager views fleet and
+  routes; sales manager views routes/vehicles and assigns customers;
+  sales rep views routes; storekeeper views vehicles; the driver role
+  has no fleet-admin permission (own-trip access comes in Phase B).
+- Frontend: Persian RTL fleet page (`frontend/src/FleetPage.tsx`) with
+  vehicle/driver/route tabs, permission-gated menu and actions,
+  Jalali license-expiry input/display and customer-route assignment.
+- Migration `DistributionPhaseA` creates the three tables, adds the
+  customer route/coordinate columns and seeds the new permissions and
+  role-matrix rows; existing business data is untouched. The generic
+  `TRANSIT` warehouse stays for loadings without a trip.
