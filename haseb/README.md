@@ -377,3 +377,101 @@ Still unverified / remaining, honestly:
 - Next recommended module: customers + orders vertical (customer credit,
   order → reservation → loading/delivery → receipt), reusing the
   reservation reference placeholder built in Phase 3.
+
+## Customer + order cycle — Phase A (customers and price lists, PR #8)
+
+Design: `docs/design/customer-order-cycle-fa.md` (entities for the whole
+cycle, order status lifecycle Draft → Confirmed → Reserved/ReadyToLoad →
+Loaded → Delivered/PartiallyDelivered → Completed + Cancelled, credit
+rule, discount ceiling, configurable tax, reservation integration,
+returns to quarantine, invoice/receipt/balance model without double-entry
+accounting, and the Phase A/B/C plan with acceptance criteria).
+Configurable defaults chosen: default payment terms 30 days
+(`Sales:DefaultPaymentTermsDays`, fail-fast when invalid), new-customer
+credit limit 0 = cash-only until a manager raises it, discount ceiling
+10% (`Sales:MaxDiscountPercent`, Phase B), tax rate 10%
+(`Sales:TaxRatePercent`, Phase C), reservation lifetime 48h (existing).
+
+Phase A implemented:
+
+- `Customer`: branch-scoped unique code, name, type
+  (Retail/Wholesale/Distributor/Other with Persian labels), contact
+  name/phone, city/address, optional tax/economic id, credit limit
+  (decimal, 0 = cash-only), payment terms days (0–365), optional price
+  list assignment, active flag, UTC created/updated, idempotency key on
+  create. Endpoints: `GET/POST /api/v1/customers` (search + active
+  filter + pagination), `GET/PUT/DELETE /api/v1/customers/{id}`,
+  `POST .../activate|deactivate`. Persian server validation; duplicate
+  code is 409; assigning an inactive price list is 400 (keeping an
+  existing assignment that later became inactive does not block edits).
+  Delete is allowed only without history — the guard lives in
+  `CustomerService.DeleteAsync`, where Phase B/C document tables plug
+  in; with history the answer is 409 with the Persian deactivate
+  message. No order/invoice tables exist yet, so no fake history.
+- `PriceList` + `PriceListItem`: unique code, name, description, active,
+  at most one active default (filtered unique index; a new default
+  replaces the old), items are product + unit price per base unit with
+  optional effective-from/to dates; overlapping effective ranges for one
+  product in one list are rejected (409). Endpoints:
+  `GET/POST /api/v1/price-lists`, `GET/PUT/DELETE /api/v1/price-lists/{id}`,
+  `GET/POST /api/v1/price-lists/{id}/items`,
+  `PUT/DELETE /api/v1/price-lists/{id}/items/{itemId}`. A price list
+  assigned to a customer cannot be deleted (409, deactivate instead);
+  its items cascade with it because order prices are snapshotted, and a
+  product with price items can no longer be deleted (409).
+- Price resolution `GET /api/v1/customers/{id}/prices/{productId}?date=`:
+  customer's active list → active default list → product base sale price
+  (`Product.Price`, which already existed and stays the fallback; the
+  product form already edits it as «قیمت فروش»). The response carries the
+  unit price, base price, source and source list for Phase B snapshotting.
+- Customer balance `GET /api/v1/customers/{id}/balance`: the Phase C
+  structure (open invoices, return credits, payments, receivables,
+  balance, available credit = limit − receivables) with real zeros —
+  no invoices or payments can exist yet, so nothing is faked. Customer
+  list/detail also carry balance and available credit.
+- Migration `CustomerOrderPhaseA` is additive only (Customers,
+  PriceLists, PriceListItems + indexes/FKs with Restrict except item
+  cascade) and safe on the existing database.
+- Frontend (Persian RTL): «مشتریان و قیمت‌ها» page with customer
+  list/search/active filter, customer form (type, contact, credit
+  limit, payment terms, price list, active), balance/available-credit
+  columns, activate/deactivate/delete with confirmation, price-list
+  management and price-item form/table with effective dates. Stable
+  idempotency key per create attempt; server errors are shown.
+- Backend tests added in `CustomerOrderPhaseATests.cs` (duplicate code,
+  Persian validation, idempotent replay, deactivate/activate/delete,
+  zero balance, single active default, assigned-list delete block,
+  inactive-assignment rules, overlapping/adjacent effective ranges,
+  three-layer price resolution with effective dates and inactive-list
+  fallback, product-with-price-item delete conflict).
+- Verified against real PostgreSQL 16.4 starting from a simulated
+  post-stabilization database (all 5 migrations applied, legacy stock 6
+  and base price 150,000 preserved): 53/53 HTTP checks passed, including
+  customer create with default terms 30 and credit 5,000,000, duplicate
+  code 409, idempotent replays, price 800 from the customer list / 900
+  from the default list / 1,000 base price, past/future effective rows
+  (700/850) with today falling back to 900, balance 0 with available
+  credit equal to the limit, assigned price-list delete 409,
+  inactive-list fallback and assignment rejection, exactly one active
+  default, deactivate/activate/delete-without-history, product with
+  price items delete 409, 10 concurrent same-code creates yielding
+  exactly 1 success and 9 conflicts, regression receipt 20 → reservation
+  5 (physical 20, reserved 5, available 15) → consume (15/0/15), and
+  data surviving an API restart. Backend, test project and frontend
+  (`npm ci` + build) build.
+
+Still unverified / remaining, honestly:
+
+- `dotnet test` execution still cannot complete in the preparation
+  environment (testhost connection timeout after 90s, tried once for
+  this phase); the official test run must be confirmed in
+  CI/Codespaces. Phase A behavior above was proven against real
+  PostgreSQL over HTTP instead.
+- The CI workflow file (`.github/workflows/erp-tests.yml`) is still not
+  on GitHub because the GitHub App lacks the `workflows` permission.
+- Docker Compose in the owner's Codespaces has not been verified yet.
+- Authentication/roles/audit are still not built; manager-approval rules
+  in the design (credit exceptions, discount ceiling, inactive customer)
+  land with Phase B as approval flags until users exist.
+- Next: Phase B (sales order + reservation + credit/discount control),
+  then Phase C (delivery, invoice, returns to quarantine, receipts).

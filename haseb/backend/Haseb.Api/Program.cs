@@ -41,6 +41,16 @@ if (alertThresholds.NearExpiryDays is < 0 or > 3650
         "Inventory:ReservationExpiringAlertHours بین ۰ تا ۷۲۰ ساعت و " +
         "Inventory:StaleTransferAlertDays بین ۰ تا ۳۶۵ روز باشد.");
 
+
+// تنظیمات فروش (چرخه‌ی مشتری و سفارش، سند طراحی customer-order-cycle-fa):
+//   Sales:DefaultPaymentTermsDays  مهلت پرداخت پیش‌فرض مشتری تازه، پیش‌فرض ۳۰ روز
+// سقف تخفیف و نرخ مالیات در فازهای B و C به همین بخش اضافه می‌شوند.
+var defaultPaymentTermsDays = builder.Configuration
+    .GetValue("Sales:DefaultPaymentTermsDays", 30);
+if (defaultPaymentTermsDays is < 0 or > CustomerService.MaxPaymentTermsDays)
+    throw new InvalidOperationException(
+        "مهلت پرداخت پیش‌فرض (Sales:DefaultPaymentTermsDays) باید بین ۰ تا ۳۶۵ روز باشد.");
+
 var app = builder.Build();
 
 // Swagger فقط در محیط توسعه باز است، نه در Production.
@@ -60,7 +70,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" }));
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory" } }));
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory", "customers", "price-lists" } }));
 
 // کالاها
 app.MapGet("/api/v1/products", async (HasebDbContext db) =>
@@ -206,7 +216,7 @@ app.MapDelete("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
         DeleteProductStatus.NotFound => Results.NotFound(),
         _ => Results.Conflict(new
         {
-            error = "این کالا سابقه گردش انبار دارد و قابل حذف نیست؛ به‌جای حذف، آن را غیرفعال کنید."
+            error = "این کالا سابقه گردش انبار یا ردیف لیست قیمت دارد و قابل حذف نیست؛ به‌جای حذف، آن را غیرفعال کنید."
         })
     };
 });
@@ -991,6 +1001,260 @@ app.MapPost("/api/v1/inventory/write-offs", async (
     return QuarantineMovementResult(result, "/api/v1/inventory/write-offs");
 });
 
+
+// مشتری و لیست قیمت (فاز A چرخه‌ی مشتری و سفارش): CRUD با اعتبارسنجی فارسی،
+// کد یکتا، غیرفعال‌سازی به‌جای حذفِ دارای سابقه، Idempotency ساخت، تعیین
+// قیمت سه‌لایه و مانده‌ی محاسبه‌ای مشتری (فعلاً واقعاً صفر؛ فاز C اسناد را
+// وصل می‌کند). سند طراحی: docs/design/customer-order-cycle-fa.md
+static object CustomerBody(Customer c, CustomerBalance? balance = null) => new
+{
+    c.Id, c.BranchId, c.Code, c.Name, c.Type, typeLabel = CustomerTypes.Label(c.Type),
+    c.ContactName, c.Phone, c.City, c.Address, c.TaxId,
+    c.CreditLimit, c.PaymentTermsDays, c.PriceListId,
+    priceListName = c.PriceList?.Name, c.IsActive,
+    c.CreatedAt, c.UpdatedAt,
+    receivables = balance?.Receivables ?? 0m,
+    balance = balance?.Balance ?? 0m,
+    availableCredit = balance?.AvailableCredit ?? c.CreditLimit
+};
+
+static IResult CustomerError(CustomerStatus status, string? error) => status switch
+{
+    CustomerStatus.NotFound => Results.NotFound(new { error }),
+    CustomerStatus.Conflict => Results.Conflict(new { error }),
+    _ => Results.BadRequest(new { error })
+};
+
+static CustomerRequest ToCustomerRequest(CustomerInput input, string? idempotencyKey) => new(
+    input.Code, input.Name, input.Type, input.ContactName, input.Phone,
+    input.City, input.Address, input.TaxId, input.CreditLimit,
+    input.PaymentTermsDays, input.PriceListId, input.IsActive, idempotencyKey);
+
+app.MapGet("/api/v1/customers", async (
+    string? search, bool? isActive, int? page, int? pageSize, HasebDbContext db) =>
+{
+    var query = db.Customers.AsNoTracking().Include(c => c.PriceList).AsQueryable();
+    if (isActive is not null)
+        query = query.Where(c => c.IsActive == isActive);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(c => c.Code.Contains(term) || c.Name.Contains(term)
+            || (c.Phone != null && c.Phone.Contains(term))
+            || (c.City != null && c.City.Contains(term)));
+    }
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var customers = await query.OrderBy(c => c.Code).ThenBy(c => c.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    var items = new List<object>();
+    foreach (var customer in customers)
+        items.Add(CustomerBody(customer,
+            await CustomerService.GetBalanceAsync(db, customer.Id)));
+    return Results.Ok(new { items, total, page = safePage, pageSize = safePageSize });
+});
+
+app.MapGet("/api/v1/customers/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var customer = await db.Customers.AsNoTracking().Include(c => c.PriceList)
+        .SingleOrDefaultAsync(c => c.Id == id);
+    return customer is null
+        ? Results.NotFound(new { error = "مشتری پیدا نشد." })
+        : Results.Ok(CustomerBody(customer,
+            await CustomerService.GetBalanceAsync(db, id)));
+});
+
+app.MapPost("/api/v1/customers", async (
+    CustomerInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await CustomerService.CreateAsync(
+        db, ToCustomerRequest(input, idempotencyKey), defaultPaymentTermsDays);
+    if (result.Customer is null)
+        return CustomerError(result.Status, result.Error);
+    var body = CustomerBody(result.Customer,
+        await CustomerService.GetBalanceAsync(db, result.Customer.Id));
+    return result.Status == CustomerStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/customers/{result.Customer.Id}", body);
+});
+
+app.MapPut("/api/v1/customers/{id:int}", async (
+    int id, CustomerInput input, HasebDbContext db) =>
+{
+    var result = await CustomerService.UpdateAsync(
+        db, id, ToCustomerRequest(input, null), defaultPaymentTermsDays);
+    return result.Customer is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Ok(CustomerBody(result.Customer,
+            await CustomerService.GetBalanceAsync(db, id)));
+});
+
+app.MapPost("/api/v1/customers/{id:int}/activate", async (int id, HasebDbContext db) =>
+{
+    var result = await CustomerService.SetActiveAsync(db, id, isActive: true);
+    return result.Customer is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Ok(CustomerBody(result.Customer,
+            await CustomerService.GetBalanceAsync(db, id)));
+});
+
+app.MapPost("/api/v1/customers/{id:int}/deactivate", async (int id, HasebDbContext db) =>
+{
+    var result = await CustomerService.SetActiveAsync(db, id, isActive: false);
+    return result.Customer is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Ok(CustomerBody(result.Customer,
+            await CustomerService.GetBalanceAsync(db, id)));
+});
+
+app.MapDelete("/api/v1/customers/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var result = await CustomerService.DeleteAsync(db, id);
+    return result.Status == CustomerStatus.Ok
+        ? Results.NoContent()
+        : CustomerError(result.Status, result.Error);
+});
+
+// مانده و اعتبار قابل استفاده‌ی مشتری؛ محاسبه‌ای و بدون عدد ساختگی.
+app.MapGet("/api/v1/customers/{id:int}/balance", async (int id, HasebDbContext db) =>
+{
+    var balance = await CustomerService.GetBalanceAsync(db, id);
+    return balance is null
+        ? Results.NotFound(new { error = "مشتری پیدا نشد." })
+        : Results.Ok(balance);
+});
+
+// قیمت فروش یک کالا برای یک مشتری در تاریخ داده‌شده (پیش‌فرض امروز):
+// لیست مشتری، بعد لیست پیش‌فرض، بعد قیمت پایه‌ی کالا.
+app.MapGet("/api/v1/customers/{id:int}/prices/{productId:int}", async (
+    int id, int productId, DateOnly? date, HasebDbContext db) =>
+{
+    var result = await CustomerService.ResolvePriceAsync(db, id, productId, date);
+    return result.Price is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Ok(result.Price);
+});
+
+static object PriceListBody(PriceList l, int itemCount, int customerCount) => new
+{
+    l.Id, l.BranchId, l.Code, l.Name, l.Description, l.IsActive, l.IsDefault,
+    l.CreatedAt, l.UpdatedAt, itemCount, customerCount
+};
+
+static async Task<object> PriceListBodyAsync(HasebDbContext db, PriceList list) =>
+    PriceListBody(list,
+        await db.PriceListItems.CountAsync(i => i.PriceListId == list.Id),
+        await db.Customers.CountAsync(c => c.PriceListId == list.Id));
+
+app.MapGet("/api/v1/price-lists", async (bool? isActive, HasebDbContext db) =>
+{
+    var query = db.PriceLists.AsNoTracking().AsQueryable();
+    if (isActive is not null)
+        query = query.Where(l => l.IsActive == isActive);
+    var lists = await query.OrderByDescending(l => l.IsDefault)
+        .ThenBy(l => l.Code).ToListAsync();
+    var items = new List<object>();
+    foreach (var list in lists)
+        items.Add(await PriceListBodyAsync(db, list));
+    return Results.Ok(new { items, total = lists.Count });
+});
+
+app.MapGet("/api/v1/price-lists/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var list = await db.PriceLists.AsNoTracking()
+        .SingleOrDefaultAsync(l => l.Id == id);
+    return list is null
+        ? Results.NotFound(new { error = "لیست قیمت پیدا نشد." })
+        : Results.Ok(await PriceListBodyAsync(db, list));
+});
+
+app.MapPost("/api/v1/price-lists", async (
+    PriceListInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await CustomerService.CreatePriceListAsync(db, new PriceListRequest(
+        input.Code, input.Name, input.Description, input.IsActive, input.IsDefault,
+        idempotencyKey));
+    if (result.PriceList is null)
+        return CustomerError(result.Status, result.Error);
+    var body = await PriceListBodyAsync(db, result.PriceList);
+    return result.Status == CustomerStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/price-lists/{result.PriceList.Id}", body);
+});
+
+app.MapPut("/api/v1/price-lists/{id:int}", async (
+    int id, PriceListInput input, HasebDbContext db) =>
+{
+    var result = await CustomerService.UpdatePriceListAsync(db, id, new PriceListRequest(
+        input.Code, input.Name, input.Description, input.IsActive, input.IsDefault));
+    return result.PriceList is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Ok(await PriceListBodyAsync(db, result.PriceList));
+});
+
+app.MapDelete("/api/v1/price-lists/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var result = await CustomerService.DeletePriceListAsync(db, id);
+    return result.Status == CustomerStatus.Ok
+        ? Results.NoContent()
+        : CustomerError(result.Status, result.Error);
+});
+
+static object PriceListItemBody(PriceListItem i) => new
+{
+    i.Id, i.PriceListId, i.ProductId,
+    productCode = i.Product?.Code, productName = i.Product?.Name,
+    unit = i.Product?.Unit, basePrice = i.Product?.Price,
+    i.UnitPrice, i.EffectiveFrom, i.EffectiveTo, i.CreatedAt, i.UpdatedAt
+};
+
+app.MapGet("/api/v1/price-lists/{id:int}/items", async (int id, HasebDbContext db) =>
+{
+    if (!await db.PriceLists.AnyAsync(l => l.Id == id))
+        return Results.NotFound(new { error = "لیست قیمت پیدا نشد." });
+    var items = await db.PriceListItems.AsNoTracking().Include(i => i.Product)
+        .Where(i => i.PriceListId == id)
+        .OrderBy(i => i.Product!.Code).ThenBy(i => i.EffectiveFrom)
+        .ToListAsync();
+    return Results.Ok(items.Select(PriceListItemBody));
+});
+
+app.MapPost("/api/v1/price-lists/{id:int}/items", async (
+    int id, PriceListItemInput input, HasebDbContext db) =>
+{
+    var result = await CustomerService.CreateItemAsync(db, id, new PriceListItemRequest(
+        input.ProductId, input.UnitPrice, input.EffectiveFrom, input.EffectiveTo));
+    return result.Item is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Created($"/api/v1/price-lists/{id}/items/{result.Item.Id}",
+            PriceListItemBody(result.Item));
+});
+
+app.MapPut("/api/v1/price-lists/{id:int}/items/{itemId:int}", async (
+    int id, int itemId, PriceListItemInput input, HasebDbContext db) =>
+{
+    var result = await CustomerService.UpdateItemAsync(db, id, itemId,
+        new PriceListItemRequest(
+            input.ProductId, input.UnitPrice, input.EffectiveFrom, input.EffectiveTo));
+    return result.Item is null
+        ? CustomerError(result.Status, result.Error)
+        : Results.Ok(PriceListItemBody(result.Item));
+});
+
+app.MapDelete("/api/v1/price-lists/{id:int}/items/{itemId:int}", async (
+    int id, int itemId, HasebDbContext db) =>
+{
+    var result = await CustomerService.DeleteItemAsync(db, id, itemId);
+    return result.Status == CustomerStatus.Ok
+        ? Results.NoContent()
+        : CustomerError(result.Status, result.Error);
+});
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -1033,3 +1297,13 @@ record QuarantineReleaseInput(int ProductId, int StockBatchId, decimal Quantity,
 record WriteOffInput(int ProductId, decimal Quantity, string? Kind, string? Reason,
     int? WarehouseId = null, int? StockBatchId = null, string? Unit = null,
     string? IdempotencyKey = null);
+
+record CustomerInput(string? Code, string? Name, string? Type = null,
+    string? ContactName = null, string? Phone = null, string? City = null,
+    string? Address = null, string? TaxId = null, decimal CreditLimit = 0,
+    int? PaymentTermsDays = null, int? PriceListId = null, bool IsActive = true,
+    string? IdempotencyKey = null);
+record PriceListInput(string? Code, string? Name, string? Description = null,
+    bool IsActive = true, bool IsDefault = false, string? IdempotencyKey = null);
+record PriceListItemInput(int ProductId, decimal UnitPrice,
+    DateOnly? EffectiveFrom = null, DateOnly? EffectiveTo = null);

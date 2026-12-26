@@ -22,6 +22,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferLine> StockTransferLines => Set<StockTransferLine>();
     public DbSet<TransferOperation> TransferOperations => Set<TransferOperation>();
+    public DbSet<Customer> Customers => Set<Customer>();
+    public DbSet<PriceList> PriceLists => Set<PriceList>();
+    public DbSet<PriceListItem> PriceListItems => Set<PriceListItem>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -247,5 +250,74 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasForeignKey(o => o.StockTransferId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+        // مشتری و لیست قیمت (فاز A چرخه‌ی مشتری و سفارش).
+        modelBuilder.Entity<Customer>(entity =>
+        {
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.Code).HasMaxLength(50).IsRequired();
+            entity.Property(c => c.Name).HasMaxLength(200).IsRequired();
+            entity.Property(c => c.Type).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(CustomerTypes.Retail);
+            entity.Property(c => c.ContactName).HasMaxLength(200);
+            entity.Property(c => c.Phone).HasMaxLength(30);
+            entity.Property(c => c.City).HasMaxLength(100);
+            entity.Property(c => c.Address).HasMaxLength(500);
+            entity.Property(c => c.TaxId).HasMaxLength(50);
+            entity.Property(c => c.CreditLimit).HasPrecision(18, 2);
+            entity.Property(c => c.PaymentTermsDays).HasDefaultValue(30);
+            entity.Property(c => c.IdempotencyKey).HasMaxLength(100);
+            // کد مشتری در هر شعبه یکتاست تا چندشعبه‌ای شدن بعداً محدود نشود.
+            entity.HasIndex(c => new { c.BranchId, c.Code }).IsUnique();
+            entity.HasIndex(c => c.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(c => c.IsActive);
+            entity.HasOne(c => c.Branch).WithMany()
+                .HasForeignKey(c => c.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // لیست قیمت دارای مشتری حذف نمی‌شود؛ اول انتساب برداشته یا لیست
+            // غیرفعال می‌شود تا قیمت‌گذاری مشتری بی‌صدا عوض نشود.
+            entity.HasOne(c => c.PriceList).WithMany()
+                .HasForeignKey(c => c.PriceListId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PriceList>(entity =>
+        {
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.Code).HasMaxLength(50).IsRequired();
+            entity.Property(l => l.Name).HasMaxLength(200).IsRequired();
+            entity.Property(l => l.Description).HasMaxLength(500);
+            entity.Property(l => l.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(l => l.Code).IsUnique();
+            entity.HasIndex(l => l.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            // حداکثر یک لیست پیش‌فرض فعال در کل سامانه.
+            entity.HasIndex(l => l.IsDefault)
+                .IsUnique()
+                .HasFilter("\"IsDefault\" = TRUE AND \"IsActive\" = TRUE");
+            entity.HasOne(l => l.Branch).WithMany()
+                .HasForeignKey(l => l.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // ردیف قیمت فرزند واقعی لیست است و بدون آن معنا ندارد؛ حذف لیست
+            // فقط وقتی مجاز است که مشتری منتسب نداشته باشد (سرویس بررسی می‌کند)
+            // و قیمت سفارش‌ها عکس‌برداری می‌شود، پس ردیف‌ها همراه لیست می‌روند.
+            entity.HasMany(l => l.Items).WithOne(i => i.PriceList)
+                .HasForeignKey(i => i.PriceListId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PriceListItem>(entity =>
+        {
+            entity.HasKey(i => i.Id);
+            entity.Property(i => i.UnitPrice).HasPrecision(18, 2);
+            entity.HasIndex(i => new { i.PriceListId, i.ProductId });
+            // کالای دارای ردیف قیمت حذف نمی‌شود تا لیست قیمت بی‌صدا ناقص نشود.
+            entity.HasOne(i => i.Product).WithMany()
+                .HasForeignKey(i => i.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
     }
 }
