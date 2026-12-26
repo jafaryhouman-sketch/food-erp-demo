@@ -79,3 +79,39 @@ cd frontend && npm ci && npm run build
 
 CI (`.github/workflows/erp-tests.yml`) runs all three: root JS tests,
 backend build + tests, and the frontend build.
+
+## Warehouse / batch model — Phase 1 (structure and data migration)
+
+Design: `docs/design/multi-warehouse-batch-expiry-fa.md` (approved decisions:
+batch optional per product with food defaulting to batch-tracked, expiry
+required for batch-tracked products, 48-hour configurable reservation,
+vehicle stock as in-transit warehouse, valuation left open with unit cost on
+batch, bin locations deferred, negative stock forbidden).
+
+Phase 1 implemented:
+
+- New tables: companies, branches, warehouses (Main/Quarantine/Transit),
+  stock batches, inventory balances (warehouse + product + batch),
+  warehouse product settings (minimum stock per warehouse), unit
+  conversions, reservations/allocations and transfers (structure only;
+  their logic is Phase 3/4).
+- Product gains `TrackBatch`, `TrackExpiry`, `ShelfLifeDays`; movements gain
+  warehouse, batch, movement type, reference, original quantity/unit and
+  reversal/user placeholders.
+- The `WarehouseBatchPhase1` migration seeds the default company/branch and
+  the three warehouses, creates a `LEGACY` batch per product with stock or
+  history, backfills balances and old movements, and raises an error if the
+  sum of balances does not reconcile with the previous inventory totals.
+- Existing endpoints keep their behavior; manual movements now write the
+  default warehouse and legacy/system batch and keep the legacy inventory
+  table in sync during the transition. New read endpoints:
+  `GET /api/v1/warehouses`, `GET /api/v1/inventory/balances`.
+- Verified against real PostgreSQL with a simulated post-stabilization
+  database: migration, backfill and reconciliation preserved data, and the
+  earlier functional checks (in/out/insufficient/idempotent/delete 409,
+  concurrent outs) still pass.
+
+Remaining: Phase 2 batch-aware receipts and FEFO issue, Phase 3
+reservations, Phase 4 transfers/quarantine, Phase 5 alerts/UI. The legacy
+`Inventories` table is removed in a later migration after reconciliation is
+trusted in production.
