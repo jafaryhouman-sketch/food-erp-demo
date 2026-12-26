@@ -1633,6 +1633,20 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "گزارش‌های مالی",
                             Code = "finance.reports.view",
                             NameFa = "مشاهده گزارش‌های مالی و عملیاتی"
+                        },
+                        new
+                        {
+                            Id = 91,
+                            CategoryFa = "داشبورد مدیریتی",
+                            Code = "finance.dashboard.view",
+                            NameFa = "مشاهده داشبورد مدیریتی و مغایرت‌گیری مالی"
+                        },
+                        new
+                        {
+                            Id = 92,
+                            CategoryFa = "داشبورد مدیریتی",
+                            Code = "finance.alerts.view",
+                            NameFa = "مشاهده هشدارهای مالی"
                         });
                 });
 
@@ -3389,6 +3403,16 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 91
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 92
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -4104,6 +4128,16 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 8,
+                            PermissionId = 91
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 92
+                        },
+                        new
+                        {
                             RoleId = 9,
                             PermissionId = 1
                         },
@@ -4429,6 +4463,11 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 12,
+                            PermissionId = 92
+                        },
+                        new
+                        {
                             RoleId = 13,
                             PermissionId = 44
                         },
@@ -4466,6 +4505,16 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 13,
                             PermissionId = 90
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 91
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 92
                         });
                 });
 

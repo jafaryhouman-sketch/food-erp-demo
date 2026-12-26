@@ -50,6 +50,18 @@ if (alertThresholds.NearExpiryDays is < 0 or > 3650
         "Inventory:StaleTransferAlertDays بین ۰ تا ۳۶۵ روز باشد.");
 
 
+// آستانه‌های هشدار مالی فاز C (سند طراحی finance-reports-fa بخش ۶)؛ در
+// هر درخواست هشدارها قابل بازنویسی‌اند:
+//   Finance:ChequeDueSoonDays             چک نزدیک سررسید، پیش‌فرض ۷ روز
+//   Finance:LowTreasuryBalanceThreshold   آستانه‌ی مانده‌ی پایین حساب، پیش‌فرض ۰
+var financeAlertSettings = new FinanceAlertSettings(
+    builder.Configuration.GetValue("Finance:ChequeDueSoonDays", 7),
+    builder.Configuration.GetValue(
+        "Finance:LowTreasuryBalanceThreshold", 0m));
+if (financeAlertSettings.ChequeDueSoonDays is < 0 or > 365)
+    throw new InvalidOperationException(
+        "آستانه‌ی هشدار چک (Finance:ChequeDueSoonDays) باید بین ۰ تا ۳۶۵ روز باشد.");
+
 // تنظیمات فروش (چرخه‌ی مشتری و سفارش، سند طراحی customer-order-cycle-fa):
 //   Sales:DefaultPaymentTermsDays  مهلت پرداخت پیش‌فرض مشتری تازه، پیش‌فرض ۳۰ روز
 //   Sales:MaxDiscountPercent       سقف تخفیف بدون تأیید مدیر، پیش‌فرض ۱۰٪ (فاز B)
@@ -307,7 +319,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -3841,6 +3853,46 @@ app.MapGet("/api/v1/finance/reports/{report}.csv", async (
         : Results.File(System.Text.Encoding.UTF8.GetBytes(csv.Value.Content),
             "text/csv; charset=utf-8", csv.Value.FileName);
 }).RequirePermission("finance.reports.view");
+
+// داشبورد مدیریتی فاز C (بخش ۶ سند طراحی): شاخص‌ها از همان تعریف‌های
+// گزارش‌های فاز B می‌آیند و فقط خواندنی‌اند. دوره: today/week/month/custom.
+app.MapGet("/api/v1/finance/dashboard", async (
+    string? period, DateTime? from, DateTime? to, HasebDbContext db) =>
+{
+    var (range, resolvedPeriod, label, error) =
+        DashboardService.ResolvePeriod(period, from, to, DateTime.UtcNow);
+    if (error is not null)
+        return Results.BadRequest(new { error });
+    return Results.Ok(await DashboardService.GetDashboardAsync(
+        db, range!, resolvedPeriod, label, alertThresholds,
+        financeAlertSettings));
+}).RequirePermission("finance.dashboard.view");
+
+// هشدارهای مالی فاز C: فاکتور سررسیدگذشته، چک نزدیک/گذشته از سررسید و
+// مانده‌ی پایین/منفی حساب خزانه با آستانه‌ی قابل تنظیم در هر درخواست.
+app.MapGet("/api/v1/finance/alerts", async (
+    int? chequeDueSoonDays, decimal? lowBalanceThreshold,
+    HasebDbContext db) =>
+{
+    if (chequeDueSoonDays is < 0 or > 365)
+        return Results.BadRequest(new
+        {
+            error = "بازه‌ی هشدار چک باید بین ۰ تا ۳۶۵ روز باشد."
+        });
+    var settings = new FinanceAlertSettings(
+        chequeDueSoonDays ?? financeAlertSettings.ChequeDueSoonDays,
+        lowBalanceThreshold
+            ?? financeAlertSettings.LowTreasuryBalanceThreshold);
+    return Results.Ok(await DashboardService.GetFinanceAlertsAsync(
+        db, settings));
+}).RequirePermission("finance.alerts.view");
+
+// مغایرت‌گیری پایانی: آشتی دفتر خزانه، مانده‌ی مشتری/تأمین‌کننده و جمع
+// گزارش‌ها با داشبورد؛ اختلاف غیرصفر یعنی باگ.
+app.MapGet("/api/v1/finance/reconciliation", async (HasebDbContext db) =>
+    Results.Ok(await DashboardService.ReconcileAsync(
+        db, alertThresholds, financeAlertSettings)))
+    .RequirePermission("finance.dashboard.view");
 
 
 static object PurchaseReturnBody(PurchaseReturn r) => new

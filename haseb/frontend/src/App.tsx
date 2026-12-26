@@ -9,6 +9,7 @@ import AdminPage from './AdminPage'
 import PurchasingPage from './PurchasingPage'
 import FinancePage, { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
 import ReportsPage from './ReportsPage'
+import DashboardPage, { FinanceAlertsPanel, type DashboardTarget } from './DashboardPage'
 import { parseJalaliInput } from './jalali'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
@@ -288,7 +289,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'admin'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'admin'>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -1191,7 +1192,11 @@ export default function App() {
     if (!user) return
     const has = (code: string) => user.permissions.includes(code)
     setLoading(true); setError('')
-    if (has('purchase-orders.view') && !has('orders.view')) {
+    if (has('finance.dashboard.view')) {
+      // مدیر/مشاهده‌گر مالی مستقیم به داشبورد مدیریتی می‌رود (فاز C).
+      setActivePage('dashboard')
+      setLoading(false)
+    } else if (has('purchase-orders.view') && !has('orders.view')) {
       // نقش‌های خرید مستقیم به صفحه‌ی خرید می‌روند.
       setActivePage('purchasing')
       setLoading(false)
@@ -2157,6 +2162,7 @@ export default function App() {
 
         <div className="nav-caption">مدیریت کسب‌وکار</div>
         <nav className="navigation">
+          {can('finance.dashboard.view') && <button className={`nav-item ${activePage === 'dashboard' ? 'selected' : ''}`} onClick={() => setActivePage('dashboard')}><span>▦</span> داشبورد مدیریتی</button>}
           {can('orders.view') && <button className={`nav-item ${activePage === 'orders' ? 'selected' : ''}`} onClick={() => { setActivePage('orders'); setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>↗</span> فروش و سفارش‌ها</button>}
           {can('products.view') && <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>}
           {can('inventory.view') && <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>}
@@ -2180,14 +2186,14 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری، چک و اسناد مالی</> : activePage === 'reports' ? <>مدیریت مالی <span>/</span> گزارش‌های مالی و عملیاتی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری، چک و اسناد مالی</> : activePage === 'dashboard' ? <>مدیریت مالی <span>/</span> داشبورد مدیریتی</> : activePage === 'reports' ? <>مدیریت مالی <span>/</span> گزارش‌های مالی و عملیاتی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>
@@ -3192,6 +3198,7 @@ export default function App() {
             : visibleAlerts.length === 0 ? <div className="empty-state">هشداری از این نوع وجود ندارد.</div>
             : <div className="table-wrap"><table><thead><tr><th>شدت</th><th>نوع هشدار</th><th>شرح</th><th>مقدار / موعد</th><th>عملیات</th></tr></thead><tbody>{visibleAlerts.map((alert, index)=><tr key={`${alert.type}-${alert.warehouseId ?? ''}-${alert.productId ?? ''}-${alert.stockBatchId ?? ''}-${alert.reservationId ?? ''}-${alert.transferId ?? ''}-${index}`}><td><span className={`severity-badge severity-${alert.severity}`}>{alert.severityLabel}</span></td><td>{alert.typeLabel}</td><td><strong>{alert.title}</strong><br/><span>{alert.message}</span>{alert.items && alert.items.length > 0 ? <>{alert.items.map(item=><div key={`${item.productId}-${item.stockBatchId ?? ''}`}><small>{item.productCode} — {item.productName}{item.batchCode ? ` / بچ ${item.batchCode}` : ''}: {money(item.quantity)} {item.unit || ''}</small></div>)}</> : null}</td><td>{alert.type === 'LowAvailableStock' ? <>قابل فروش {money(alert.availableQuantity ?? 0)} از حداقل {money(alert.minimumQuantity ?? 0)} {alert.unit || ''}<br/><small>فیزیکی {money(alert.physicalQuantity ?? 0)}، رزروشده {money(alert.reservedQuantity ?? 0)}{(alert.expiredQuantity ?? 0) > 0 ? `، منقضی ${money(alert.expiredQuantity ?? 0)}` : ''}</small></> : alert.type === 'ReservationExpiring' ? <>{money(alert.remainingQuantity ?? 0)} {alert.unit || ''}<br/><small>{alert.reservationExpiresAt ? new Date(alert.reservationExpiresAt).toLocaleString('fa-IR') : ''}</small></> : alert.type === 'StaleTransfer' ? <>{money(alert.remainingQuantity ?? 0)} {alert.unit || ''} باقی‌مانده<br/><small>{alert.fromWarehouseName || '—'} ← {alert.toWarehouseName || '—'}{alert.ageDays !== null && alert.ageDays !== undefined ? `، ${money(Math.round(alert.ageDays))} روز در راه` : ''}</small></> : <>{money(alert.quantity ?? 0)} {alert.unit || ''}<br/><small>{alert.expiryDate ? `انقضا ${new Date(alert.expiryDate).toLocaleDateString('fa-IR')}` : ''}{alert.daysToExpiry !== null && alert.daysToExpiry !== undefined ? (alert.daysToExpiry >= 0 ? `، ${money(alert.daysToExpiry)} روز مانده` : `، ${money(-alert.daysToExpiry)} روز گذشته`) : ''}</small></>}</td><td><button className="text-button" onClick={()=>openAlertTarget(alert)}>مشاهده</button></td></tr>)}</tbody></table></div>}
         </section>
+        {can('finance.alerts.view') && <FinanceAlertsPanel onNavigate={(target: DashboardTarget) => setActivePage(target)} />}
         <section className="table-card"><div className="table-heading"><div><h2>رسید بچ‌محور</h2><span>ورود کالا با کد بچ و تاریخ انقضا؛ خروج‌ها به روش FEFO از نزدیک‌ترین انقضا برداشته می‌شوند.</span></div></div>
           <form className="inventory-form" onSubmit={saveReceipt}>
             <label>کالا<select required value={receiptProductId} onChange={e => { setReceiptProductId(e.target.value); setReceiptUnit('') }}><option value="">انتخاب کالا</option>{products.filter(p=>p.isActive).map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></label>

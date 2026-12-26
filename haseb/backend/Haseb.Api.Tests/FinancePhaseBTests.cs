@@ -212,8 +212,8 @@ public class FinancePhaseBTests : IDisposable
     [Fact]
     public void Seed_PermissionsAndRoleMatrix()
     {
-        // کاتالوگ دسترسی‌ها: ۸۷ قبلی + ۳ فاز B = ۹۰.
-        Assert.Equal(90, AuthSeed.PermissionCodes.Count);
+        // کاتالوگ دسترسی‌ها: ۸۷ قبلی + ۳ فاز B + ۲ فاز C = ۹۲.
+        Assert.Equal(92, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);
