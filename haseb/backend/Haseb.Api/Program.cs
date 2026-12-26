@@ -17,6 +17,14 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<HasebDbContext>(options =>
     options.UseNpgsql(connectionString));
 
+// مهلت پیش‌فرض رزرو موجودی (ساعت) و کار پس‌زمینه‌ی آزادسازی رزرو منقضی.
+var reservationLifetimeHours = builder.Configuration
+    .GetValue("Inventory:ReservationLifetimeHours", 48.0);
+if (reservationLifetimeHours <= 0)
+    throw new InvalidOperationException(
+        "مهلت رزرو موجودی (Inventory:ReservationLifetimeHours) باید مثبت باشد.");
+builder.Services.AddHostedService<ReservationExpiryService>();
+
 var app = builder.Build();
 
 // Swagger فقط در محیط توسعه باز است، نه در Production.
@@ -187,30 +195,38 @@ app.MapDelete("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
     };
 });
 
-// نمای موجودی تمام کالاها
+// نمای موجودی تمام کالاها؛ موجودی فیزیکی، رزروشده و قابل فروش انبار اصلی.
+// هشدار کمبود بر اساس موجودی قابل فروش است (سند طراحی، بخش ۳).
 app.MapGet("/api/v1/inventory", async (HasebDbContext db) =>
 {
-    var result = await db.Products.AsNoTracking()
-        .Where(p => p.IsActive)
-        .Select(p => new
-        {
-            productId = p.Id,
-            code = p.Code,
-            name = p.Name,
-            category = p.Category,
-            unit = p.Unit,
-            quantity = db.Inventories.Where(i => i.ProductId == p.Id)
-                .Select(i => (decimal?)i.Quantity).FirstOrDefault() ?? 0,
-            minimumQuantity = db.Inventories.Where(i => i.ProductId == p.Id)
-                .Select(i => (decimal?)i.MinimumQuantity).FirstOrDefault() ?? 0
-        })
-        .ToListAsync();
+    await ReservationService.ExpireOverdueAsync(db);
+    var main = await InventoryService.EnsureDefaultWarehouseAsync(db);
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var products = await db.Products.AsNoTracking()
+        .Where(p => p.IsActive).OrderBy(p => p.Id).ToListAsync();
+    var balances = await db.InventoryBalances.AsNoTracking()
+        .Include(b => b.StockBatch)
+        .Where(b => b.WarehouseId == main.Id).ToListAsync();
+    var minimums = await db.Inventories.AsNoTracking()
+        .ToDictionaryAsync(i => i.ProductId, i => i.MinimumQuantity);
 
-    return Results.Ok(result.Select(x => new
+    return Results.Ok(products.Select(p =>
     {
-        x.productId, x.code, x.name, x.category, x.unit,
-        x.quantity, x.minimumQuantity,
-        isLowStock = x.quantity <= x.minimumQuantity
+        var own = balances.Where(b => b.ProductId == p.Id).ToList();
+        var quantity = own.Sum(b => b.Quantity);
+        var reserved = own.Sum(b => b.ReservedQuantity);
+        var available = own
+            .Where(b => b.StockBatch!.ExpiryDate is null
+                || b.StockBatch.ExpiryDate >= today)
+            .Sum(b => Math.Max(0, b.Quantity - b.ReservedQuantity));
+        var minimum = minimums.GetValueOrDefault(p.Id);
+        return new
+        {
+            productId = p.Id, code = p.Code, name = p.Name, category = p.Category,
+            unit = p.Unit, quantity, reservedQuantity = reserved,
+            availableQuantity = available, minimumQuantity = minimum,
+            isLowStock = available <= minimum
+        };
     }));
 });
 
@@ -380,29 +396,40 @@ app.MapGet("/api/v1/inventory/{productId:int}/movements", async (
     return Results.Ok(movements);
 });
 
-// هشدار کالاهای زیر حداقل موجودی
+// هشدار کالاهای زیر حداقل موجودی؛ بر اساس موجودی قابل فروش انبار اصلی.
 app.MapGet("/api/v1/inventory/low-stock", async (HasebDbContext db) =>
 {
-    // کالاهای فعال بدون رکورد موجودی نیز در نمای موجودی با مقدار صفر نمایش داده می‌شوند.
-    // این endpoint باید همان منطق را داشته باشد تا هشدار کمبود موجودی ناقص نباشد.
-    var inventory = await db.Products.AsNoTracking()
-        .Where(p => p.IsActive)
-        .Select(p => new
-        {
-            productId = p.Id,
-            productName = p.Name,
-            code = p.Code,
-            quantity = db.Inventories.Where(i => i.ProductId == p.Id)
-                .Select(i => (decimal?)i.Quantity).FirstOrDefault() ?? 0,
-            minimumQuantity = db.Inventories.Where(i => i.ProductId == p.Id)
-                .Select(i => (decimal?)i.MinimumQuantity).FirstOrDefault() ?? 0,
-            unit = p.Unit
-        })
-        .ToListAsync();
+    await ReservationService.ExpireOverdueAsync(db);
+    var main = await InventoryService.EnsureDefaultWarehouseAsync(db);
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var products = await db.Products.AsNoTracking()
+        .Where(p => p.IsActive).ToListAsync();
+    var balances = await db.InventoryBalances.AsNoTracking()
+        .Include(b => b.StockBatch)
+        .Where(b => b.WarehouseId == main.Id).ToListAsync();
+    var minimums = await db.Inventories.AsNoTracking()
+        .ToDictionaryAsync(i => i.ProductId, i => i.MinimumQuantity);
 
-    var result = inventory
-        .Where(i => i.quantity <= i.minimumQuantity)
-        .OrderBy(i => i.quantity)
+    var result = products
+        .Select(p =>
+        {
+            var own = balances.Where(b => b.ProductId == p.Id).ToList();
+            var available = own
+                .Where(b => b.StockBatch!.ExpiryDate is null
+                    || b.StockBatch.ExpiryDate >= today)
+                .Sum(b => Math.Max(0, b.Quantity - b.ReservedQuantity));
+            return new
+            {
+                productId = p.Id, productName = p.Name, code = p.Code,
+                quantity = own.Sum(b => b.Quantity),
+                reservedQuantity = own.Sum(b => b.ReservedQuantity),
+                availableQuantity = available,
+                minimumQuantity = minimums.GetValueOrDefault(p.Id),
+                unit = p.Unit
+            };
+        })
+        .Where(i => i.availableQuantity <= i.minimumQuantity)
+        .OrderBy(i => i.availableQuantity)
         .ToList();
 
     return Results.Ok(result);
@@ -418,6 +445,7 @@ app.MapGet("/api/v1/warehouses", async (HasebDbContext db) =>
 app.MapGet("/api/v1/inventory/balances", async (
     int? warehouseId, int? productId, HasebDbContext db) =>
 {
+    await ReservationService.ExpireOverdueAsync(db, warehouseId);
     var query = db.InventoryBalances.AsNoTracking().AsQueryable();
     if (warehouseId is not null)
         query = query.Where(b => b.WarehouseId == warehouseId);
@@ -485,6 +513,131 @@ app.MapGet("/api/v1/inventory/batches", async (int? expiringWithinDays, HasebDbC
     }));
 });
 
+// رزرو موجودی (فاز ۳): تخصیص FEFO، آزادسازی و مصرف؛ مهلت پیش‌فرض از تنظیمات.
+static object ReservationBody(StockReservation r) => new
+{
+    r.Id, r.WarehouseId, warehouseName = r.Warehouse?.Name,
+    r.ReferenceType, r.ReferenceId, r.Status,
+    statusLabel = ReservationService.StatusLabel(r.Status),
+    r.ExpiresAt, r.CreatedAt, r.IdempotencyKey,
+    allocations = r.Allocations.OrderBy(a => a.Id).Select(a => new
+    {
+        a.Id, a.ProductId, productCode = a.Product?.Code,
+        productName = a.Product?.Name, unit = a.Product?.Unit,
+        a.StockBatchId, batchCode = a.StockBatch?.BatchCode,
+        expiryDate = a.StockBatch?.ExpiryDate,
+        a.Quantity, a.ConsumedQuantity, a.ReleasedQuantity,
+        remainingQuantity = a.Quantity - a.ConsumedQuantity - a.ReleasedQuantity
+    })
+};
+
+static IResult ReservationError(ReservationResult result) => result.Status switch
+{
+    ReservationStatus.NotFound => Results.NotFound(new { error = result.Error }),
+    ReservationStatus.Conflict => Results.Conflict(new { error = result.Error }),
+    _ => result.Available is null
+        ? Results.BadRequest(new { error = result.Error })
+        : Results.BadRequest(new
+        {
+            error = result.Error, available = result.Available,
+            productId = result.ProductId
+        })
+};
+
+app.MapPost("/api/v1/inventory/reservations", async (
+    ReservationInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var items = input.Items is { Count: > 0 }
+        ? input.Items.Select(i => new ReservationItemRequest(i.ProductId, i.Quantity, i.Unit)).ToList()
+        : input.ProductId is not null && input.Quantity is not null
+            ? new List<ReservationItemRequest>
+                { new(input.ProductId.Value, input.Quantity.Value, input.Unit) }
+            : new List<ReservationItemRequest>();
+
+    var result = await ReservationService.CreateAsync(db, new CreateReservationRequest(
+        input.WarehouseId, input.ReferenceType, input.ReferenceId, items,
+        idempotencyKey, reservationLifetimeHours));
+
+    if (result.Reservation is null)
+        return ReservationError(result);
+    return result.Status == ReservationStatus.Replayed
+        ? Results.Ok(ReservationBody(result.Reservation))
+        : Results.Created(
+            $"/api/v1/inventory/reservations/{result.Reservation.Id}",
+            ReservationBody(result.Reservation));
+});
+
+app.MapGet("/api/v1/inventory/reservations", async (
+    string? status, int? productId, int? warehouseId, HasebDbContext db) =>
+{
+    await ReservationService.ExpireOverdueAsync(db, warehouseId);
+    var query = db.StockReservations.AsNoTracking()
+        .Include(r => r.Warehouse)
+        .Include(r => r.Allocations).ThenInclude(a => a.Product)
+        .Include(r => r.Allocations).ThenInclude(a => a.StockBatch)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(r => r.Status == status);
+    if (warehouseId is not null)
+        query = query.Where(r => r.WarehouseId == warehouseId);
+    if (productId is not null)
+        query = query.Where(r => r.Allocations.Any(a => a.ProductId == productId));
+
+    var reservations = await query
+        .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
+        .Take(200).ToListAsync();
+    return Results.Ok(reservations.Select(ReservationBody));
+});
+
+app.MapGet("/api/v1/inventory/reservations/{id:int}", async (int id, HasebDbContext db) =>
+{
+    await ReservationService.ExpireOverdueAsync(db);
+    var reservation = await db.StockReservations.AsNoTracking()
+        .Include(r => r.Warehouse)
+        .Include(r => r.Allocations).ThenInclude(a => a.Product)
+        .Include(r => r.Allocations).ThenInclude(a => a.StockBatch)
+        .SingleOrDefaultAsync(r => r.Id == id);
+    return reservation is null
+        ? Results.NotFound(new { error = "رزرو پیدا نشد." })
+        : Results.Ok(ReservationBody(reservation));
+});
+
+app.MapPost("/api/v1/inventory/reservations/{id:int}/release", async (
+    int id, ReservationActionInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await ReservationService.ReleaseAsync(db, id,
+        new ReservationActionRequest(input.ProductId, input.Quantity, input.Unit, idempotencyKey));
+    return result.Reservation is null || result.Error is not null
+        ? ReservationError(result)
+        : Results.Ok(ReservationBody(result.Reservation));
+});
+
+app.MapPost("/api/v1/inventory/reservations/{id:int}/consume", async (
+    int id, ReservationActionInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await ReservationService.ConsumeAsync(db, id,
+        new ReservationActionRequest(input.ProductId, input.Quantity, input.Unit, idempotencyKey));
+    if (result.Reservation is null || result.Error is not null)
+        return ReservationError(result);
+    return Results.Ok(new
+    {
+        reservation = ReservationBody(result.Reservation),
+        lines = (result.Movements ?? Array.Empty<StockMovement>()).Select(m => new
+        {
+            m.Id, m.ProductId, m.WarehouseId, warehouseName = m.Warehouse?.Name,
+            m.StockBatchId, batchCode = m.StockBatch?.BatchCode,
+            expiryDate = m.StockBatch?.ExpiryDate, m.Quantity, m.BalanceAfter
+        })
+    });
+});
+
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -495,6 +648,13 @@ record UnitConversionInput(string UnitName, decimal FactorToBase,
 record MinimumStockInput(decimal MinimumQuantity);
 record MovementInput(int ProductId, string Type, decimal Quantity, string? Description, string? IdempotencyKey = null,
     int? WarehouseId = null, int? StockBatchId = null, string? Unit = null);
+record ReservationInput(int? WarehouseId = null, string? ReferenceType = null,
+    long? ReferenceId = null, List<ReservationItemInput>? Items = null,
+    int? ProductId = null, decimal? Quantity = null, string? Unit = null,
+    string? IdempotencyKey = null);
+record ReservationItemInput(int ProductId, decimal Quantity, string? Unit = null);
+record ReservationActionInput(int? ProductId = null, decimal? Quantity = null,
+    string? Unit = null, string? IdempotencyKey = null);
 record ReceiptInput(int ProductId, decimal Quantity, int? WarehouseId = null, string? Unit = null,
     string? BatchCode = null, DateOnly? ProductionDate = null, DateOnly? ExpiryDate = null,
     decimal? UnitCost = null, int? SupplierId = null, string? Description = null,
