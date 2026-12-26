@@ -10,10 +10,10 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Haseb.Api.Services;
 
-// هسته‌ی هویت فاز A (سند طراحی docs/design/auth-roles-audit-fa.md):
+// هسته‌ی هویت (سند طراحی docs/design/auth-roles-audit-fa.md):
 // توکن دسترسی JWT کوتاه‌عمر + refresh token چرخان با هش در دیتابیس،
 // تشخیص استفاده‌ی مجدد، قفل حساب و bootstrap مدیر اولیه از محیط.
-// در فاز A دسترسی روی endpointهای کسب‌وکار اجبار نمی‌شود (فاز B).
+// فاز B: رویدادهای ورود/قفل/تغییر رمز در گزارش ممیزی ثبت می‌شوند.
 
 public sealed record AuthSettings(
     string SigningKey,
@@ -58,6 +58,10 @@ public sealed class AuthService(
         Hasher.HashPassword(new AppUser(), "dummy-password-for-timing");
 
     private DateTime NowUtc => clock.GetUtcNow().UtcDateTime;
+
+    // برای مدیریت کاربران (فاز B): هش رمز موقت با همان PasswordHasher.
+    public static string HashPassword(AppUser user, string password) =>
+        Hasher.HashPassword(user, password);
 
     public static string NormalizeUsername(string username) =>
         username.Trim().ToUpperInvariant();
@@ -114,10 +118,30 @@ public sealed class AuthService(
                     user.LockoutEndUtc = NowUtc.AddMinutes(settings.LockoutMinutes);
                     user.FailedLoginCount = 0;
                     await db.SaveChangesAsync();
+                    await AuditService.AppendAsync(db, user.Id, user.Username,
+                        user.DisplayName, "auth.login.locked", "User",
+                        user.Id.ToString(), outcome: "rejected",
+                        afterJson: AuditService.Json(new
+                        {
+                            lockoutEndUtc = user.LockoutEndUtc,
+                            maxFailedLogins = settings.MaxFailedLogins
+                        }),
+                        ipAddress: ip);
                     return LockedResult<TokenPair>(user.LockoutEndUtc.Value);
                 }
                 await db.SaveChangesAsync();
             }
+            await AuditService.AppendAsync(db, user?.Id,
+                user?.Username ?? (username?.Trim() ?? ""),
+                user?.DisplayName, "auth.login.failed", "User",
+                user?.Id.ToString(), outcome: "rejected",
+                afterJson: AuditService.Json(new
+                {
+                    reason = user is null ? "unknown-user"
+                        : !user.IsActive ? "inactive-user" : "wrong-password",
+                    failedLoginCount = user?.FailedLoginCount
+                }),
+                ipAddress: ip);
             return AuthResult<TokenPair>.Fail(AuthStatus.Unauthorized,
                 "نام کاربری یا رمز عبور نادرست است.", "invalid_credentials");
         }
@@ -131,6 +155,9 @@ public sealed class AuthService(
 
         var pair = await IssueTokensAsync(user, Guid.NewGuid(), ip, userAgent);
         await db.SaveChangesAsync();
+        await AuditService.AppendAsync(db, user.Id, user.Username,
+            user.DisplayName, "auth.login.success", "User",
+            user.Id.ToString(), ipAddress: ip);
         return AuthResult<TokenPair>.Success(pair);
     }
 
@@ -149,6 +176,15 @@ public sealed class AuthService(
             {
                 await RevokeFamilyAsync(stored.FamilyId, "reuse-detected");
                 await db.SaveChangesAsync();
+                await AuditService.AppendAsync(db, stored.UserId,
+                    stored.User?.Username ?? "", stored.User?.DisplayName,
+                    "auth.refresh.reuse-detected", "User",
+                    stored.UserId.ToString(), outcome: "rejected",
+                    afterJson: AuditService.Json(new
+                    {
+                        familyId = stored.FamilyId.ToString()
+                    }),
+                    ipAddress: ip);
                 return AuthResult<TokenPair>.Fail(AuthStatus.Unauthorized,
                     "نشست به دلیل استفاده‌ی مشکوک باطل شد؛ دوباره وارد شوید.",
                     "refresh_reuse_detected");
@@ -230,6 +266,9 @@ public sealed class AuthService(
 
         var pair = await IssueTokensAsync(user, Guid.NewGuid(), ip, userAgent);
         await db.SaveChangesAsync();
+        await AuditService.AppendAsync(db, user.Id, user.Username,
+            user.DisplayName, "auth.password.changed", "User",
+            user.Id.ToString(), ipAddress: ip);
         return AuthResult<TokenPair>.Success(pair);
     }
 
@@ -275,6 +314,10 @@ public sealed class AuthService(
             AssignedAtUtc = NowUtc,
         });
         await db.SaveChangesAsync();
+        await AuditService.AppendAsync(db, user.Id, user.Username,
+            user.DisplayName, "auth.bootstrap.admin-created", "User",
+            user.Id.ToString(),
+            afterJson: AuditService.Json(new { role = "system-admin" }));
         return (BootstrapStatus.Created, user.Username);
     }
 

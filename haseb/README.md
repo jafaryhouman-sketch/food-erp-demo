@@ -681,19 +681,22 @@ Still unverified / remaining, honestly:
 - The CI workflow file is still not on GitHub (GitHub App lacks the
   `workflows` permission); Docker Compose in the owner's Codespaces is
   still unverified.
-- Authentication/roles/audit are still not built; manager approvals and
-  return inspection are recorded as flag + reason + approver/inspector name
-  until users exist.
+- Authentication/roles/audit Phases A+B are built (identity core,
+  server-side permission enforcement, real approver identity, audit log,
+  user/role admin API); the login page and management UI are Phase C, so
+  the current frontend cannot call protected endpoints yet.
 - The customer + order cycle (Phases A–C) is complete. Next candidates:
   purchasing/suppliers, distribution/fleet, and accounting integration —
   each needs its own design step first.
 
-## Authentication / roles / audit — Phase A (identity core)
+## Authentication / roles / audit — Phases A+B (identity, enforcement, audit)
 
-Design: `docs/design/auth-roles-audit-fa.md` (Persian). Phase A builds the
-identity core only; authorization on existing business endpoints and binding
-approvals to real approver identity are Phase B, and the audit log UI is
-Phase C. Existing endpoints and the frontend keep working unchanged.
+Phase B is now implemented too: server-side permission enforcement on
+every business endpoint, approvals bound to the real approver identity,
+the append-only hash-chained audit log, and the user/role administration
+API. The login page and user-management UI remain Phase C, so the current
+frontend does not send tokens yet and business endpoints will answer 401
+until Phase C wires it up.
 
 What exists now:
 
@@ -749,3 +752,45 @@ Security notes: keep `.env` out of Git, use HTTPS in production (the refresh
 cookie becomes `Secure` automatically on HTTPS), set
 `ASPNETCORE_ENVIRONMENT=Production` when deploying so Swagger stays off and
 the signing key is mandatory.
+
+### Phase B: authorization enforcement, approvals and audit
+
+- Every business endpoint requires an authenticated user (fallback policy)
+  plus its operation-level permission from the 55-item catalog (design doc
+  section 7), checked server-side from the token's `perm` claims. Only
+  `/health`, `/api/v1`, login, refresh and logout are public; `me` and
+  change-password need any authenticated user. Swagger stays
+  Development-only and now also requires an authenticated user. Role
+  changes take effect at the next token refresh (at most 15 minutes).
+- A user who must change a temporary password can only call `me`,
+  change-password and logout; everything else returns 403
+  `password_change_required` (Persian message) until the password changes.
+- Credit-limit and discount-ceiling overrides on order confirm now require
+  `orders.credit.approve` / `orders.discount.approve`, a mandatory reason,
+  and segregation of duties: the order creator cannot approve their own
+  override (system-admin is the only exception, flagged in the audit log).
+  The approver id, display name and time are recorded from the token; a
+  free-text `approvedBy`/`inspectedBy` in the request body is accepted for
+  compatibility but ignored. Return inspection works the same way: the
+  return creator cannot inspect their own return.
+- Audit log (`AuditLogs`, migration `AuthPhaseB`): append-only with a
+  SHA-256 hash chain (each row carries the previous row's hash) and a
+  database trigger that rejects UPDATE/DELETE. Login success/failure/
+  lockout, password change/reset, credit/discount approvals, order
+  confirm/cancel, return approval, quarantine release, stock write-off,
+  payment reversal, credit application, price and credit-limit changes,
+  deletions, and user/role changes are recorded with actor, action,
+  entity, before/after JSON summary, reason, IP and UTC timestamp.
+  Read it with `GET /api/v1/audit-logs` (filters: `actorUserId`, `action`,
+  `entityType`, `entityId`, `fromUtc`, `toUtc`, paging) and check the
+  chain with `GET /api/v1/audit-logs/verify`; both need `audit.view`.
+  There is no update/delete API for audit rows.
+- User/role administration API (UI in Phase C): `GET/POST /api/v1/users`,
+  `PUT /api/v1/users/{id}`, `POST /api/v1/users/{id}/reset-password`
+  (`users.manage`); `GET/POST /api/v1/roles`,
+  `PUT /api/v1/roles/{code}/permissions`, `GET /api/v1/permissions`
+  (`roles.manage`). New/reset passwords are temporary and must be changed
+  at first login; deactivating a user revokes all their refresh tokens.
+  The system-admin role always has every permission and its matrix cannot
+  be edited, and the last active system admin cannot be deactivated or
+  demoted.
