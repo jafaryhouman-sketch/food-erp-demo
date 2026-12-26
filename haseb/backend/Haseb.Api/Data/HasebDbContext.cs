@@ -21,6 +21,7 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<ReservationOperation> ReservationOperations => Set<ReservationOperation>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferLine> StockTransferLines => Set<StockTransferLine>();
+    public DbSet<TransferOperation> TransferOperations => Set<TransferOperation>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -203,6 +204,7 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
         modelBuilder.Entity<StockTransfer>(entity =>
         {
             entity.Property(t => t.Status).HasMaxLength(20).IsRequired();
+            entity.Property(t => t.Reason).HasMaxLength(500);
             entity.Property(t => t.IdempotencyKey).HasMaxLength(100);
             entity.HasIndex(t => t.IdempotencyKey)
                 .IsUnique()
@@ -213,6 +215,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasOne(t => t.ToWarehouse).WithMany()
                 .HasForeignKey(t => t.ToWarehouseId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(t => t.TransitWarehouse).WithMany()
+                .HasForeignKey(t => t.TransitWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasMany(t => t.Lines).WithOne(l => l.StockTransfer)
                 .HasForeignKey(l => l.StockTransferId)
                 .OnDelete(DeleteBehavior.Restrict);
@@ -222,11 +227,24 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
         {
             entity.Property(l => l.Quantity).HasPrecision(18, 3);
             entity.Property(l => l.ReceivedQuantity).HasPrecision(18, 3);
+            entity.Property(l => l.ShortageQuantity).HasPrecision(18, 3);
             entity.HasOne(l => l.Product).WithMany()
                 .HasForeignKey(l => l.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(l => l.StockBatch).WithMany()
                 .HasForeignKey(l => l.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TransferOperation>(entity =>
+        {
+            entity.Property(o => o.OperationType).HasMaxLength(20).IsRequired();
+            entity.Property(o => o.Quantity).HasPrecision(18, 3);
+            entity.Property(o => o.IdempotencyKey).HasMaxLength(100).IsRequired();
+            // هر کلید عملیات فقط یک بار ثبت می‌شود.
+            entity.HasIndex(o => o.IdempotencyKey).IsUnique();
+            entity.HasOne(o => o.StockTransfer).WithMany()
+                .HasForeignKey(o => o.StockTransferId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }
