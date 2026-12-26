@@ -4,18 +4,18 @@
   // ویرایشگر سریع باز می‌شود؛ ساخت فایل تنظیمات فوری است و بالا آوردن
   // سرویس‌های Docker و تست دود در پس‌زمینه انجام می‌شود.
   // نتیجه در haseb/smoke-report.txt نوشته می‌شود.
-  // نکته: Featureهای سنگین دات‌نت و پایتون حذف شده‌اند تا ساخت کانتینر
-  // روی ماشین ۲ هسته‌ای سریع شود؛ ایمیج پایه پایتون۳ دارد و تست‌های
-  // دات‌نت در CI (GitHub Actions) اجرا می‌شوند.
+  //
+  // چرا تصویر universal؟ این همان تصویر پیش‌فرض خود GitHub Codespaces است
+  // و روی میزبان‌های Codespaces از قبل کش شده؛ Docker و Compose و Python3
+  // و .NET داخل خودش هست (از جمله راه‌انداز docker-in-docker در متادیتای
+  // تصویر). پس هیچ Feature اضافه‌ای نصب نمی‌شود: ساخت Codespace دیگر
+  // منتظر ساخته‌شدن لایه‌ی docker-in-docker روی ماشین ۲ هسته‌ای نمی‌ماند
+  // (علت گیرکردن صفحه‌ی «Setting up your codespace» در تلاش‌های قبلی).
   "name": "Haseb (حاسب)",
-  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
-  "features": {
-    // فقط Docker داخل Codespace برای docker compose (سرویس‌های db/api/web)
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {
-      "version": "latest",
-      "dockerDashComposeVersion": "v2"
-    }
-  },
+  "image": "mcr.microsoft.com/devcontainers/universal:latest",
+  // ویرایشگر منتظر هیچ‌کدام از دستورهای چرخه‌ی حیات نماند؛
+  // postCreate/postStart خودشان هم سریع برمی‌گردند و کار سنگین پس‌زمینه است.
+  "waitFor": "initializeCommand",
   "forwardPorts": [5173, 8080],
   "portsAttributes": {
     "5173": {
