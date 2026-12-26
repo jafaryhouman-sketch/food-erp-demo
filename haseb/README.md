@@ -1196,7 +1196,54 @@ informational only.
   permissions and role-matrix rows; existing business data is
   untouched.
 
-Finance Phase B is complete. Not yet built (do not treat as done): the
-management dashboard and bank reconciliation (Phase C), cheque
+Finance Phase B is complete.
+
+## Finance + reports — Phase C (management dashboard, finance alerts)
+
+Design: `docs/design/finance-reports-fa.md` section 6. The dashboard is
+read-only and every KPI reuses the Phase B report definitions, so the
+dashboard and the reports cannot drift apart.
+
+- `GET /api/v1/finance/dashboard?period=today|week|month|custom&from&to`
+  (month = current Jalali month): cash/bank/total treasury balances per
+  account, receivables/payables totals with overdue amounts and open
+  invoice counts, inventory value (unknown-cost rows separate), period
+  net sales, gross profit and margin (labelled incomplete when a batch
+  has no cost), purchases, customer receipts, supplier payments,
+  expenses, other income and net cash flow from the entry ledger
+  (reversals net out), today/Jalali-month sales, gross profit, expenses
+  and net cash flow, pending sales/purchase orders, low-stock and
+  near-expiry alert counts, finance alert counts, and a daily
+  sales/receipts/payments/expenses series for the chart.
+- `GET /api/v1/finance/alerts?chequeDueSoonDays&lowBalanceThreshold`:
+  overdue customer/supplier invoices (same remaining-amount definition
+  as the due reports), open cheques due soon or past due, and
+  low/negative active treasury balances. Severity, Persian messages and
+  one alert per entity and type (dedupe). Defaults come from
+  `Finance:ChequeDueSoonDays` (7) and
+  `Finance:LowTreasuryBalanceThreshold` (0) and can be overridden per
+  request.
+- `GET /api/v1/finance/reconciliation`: final reconciliation checks —
+  each treasury account's entry sum vs its last balance-after, cash-flow
+  closing vs total balances, receivables/payables vs customer/supplier
+  balances, and dashboard totals vs the Phase B reports and the daily
+  series. A non-zero difference is a bug, not editable data.
+- Permissions: 2 new codes (`finance.dashboard.view`,
+  `finance.alerts.view`) appended to the catalog (now 92). Finance
+  manager and finance viewer see the dashboard and alerts; finance
+  operator sees finance alerts (to chase due dates) but not the
+  management dashboard. Migration `FinancePhaseC` only seeds the new
+  permissions and role-matrix rows.
+- Frontend: Persian RTL dashboard page
+  (`frontend/src/DashboardPage.tsx`) with period selection (Jalali
+  custom range), KPI cards with drill-down links to reports, treasury,
+  orders, purchasing and inventory, a dependency-free SVG daily
+  sales/receipts chart, the finance alerts panel (also shown next to
+  the inventory alerts panel), and the reconciliation panel with
+  loading/empty/error states.
+
+All three finance phases (treasury, cheques + reports, dashboard +
+alerts) are complete. Not yet built (do not treat as done): bank
+statement matching (reconciled flag on ledger entries), cheque
 endorsement, double-entry journal and any tax filing; see the design
 doc for exact formulas.
