@@ -264,7 +264,9 @@ public static class PurchasingService
         if (await db.PurchaseOrders.AnyAsync(o => o.SupplierId == id, ct)
             || await db.StockBatches.AnyAsync(b => b.SupplierId == id, ct)
             || await db.PurchaseReceipts.AnyAsync(r => r.SupplierId == id, ct)
-            || await db.PurchaseInvoices.AnyAsync(i => i.SupplierId == id, ct))
+            || await db.PurchaseInvoices.AnyAsync(i => i.SupplierId == id, ct)
+            || await db.SupplierPayments.AnyAsync(p => p.SupplierId == id, ct)
+            || await db.PurchaseReturns.AnyAsync(r => r.SupplierId == id, ct))
             return new SupplierResult(PurchasingStatus.Conflict,
                 Error: "این تأمین‌کننده سابقه‌ی خرید دارد و قابل حذف نیست؛ به‌جای حذف، تأمین‌کننده را غیرفعال کنید.");
         db.Suppliers.Remove(supplier);
