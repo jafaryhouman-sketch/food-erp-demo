@@ -65,6 +65,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<Vehicle> Vehicles => Set<Vehicle>();
     public DbSet<Driver> Drivers => Set<Driver>();
     public DbSet<DistributionRoute> DistributionRoutes => Set<DistributionRoute>();
+    public DbSet<DistributionTrip> DistributionTrips => Set<DistributionTrip>();
+    public DbSet<TripStop> TripStops => Set<TripStop>();
+    public DbSet<DriverCollection> DriverCollections => Set<DriverCollection>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1387,6 +1390,165 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasForeignKey(r => r.BranchId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+
+
+        // سفر توزیع، توقف و وصول راننده (فاز B توزیع؛ سند طراحی
+        // distribution-fleet-fa بخش‌های ۴ تا ۶). همه‌ی ارجاع‌ها
+        // Restrict‌اند؛ یک سفارش حداکثر روی یک توقف فعال است و این
+        // قاعده در سطح دیتابیس هم بسته شده است.
+        modelBuilder.Entity<Product>(entity =>
+        {
+            entity.Property(p => p.WeightKgPerUnit).HasPrecision(18, 3);
+            entity.Property(p => p.VolumeM3PerUnit).HasPrecision(18, 6);
+        });
+
+        modelBuilder.Entity<DistributionTrip>(entity =>
+        {
+            entity.HasKey(t => t.Id);
+            entity.Property(t => t.TripNumber).HasMaxLength(30).IsRequired();
+            entity.Property(t => t.Status).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(TripStatuses.Planned);
+            entity.Property(t => t.Notes).HasMaxLength(1000);
+            entity.Property(t => t.CancelReason).HasMaxLength(500);
+            entity.Property(t => t.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(t => t.TripNumber).IsUnique()
+                .HasFilter("\"TripNumber\" <> ''");
+            entity.HasIndex(t => t.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(t => new { t.TripDate, t.Status });
+            entity.HasIndex(t => new { t.DriverId, t.Status });
+            entity.HasIndex(t => new { t.VehicleId, t.Status });
+            entity.HasOne(t => t.Branch).WithMany()
+                .HasForeignKey(t => t.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(t => t.Vehicle).WithMany()
+                .HasForeignKey(t => t.VehicleId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(t => t.Driver).WithMany()
+                .HasForeignKey(t => t.DriverId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(t => t.Route).WithMany()
+                .HasForeignKey(t => t.RouteId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(t => t.Stops).WithOne(st => st.DistributionTrip)
+                .HasForeignKey(st => st.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TripStop>(entity =>
+        {
+            entity.HasKey(st => st.Id);
+            entity.Property(st => st.Status).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(TripStopStatuses.Pending);
+            entity.Property(st => st.FailureReason).HasMaxLength(500);
+            entity.Property(st => st.ReceiverName).HasMaxLength(200);
+            entity.Property(st => st.DeliveryNotes).HasMaxLength(1000);
+            entity.Property(st => st.Notes).HasMaxLength(1000);
+            entity.HasIndex(st => new { st.DistributionTripId, st.Sequence });
+            entity.HasIndex(st => new { st.DistributionTripId, st.SalesOrderId })
+                .IsUnique();
+            // یک سفارش هم‌زمان روی دو سفر فعال نمی‌رود: توقف فعال
+            // (در انتظار/بارگیری‌شده) برای هر سفارش یکتاست؛ پس از
+            // تحویل/ناموفق‌شدن، سفارش می‌تواند روی سفر تازه برود.
+            entity.HasIndex(st => st.SalesOrderId).IsUnique()
+                .HasFilter("\"Status\" IN ('Pending', 'PartiallyLoaded', 'Loaded')");
+            entity.HasOne(st => st.SalesOrder).WithMany()
+                .HasForeignKey(st => st.SalesOrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(st => st.Customer).WithMany()
+                .HasForeignKey(st => st.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DriverCollection>(entity =>
+        {
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.CollectionNumber).HasMaxLength(30)
+                .IsRequired();
+            entity.Property(c => c.Amount).HasPrecision(18, 2);
+            entity.Property(c => c.Method).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(PaymentMethods.Cash);
+            entity.Property(c => c.Status).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(DriverCollectionStatuses.PendingHandover);
+            entity.Property(c => c.Notes).HasMaxLength(1000);
+            entity.Property(c => c.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(c => c.CollectionNumber).IsUnique()
+                .HasFilter("\"CollectionNumber\" <> ''");
+            entity.HasIndex(c => c.CustomerPaymentId).IsUnique();
+            entity.HasIndex(c => c.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(c => new { c.DriverId, c.Status });
+            entity.HasIndex(c => new { c.DistributionTripId, c.Status });
+            entity.HasOne(c => c.DistributionTrip).WithMany()
+                .HasForeignKey(c => c.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.TripStop).WithMany()
+                .HasForeignKey(c => c.TripStopId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.Driver).WithMany()
+                .HasForeignKey(c => c.DriverId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.Customer).WithMany()
+                .HasForeignKey(c => c.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.CustomerPayment).WithMany()
+                .HasForeignKey(c => c.CustomerPaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.TreasuryAccount).WithMany()
+                .HasForeignKey(c => c.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // ارجاع سفر روی اسناد موجود (فاز B): بارگیری، تحویل، مرجوعی و
+        // دریافت وصول راننده به سفر/توقف وصل می‌شوند، بدون سند موازی.
+        modelBuilder.Entity<SalesLoading>(entity =>
+        {
+            entity.HasIndex(l => l.DistributionTripId);
+            entity.HasOne(l => l.DistributionTrip).WithMany()
+                .HasForeignKey(l => l.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.TripStop).WithMany()
+                .HasForeignKey(l => l.TripStopId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SalesDelivery>(entity =>
+        {
+            entity.HasIndex(d => d.DistributionTripId);
+            entity.HasOne(d => d.DistributionTrip).WithMany()
+                .HasForeignKey(d => d.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(d => d.TripStop).WithMany()
+                .HasForeignKey(d => d.TripStopId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SalesReturn>(entity =>
+        {
+            entity.HasIndex(r => r.DistributionTripId);
+            entity.HasOne(r => r.DistributionTrip).WithMany()
+                .HasForeignKey(r => r.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(r => r.TripStop).WithMany()
+                .HasForeignKey(r => r.TripStopId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(r => r.VehicleWarehouse).WithMany()
+                .HasForeignKey(r => r.VehicleWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<CustomerPayment>(entity =>
+        {
+            entity.HasIndex(p => new { p.DriverId, p.IsPendingTreasuryHandover });
+            entity.HasIndex(p => p.DistributionTripId);
+            entity.HasOne(p => p.DistributionTrip).WithMany()
+                .HasForeignKey(p => p.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(p => p.Driver).WithMany()
+                .HasForeignKey(p => p.DriverId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
 
     }
 }
