@@ -291,7 +291,7 @@ All five warehouse phases are now implemented and merged into
 `implementation-v0.1`: stabilization (PR #1), design (PR #2), Phase 1
 structure/balances/LEGACY (PR #3), Phase 2 batch receipts/FEFO (PR #4),
 Phase 3 reservations (PR #5), Phase 4 transfers/quarantine (PR #6) and
-Phase 5 alerts/UI (this change). No new migration was needed; alerts are
+Phase 5 alerts/UI (PR #7). No new migration was needed; alerts are
 computed read-only from balances, reservations and transfers.
 
 - `GET /api/v1/inventory/alerts` returns `generatedAt`, the thresholds
