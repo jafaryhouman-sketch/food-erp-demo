@@ -40,20 +40,84 @@ app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2",
 
 // کالاها
 app.MapGet("/api/v1/products", async (HasebDbContext db) =>
-    Results.Ok(await db.Products.AsNoTracking().OrderBy(p => p.Id).ToListAsync()));
+{
+    var products = await db.Products.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
+    var conversions = await db.ProductUnitConversions.AsNoTracking()
+        .OrderBy(c => c.Id).ToListAsync();
+    return Results.Ok(products.Select(p => ProductBody(p,
+        conversions.Where(c => c.ProductId == p.Id).ToList())));
+});
 
 app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
 {
-    var product = await db.Products.FindAsync(id);
-    return product is null ? Results.NotFound() : Results.Ok(product);
+    var product = await db.Products.AsNoTracking().SingleOrDefaultAsync(p => p.Id == id);
+    if (product is null) return Results.NotFound();
+    var conversions = await db.ProductUnitConversions.AsNoTracking()
+        .Where(c => c.ProductId == id).OrderBy(c => c.Id).ToListAsync();
+    return Results.Ok(ProductBody(product, conversions));
 });
 
-app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
+static object ProductBody(Product p, List<ProductUnitConversion> conversions) => new
+{
+    p.Id, p.Code, p.Name, p.Category, p.Unit, baseUnit = p.Unit, p.Price, p.IsActive,
+    p.TrackBatch, p.TrackExpiry, p.ShelfLifeDays,
+    unitConversions = conversions.Select(c => new
+    {
+        c.Id, c.UnitName, c.FactorToBase, c.IsDefaultForPurchase, c.IsDefaultForSale
+    })
+};
+
+static string? ValidateProductInput(ProductInput input)
 {
     if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0
         || input.Code.Trim().Length > 50 || input.Name.Trim().Length > 200
         || (input.Category?.Length ?? 0) > 100 || (input.Unit?.Length ?? 0) > 30)
-        return Results.BadRequest(new { error = "کد، نام، گروه، واحد یا قیمت کالا معتبر نیست؛ طول فیلدها را بررسی کنید." });
+        return "کد، نام، گروه، واحد یا قیمت کالا معتبر نیست؛ طول فیلدها را بررسی کنید.";
+    if (input.ShelfLifeDays is < 0)
+        return "عمر مفید کالا نمی‌تواند منفی باشد.";
+    if (input.UnitConversions is not null)
+    {
+        var baseUnit = string.IsNullOrWhiteSpace(input.Unit) ? "عدد" : input.Unit.Trim();
+        var names = new HashSet<string>();
+        foreach (var conversion in input.UnitConversions)
+        {
+            var unitName = conversion.UnitName?.Trim() ?? "";
+            if (unitName.Length is 0 or > 30 || conversion.FactorToBase <= 0)
+                return "تبدیل واحد معتبر نیست؛ نام واحد و ضریب مثبت را بررسی کنید.";
+            if (unitName == baseUnit)
+                return "واحد تبدیل نمی‌تواند همان واحد پایه کالا باشد.";
+            if (!names.Add(unitName))
+                return "تبدیل واحد تکراری برای یک واحد ثبت شده است.";
+        }
+    }
+    return null;
+}
+
+static async Task ReplaceUnitConversionsAsync(
+    HasebDbContext db, Product product, List<UnitConversionInput>? conversions)
+{
+    if (conversions is null)
+        return;
+    db.ProductUnitConversions.RemoveRange(
+        await db.ProductUnitConversions.Where(c => c.ProductId == product.Id).ToListAsync());
+    foreach (var conversion in conversions)
+    {
+        db.ProductUnitConversions.Add(new ProductUnitConversion
+        {
+            ProductId = product.Id,
+            UnitName = conversion.UnitName.Trim(),
+            FactorToBase = conversion.FactorToBase,
+            IsDefaultForPurchase = conversion.IsDefaultForPurchase,
+            IsDefaultForSale = conversion.IsDefaultForSale
+        });
+    }
+}
+
+app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
+{
+    var validationError = ValidateProductInput(input);
+    if (validationError is not null)
+        return Results.BadRequest(new { error = validationError });
 
     var normalizedCode = input.Code.Trim();
     if (await db.Products.AnyAsync(p => p.Code == normalizedCode))
@@ -74,17 +138,20 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
 
     db.Products.Add(product);
     await db.SaveChangesAsync();
-    return Results.Created($"/api/v1/products/{product.Id}", product);
+    await ReplaceUnitConversionsAsync(db, product, input.UnitConversions);
+    await db.SaveChangesAsync();
+    var conversions = await db.ProductUnitConversions.AsNoTracking()
+        .Where(c => c.ProductId == product.Id).OrderBy(c => c.Id).ToListAsync();
+    return Results.Created($"/api/v1/products/{product.Id}", ProductBody(product, conversions));
 });
 
 app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, HasebDbContext db) =>
 {
     var product = await db.Products.FindAsync(id);
     if (product is null) return Results.NotFound();
-    if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Price < 0
-        || input.Code.Trim().Length > 50 || input.Name.Trim().Length > 200
-        || (input.Category?.Length ?? 0) > 100 || (input.Unit?.Length ?? 0) > 30)
-        return Results.BadRequest(new { error = "اطلاعات کالا معتبر نیست؛ طول کد، نام، گروه و واحد را بررسی کنید." });
+    var validationError = ValidateProductInput(input);
+    if (validationError is not null)
+        return Results.BadRequest(new { error = validationError });
 
     var normalizedCode = input.Code.Trim();
     if (await db.Products.AnyAsync(p => p.Code == normalizedCode && p.Id != id))
@@ -99,8 +166,11 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
     product.TrackBatch = input.TrackBatch;
     product.TrackExpiry = input.TrackBatch && input.TrackExpiry;
     product.ShelfLifeDays = input.ShelfLifeDays;
+    await ReplaceUnitConversionsAsync(db, product, input.UnitConversions);
     await db.SaveChangesAsync();
-    return Results.Ok(product);
+    var conversions = await db.ProductUnitConversions.AsNoTracking()
+        .Where(c => c.ProductId == product.Id).OrderBy(c => c.Id).ToListAsync();
+    return Results.Ok(ProductBody(product, conversions));
 });
 
 app.MapDelete("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
@@ -189,7 +259,8 @@ app.MapPost("/api/v1/inventory/movements", async (
         ?? input.IdempotencyKey;
 
     var result = await InventoryService.CreateMovementAsync(
-        db, input.ProductId, input.Type, input.Quantity, input.Description, idempotencyKey);
+        db, input.ProductId, input.Type, input.Quantity, input.Description, idempotencyKey,
+        input.WarehouseId, input.StockBatchId, input.Unit);
 
     if (result.Status == MovementStatus.NotFound)
         return Results.NotFound(new { error = result.Error });
@@ -203,7 +274,59 @@ app.MapPost("/api/v1/inventory/movements", async (
     {
         movement.Id, movement.ProductId, movement.Type, movement.MovementType,
         movement.WarehouseId, movement.StockBatchId,
+        warehouseName = movement.Warehouse?.Name,
+        batchCode = movement.StockBatch?.BatchCode,
+        expiryDate = movement.StockBatch?.ExpiryDate,
         movement.Quantity, movement.BalanceAfter,
+        movement.OriginalQuantity, movement.OriginalUnit,
+        movement.Description, movement.CreatedAt, movement.IdempotencyKey,
+        productName = result.Product?.Name,
+        unit = result.Product?.Unit,
+        // خط‌های سند؛ خروج FEFO ممکن است از چند بچ باشد.
+        lines = (result.Movements ?? new[] { movement }).Select(m => new
+        {
+            m.Id, m.WarehouseId, warehouseName = m.Warehouse?.Name,
+            m.StockBatchId, batchCode = m.StockBatch?.BatchCode,
+            expiryDate = m.StockBatch?.ExpiryDate,
+            m.Quantity, m.BalanceAfter
+        })
+    };
+
+    return result.Status == MovementStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/inventory/movements/{movement.Id}", body);
+});
+
+
+// رسید بچ‌محور (فاز ۲): ورود با کد بچ و تاریخ انقضا، تبدیل واحد و هزینه واحد.
+// تکرار با همان کلید Idempotency، رسید قبلی را برمی‌گرداند.
+app.MapPost("/api/v1/inventory/receipts", async (
+    ReceiptInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+
+    var result = await InventoryService.CreateReceiptAsync(db, new ReceiptRequest(
+        input.ProductId, input.WarehouseId, input.Quantity, input.Unit,
+        input.BatchCode, input.ProductionDate, input.ExpiryDate, input.UnitCost,
+        input.SupplierId, input.Description, idempotencyKey));
+
+    if (result.Status == MovementStatus.NotFound)
+        return Results.NotFound(new { error = result.Error });
+    if (result.Status == MovementStatus.BadRequest)
+        return Results.BadRequest(new { error = result.Error });
+
+    var movement = result.Movement!;
+    var body = new
+    {
+        movement.Id, movement.ProductId, movement.Type, movement.MovementType,
+        movement.WarehouseId, warehouseName = movement.Warehouse?.Name,
+        movement.StockBatchId, batchCode = movement.StockBatch?.BatchCode,
+        productionDate = movement.StockBatch?.ProductionDate,
+        expiryDate = movement.StockBatch?.ExpiryDate,
+        unitCost = movement.StockBatch?.UnitCost,
+        movement.Quantity, movement.BalanceAfter,
+        movement.OriginalQuantity, movement.OriginalUnit,
         movement.Description, movement.CreatedAt, movement.IdempotencyKey,
         productName = result.Product?.Name,
         unit = result.Product?.Unit
@@ -211,7 +334,7 @@ app.MapPost("/api/v1/inventory/movements", async (
 
     return result.Status == MovementStatus.Replayed
         ? Results.Ok(body)
-        : Results.Created($"/api/v1/inventory/movements/{movement.Id}", body);
+        : Results.Created($"/api/v1/inventory/receipts/{movement.Id}", body);
 });
 
 // تاریخچه سراسری گردش انبار؛ جدیدترین ۲۰۰ رویداد
@@ -224,7 +347,11 @@ app.MapGet("/api/v1/inventory/movements", async (HasebDbContext db) =>
         .Select(m => new
         {
             m.Id, m.ProductId, productName = m.Product!.Name, productCode = m.Product.Code,
-            m.Type, m.Quantity, m.BalanceAfter, m.Description, m.CreatedAt,
+            m.Type, m.MovementType, m.WarehouseId, warehouseName = m.Warehouse!.Name,
+            m.StockBatchId, batchCode = m.StockBatch!.BatchCode,
+            expiryDate = m.StockBatch.ExpiryDate,
+            m.Quantity, m.BalanceAfter, m.OriginalQuantity, m.OriginalUnit,
+            m.Description, m.CreatedAt,
             unit = m.Product.Unit
         })
         .ToListAsync();
@@ -312,7 +439,9 @@ app.MapGet("/api/v1/inventory/balances", async (
             unit = b.Product.Unit,
             b.StockBatchId,
             batchCode = b.StockBatch!.BatchCode,
+            productionDate = b.StockBatch.ProductionDate,
             expiryDate = b.StockBatch.ExpiryDate,
+            unitCost = b.StockBatch.UnitCost,
             isLegacyBatch = b.StockBatch.IsLegacy,
             b.Quantity,
             b.ReservedQuantity,
@@ -324,9 +453,49 @@ app.MapGet("/api/v1/inventory/balances", async (
     return Results.Ok(balances);
 });
 
+
+// بچ‌های نزدیک انقضا یا منقضی‌شده‌ی دارای موجودی (هشدار انقضا)
+app.MapGet("/api/v1/inventory/batches", async (int? expiringWithinDays, HasebDbContext db) =>
+{
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var horizon = today.AddDays(Math.Clamp(expiringWithinDays ?? 30, 0, 3650));
+    var balances = await db.InventoryBalances.AsNoTracking()
+        .Where(b => b.Quantity > 0 && b.StockBatch!.ExpiryDate != null
+            && b.StockBatch.ExpiryDate <= horizon)
+        .OrderBy(b => b.StockBatch!.ExpiryDate)
+        .Select(b => new
+        {
+            b.WarehouseId, warehouseName = b.Warehouse!.Name,
+            b.ProductId, productCode = b.Product!.Code, productName = b.Product.Name,
+            unit = b.Product.Unit,
+            b.StockBatchId, batchCode = b.StockBatch!.BatchCode,
+            expiryDate = b.StockBatch.ExpiryDate,
+            b.Quantity, b.ReservedQuantity,
+            availableQuantity = b.Quantity - b.ReservedQuantity
+        })
+        .ToListAsync();
+
+    return Results.Ok(balances.Select(b => new
+    {
+        b.WarehouseId, b.warehouseName, b.ProductId, b.productCode, b.productName,
+        b.unit, b.StockBatchId, b.batchCode, b.expiryDate,
+        b.Quantity, b.ReservedQuantity, b.availableQuantity,
+        isExpired = b.expiryDate < today,
+        daysToExpiry = b.expiryDate!.Value.DayNumber - today.DayNumber
+    }));
+});
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
-    bool TrackBatch = true, bool TrackExpiry = true, int? ShelfLifeDays = null);
+    bool TrackBatch = true, bool TrackExpiry = true, int? ShelfLifeDays = null,
+    List<UnitConversionInput>? UnitConversions = null);
+record UnitConversionInput(string UnitName, decimal FactorToBase,
+    bool IsDefaultForPurchase = false, bool IsDefaultForSale = false);
 record MinimumStockInput(decimal MinimumQuantity);
-record MovementInput(int ProductId, string Type, decimal Quantity, string? Description, string? IdempotencyKey = null);
+record MovementInput(int ProductId, string Type, decimal Quantity, string? Description, string? IdempotencyKey = null,
+    int? WarehouseId = null, int? StockBatchId = null, string? Unit = null);
+record ReceiptInput(int ProductId, decimal Quantity, int? WarehouseId = null, string? Unit = null,
+    string? BatchCode = null, DateOnly? ProductionDate = null, DateOnly? ExpiryDate = null,
+    decimal? UnitCost = null, int? SupplierId = null, string? Description = null,
+    string? IdempotencyKey = null);
