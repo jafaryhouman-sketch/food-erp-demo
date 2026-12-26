@@ -22,6 +22,8 @@ services:
       HASEB_JWT_SIGNING_KEY: ${HASEB_JWT_SIGNING_KEY:-}
       HASEB_ADMIN_USERNAME: ${HASEB_ADMIN_USERNAME:-}
       HASEB_ADMIN_PASSWORD: ${HASEB_ADMIN_PASSWORD:-}
+      # فقط وقتی رمز را خود کاربر از راز امن انتخاب کرده false می‌شود.
+      HASEB_ADMIN_MUST_CHANGE_PASSWORD: ${HASEB_ADMIN_MUST_CHANGE_PASSWORD:-true}
     ports: ["8080:8080"]
     depends_on:
       db:

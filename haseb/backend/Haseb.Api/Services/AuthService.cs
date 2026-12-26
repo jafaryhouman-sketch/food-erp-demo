@@ -282,7 +282,8 @@ public sealed class AuthService(
     // ساخت مدیر اولیه فقط وقتی هیچ کاربری نیست و متغیرهای محیطی تنظیم‌اند؛
     // هیچ رمز پیش‌فرضی در کد وجود ندارد.
     public async Task<(BootstrapStatus Status, string? Detail)> BootstrapAdminAsync(
-        string? username, string? password, string? displayName)
+        string? username, string? password, string? displayName,
+        bool mustChangePassword = true)
     {
         if (await db.Users.AnyAsync())
             return (BootstrapStatus.AlreadyHasUsers, null);
@@ -301,7 +302,9 @@ public sealed class AuthService(
             DisplayName = string.IsNullOrWhiteSpace(displayName)
                 ? "مدیر سیستم" : displayName.Trim(),
             IsActive = true,
-            MustChangePassword = true,
+            // رمز موقت ساخته‌شده توسط سیستم باید عوض شود؛ رمز انتخابی
+            // خود کاربر از راز امن Codespaces نیازی به تغییر اجباری ندارد.
+            MustChangePassword = mustChangePassword,
             CreatedAtUtc = NowUtc,
             UpdatedAtUtc = NowUtc,
         };

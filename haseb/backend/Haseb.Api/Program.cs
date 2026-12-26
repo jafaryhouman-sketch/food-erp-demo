@@ -480,15 +480,19 @@ using (var scope = app.Services.CreateScope())
     // مدیر اولیه فقط وقتی هیچ کاربری نیست و متغیرهای محیطی تنظیم‌اند ساخته
     // می‌شود؛ هیچ رمز پیش‌فرضی در کد نیست (سند طراحی، بخش ۱۰).
     var auth = scope.ServiceProvider.GetRequiredService<AuthService>();
+    var adminMustChangePassword = !bool.TryParse(
+        app.Configuration["HASEB_ADMIN_MUST_CHANGE_PASSWORD"], out var parsedMustChange)
+        || parsedMustChange;
     var (bootstrapStatus, bootstrapDetail) = await auth.BootstrapAdminAsync(
         app.Configuration["HASEB_ADMIN_USERNAME"],
         app.Configuration["HASEB_ADMIN_PASSWORD"],
-        app.Configuration["HASEB_ADMIN_DISPLAY_NAME"]);
+        app.Configuration["HASEB_ADMIN_DISPLAY_NAME"],
+        adminMustChangePassword);
     switch (bootstrapStatus)
     {
         case BootstrapStatus.Created:
             app.Logger.LogInformation(
-                "مدیر اولیه «{Username}» از متغیرهای محیطی ساخته شد؛ در اولین ورود تغییر رمز اجباری است.",
+                "مدیر اولیه «{Username}» از متغیرهای محیطی ساخته شد.",
                 bootstrapDetail);
             break;
         case BootstrapStatus.NotConfigured:
