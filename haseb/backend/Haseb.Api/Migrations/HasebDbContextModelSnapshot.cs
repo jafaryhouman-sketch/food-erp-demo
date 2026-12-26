@@ -22,6 +22,66 @@ namespace Haseb.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Haseb.Api.Models.AppUser", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<int>("FailedLoginCount")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("LastLoginAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LockoutEndUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("MustChangePassword")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("PasswordChangedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Username")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("UsernameNormalized")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UsernameNormalized")
+                        .IsUnique();
+
+                    b.ToTable("Users");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.Branch", b =>
                 {
                     b.Property<int>("Id")
@@ -369,6 +429,424 @@ namespace Haseb.Api.Migrations
                     b.ToTable("PaymentAllocations");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.Permission", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CategoryFa")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("NameFa")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("Permissions");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            CategoryFa = "کالاها",
+                            Code = "products.view",
+                            NameFa = "مشاهده کالاها"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            CategoryFa = "کالاها",
+                            Code = "products.create",
+                            NameFa = "ایجاد کالا"
+                        },
+                        new
+                        {
+                            Id = 3,
+                            CategoryFa = "کالاها",
+                            Code = "products.update",
+                            NameFa = "ویرایش کالا"
+                        },
+                        new
+                        {
+                            Id = 4,
+                            CategoryFa = "کالاها",
+                            Code = "products.delete",
+                            NameFa = "حذف کالا"
+                        },
+                        new
+                        {
+                            Id = 5,
+                            CategoryFa = "انبار",
+                            Code = "inventory.view",
+                            NameFa = "مشاهده موجودی و گردش انبار"
+                        },
+                        new
+                        {
+                            Id = 6,
+                            CategoryFa = "انبار",
+                            Code = "inventory.adjust",
+                            NameFa = "ثبت گردش دستی انبار"
+                        },
+                        new
+                        {
+                            Id = 7,
+                            CategoryFa = "انبار",
+                            Code = "inventory.receive",
+                            NameFa = "ثبت رسید ورود کالا"
+                        },
+                        new
+                        {
+                            Id = 8,
+                            CategoryFa = "انبار",
+                            Code = "inventory.minimum.update",
+                            NameFa = "تنظیم حداقل موجودی"
+                        },
+                        new
+                        {
+                            Id = 9,
+                            CategoryFa = "انبار",
+                            Code = "inventory.alerts.view",
+                            NameFa = "مشاهده هشدارهای انبار"
+                        },
+                        new
+                        {
+                            Id = 10,
+                            CategoryFa = "رزرو موجودی",
+                            Code = "reservations.view",
+                            NameFa = "مشاهده رزروها"
+                        },
+                        new
+                        {
+                            Id = 11,
+                            CategoryFa = "رزرو موجودی",
+                            Code = "reservations.create",
+                            NameFa = "ایجاد رزرو"
+                        },
+                        new
+                        {
+                            Id = 12,
+                            CategoryFa = "رزرو موجودی",
+                            Code = "reservations.release",
+                            NameFa = "آزادسازی رزرو"
+                        },
+                        new
+                        {
+                            Id = 13,
+                            CategoryFa = "رزرو موجودی",
+                            Code = "reservations.consume",
+                            NameFa = "مصرف رزرو"
+                        },
+                        new
+                        {
+                            Id = 14,
+                            CategoryFa = "انبارها",
+                            Code = "warehouses.view",
+                            NameFa = "مشاهده انبارها"
+                        },
+                        new
+                        {
+                            Id = 15,
+                            CategoryFa = "انبارها",
+                            Code = "warehouses.manage",
+                            NameFa = "مدیریت انبارها"
+                        },
+                        new
+                        {
+                            Id = 16,
+                            CategoryFa = "انتقال بین انبارها",
+                            Code = "transfers.view",
+                            NameFa = "مشاهده انتقال‌ها"
+                        },
+                        new
+                        {
+                            Id = 17,
+                            CategoryFa = "انتقال بین انبارها",
+                            Code = "transfers.create",
+                            NameFa = "ایجاد انتقال"
+                        },
+                        new
+                        {
+                            Id = 18,
+                            CategoryFa = "انتقال بین انبارها",
+                            Code = "transfers.ship",
+                            NameFa = "ارسال انتقال"
+                        },
+                        new
+                        {
+                            Id = 19,
+                            CategoryFa = "انتقال بین انبارها",
+                            Code = "transfers.receive",
+                            NameFa = "دریافت انتقال"
+                        },
+                        new
+                        {
+                            Id = 20,
+                            CategoryFa = "انتقال بین انبارها",
+                            Code = "transfers.cancel",
+                            NameFa = "لغو انتقال"
+                        },
+                        new
+                        {
+                            Id = 21,
+                            CategoryFa = "قرنطینه و ضایعات",
+                            Code = "quarantine.return",
+                            NameFa = "ثبت برگشت به قرنطینه"
+                        },
+                        new
+                        {
+                            Id = 22,
+                            CategoryFa = "قرنطینه و ضایعات",
+                            Code = "quarantine.release",
+                            NameFa = "آزادسازی از قرنطینه"
+                        },
+                        new
+                        {
+                            Id = 23,
+                            CategoryFa = "قرنطینه و ضایعات",
+                            Code = "inventory.writeoff",
+                            NameFa = "ثبت ضایعات و کسری"
+                        },
+                        new
+                        {
+                            Id = 24,
+                            CategoryFa = "مشتریان",
+                            Code = "customers.view",
+                            NameFa = "مشاهده مشتریان"
+                        },
+                        new
+                        {
+                            Id = 25,
+                            CategoryFa = "مشتریان",
+                            Code = "customers.create",
+                            NameFa = "ایجاد مشتری"
+                        },
+                        new
+                        {
+                            Id = 26,
+                            CategoryFa = "مشتریان",
+                            Code = "customers.update",
+                            NameFa = "ویرایش مشتری"
+                        },
+                        new
+                        {
+                            Id = 27,
+                            CategoryFa = "مشتریان",
+                            Code = "customers.activate",
+                            NameFa = "فعال/غیرفعال‌سازی مشتری"
+                        },
+                        new
+                        {
+                            Id = 28,
+                            CategoryFa = "مشتریان",
+                            Code = "customers.delete",
+                            NameFa = "حذف مشتری"
+                        },
+                        new
+                        {
+                            Id = 29,
+                            CategoryFa = "مشتریان",
+                            Code = "customers.balance.view",
+                            NameFa = "مانده و صورت‌حساب مشتری"
+                        },
+                        new
+                        {
+                            Id = 30,
+                            CategoryFa = "لیست‌های قیمت",
+                            Code = "price-lists.view",
+                            NameFa = "مشاهده لیست‌های قیمت"
+                        },
+                        new
+                        {
+                            Id = 31,
+                            CategoryFa = "لیست‌های قیمت",
+                            Code = "price-lists.manage",
+                            NameFa = "مدیریت لیست‌های قیمت"
+                        },
+                        new
+                        {
+                            Id = 32,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.view",
+                            NameFa = "مشاهده سفارش‌ها"
+                        },
+                        new
+                        {
+                            Id = 33,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.create",
+                            NameFa = "ایجاد سفارش"
+                        },
+                        new
+                        {
+                            Id = 34,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.update",
+                            NameFa = "ویرایش سفارش"
+                        },
+                        new
+                        {
+                            Id = 35,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.confirm",
+                            NameFa = "تأیید سفارش"
+                        },
+                        new
+                        {
+                            Id = 36,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.cancel",
+                            NameFa = "لغو سفارش"
+                        },
+                        new
+                        {
+                            Id = 37,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.re-reserve",
+                            NameFa = "رزرو مجدد سفارش"
+                        },
+                        new
+                        {
+                            Id = 38,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.load",
+                            NameFa = "بارگیری سفارش"
+                        },
+                        new
+                        {
+                            Id = 39,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.deliver",
+                            NameFa = "تحویل سفارش"
+                        },
+                        new
+                        {
+                            Id = 40,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.complete",
+                            NameFa = "تکمیل سفارش"
+                        },
+                        new
+                        {
+                            Id = 41,
+                            CategoryFa = "سفارش‌ها",
+                            Code = "orders.returns.create",
+                            NameFa = "ثبت برگشت سفارش"
+                        },
+                        new
+                        {
+                            Id = 42,
+                            CategoryFa = "تأییدها",
+                            Code = "orders.credit.approve",
+                            NameFa = "تأیید عبور از سقف اعتبار"
+                        },
+                        new
+                        {
+                            Id = 43,
+                            CategoryFa = "تأییدها",
+                            Code = "orders.discount.approve",
+                            NameFa = "تأیید تخفیف بالاتر از سقف"
+                        },
+                        new
+                        {
+                            Id = 44,
+                            CategoryFa = "فاکتورها",
+                            Code = "invoices.view",
+                            NameFa = "مشاهده فاکتورها"
+                        },
+                        new
+                        {
+                            Id = 45,
+                            CategoryFa = "برگشت‌ها",
+                            Code = "returns.view",
+                            NameFa = "مشاهده برگشت‌ها"
+                        },
+                        new
+                        {
+                            Id = 46,
+                            CategoryFa = "برگشت‌ها",
+                            Code = "returns.approve",
+                            NameFa = "تأیید و بازرسی برگشت"
+                        },
+                        new
+                        {
+                            Id = 47,
+                            CategoryFa = "پرداخت‌ها",
+                            Code = "payments.view",
+                            NameFa = "مشاهده پرداخت‌ها"
+                        },
+                        new
+                        {
+                            Id = 48,
+                            CategoryFa = "پرداخت‌ها",
+                            Code = "payments.create",
+                            NameFa = "ثبت پرداخت"
+                        },
+                        new
+                        {
+                            Id = 49,
+                            CategoryFa = "پرداخت‌ها",
+                            Code = "payments.reverse",
+                            NameFa = "برگشت پرداخت"
+                        },
+                        new
+                        {
+                            Id = 50,
+                            CategoryFa = "پرداخت‌ها",
+                            Code = "customers.credit.apply",
+                            NameFa = "اعمال اعتبار مشتری روی فاکتور"
+                        },
+                        new
+                        {
+                            Id = 51,
+                            CategoryFa = "گزارش‌ها",
+                            Code = "reports.overdue.view",
+                            NameFa = "گزارش فاکتورهای سررسیدگذشته"
+                        },
+                        new
+                        {
+                            Id = 52,
+                            CategoryFa = "مدیریت سیستم",
+                            Code = "users.manage",
+                            NameFa = "مدیریت کاربران"
+                        },
+                        new
+                        {
+                            Id = 53,
+                            CategoryFa = "مدیریت سیستم",
+                            Code = "roles.manage",
+                            NameFa = "مدیریت نقش‌ها و دسترسی‌ها"
+                        },
+                        new
+                        {
+                            Id = 54,
+                            CategoryFa = "مدیریت سیستم",
+                            Code = "audit.view",
+                            NameFa = "مشاهده گزارش ممیزی"
+                        },
+                        new
+                        {
+                            Id = 55,
+                            CategoryFa = "مدیریت سیستم",
+                            Code = "settings.manage",
+                            NameFa = "مدیریت تنظیمات سیستم"
+                        });
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.PriceList", b =>
                 {
                     b.Property<int>("Id")
@@ -561,6 +1039,63 @@ namespace Haseb.Api.Migrations
                     b.ToTable("ProductUnitConversions");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.RefreshToken", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedByIp")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("FamilyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("ReplacedByTokenId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("RevocationReason")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FamilyId");
+
+                    b.HasIndex("ReplacedByTokenId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("RefreshTokens");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.ReservationAllocation", b =>
                 {
                     b.Property<int>("Id")
@@ -640,6 +1175,975 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("StockReservationId");
 
                     b.ToTable("ReservationOperations");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Role", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("DescriptionFa")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<bool>("IsSystem")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("NameFa")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("Roles");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Code = "system-admin",
+                            DescriptionFa = "همه‌ی دسترسی‌ها؛ مدیریت کاربران و نقش‌ها",
+                            IsSystem = true,
+                            NameFa = "مدیر سیستم"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            Code = "sales-manager",
+                            DescriptionFa = "مشتری، قیمت، سفارش و تأیید اعتبار/تخفیف",
+                            IsSystem = true,
+                            NameFa = "مدیر فروش"
+                        },
+                        new
+                        {
+                            Id = 3,
+                            Code = "sales-rep",
+                            DescriptionFa = "ثبت مشتری و سفارش، بدون تأیید استثنا",
+                            IsSystem = true,
+                            NameFa = "کارشناس فروش / ویزیتور"
+                        },
+                        new
+                        {
+                            Id = 4,
+                            Code = "warehouse-manager",
+                            DescriptionFa = "همه‌ی عملیات انبار، ضایعات و بازرسی برگشت",
+                            IsSystem = true,
+                            NameFa = "مدیر انبار"
+                        },
+                        new
+                        {
+                            Id = 5,
+                            Code = "storekeeper",
+                            DescriptionFa = "رسید، گردش، رزرو، انتقال و بارگیری",
+                            IsSystem = true,
+                            NameFa = "انباردار"
+                        },
+                        new
+                        {
+                            Id = 6,
+                            Code = "distribution-manager",
+                            DescriptionFa = "بارگیری، تحویل، تکمیل و برگشت سفارش",
+                            IsSystem = true,
+                            NameFa = "مدیر توزیع"
+                        },
+                        new
+                        {
+                            Id = 7,
+                            Code = "driver",
+                            DescriptionFa = "مشاهده و تحویل سفارش، ثبت برگشت",
+                            IsSystem = true,
+                            NameFa = "راننده"
+                        },
+                        new
+                        {
+                            Id = 8,
+                            Code = "finance-manager",
+                            DescriptionFa = "فاکتور، پرداخت، اعمال اعتبار و گزارش سررسید",
+                            IsSystem = true,
+                            NameFa = "مدیر مالی"
+                        },
+                        new
+                        {
+                            Id = 9,
+                            Code = "operator",
+                            DescriptionFa = "مشاهده و ثبت پایه‌ی سفارش",
+                            IsSystem = true,
+                            NameFa = "اپراتور"
+                        });
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.RolePermission", b =>
+                {
+                    b.Property<int>("RoleId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PermissionId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("RoleId", "PermissionId");
+
+                    b.HasIndex("PermissionId");
+
+                    b.ToTable("RolePermissions");
+
+                    b.HasData(
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 2
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 3
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 4
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 6
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 7
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 8
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 9
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 10
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 11
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 12
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 13
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 14
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 15
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 16
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 17
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 18
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 19
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 20
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 21
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 22
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 23
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 25
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 26
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 27
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 28
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 29
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 30
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 31
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 33
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 34
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 35
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 36
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 37
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 38
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 39
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 40
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 41
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 42
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 43
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 44
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 45
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 46
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 47
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 48
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 49
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 50
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 51
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 52
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 53
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 54
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 55
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 9
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 25
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 26
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 27
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 29
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 30
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 31
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 33
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 34
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 35
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 36
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 37
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 40
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 41
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 42
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 43
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 44
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 45
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 47
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 51
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 25
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 26
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 29
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 30
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 33
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 34
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 35
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 36
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 37
+                        },
+                        new
+                        {
+                            RoleId = 3,
+                            PermissionId = 44
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 2
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 3
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 6
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 7
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 8
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 9
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 10
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 11
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 12
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 13
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 14
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 15
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 16
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 17
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 18
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 19
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 20
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 21
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 22
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 23
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 45
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 46
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 6
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 7
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 9
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 10
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 12
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 13
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 14
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 16
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 18
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 19
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 21
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 38
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 14
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 16
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 18
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 19
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 38
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 39
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 40
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 41
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 44
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 45
+                        },
+                        new
+                        {
+                            RoleId = 7,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 7,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 7,
+                            PermissionId = 39
+                        },
+                        new
+                        {
+                            RoleId = 7,
+                            PermissionId = 41
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 30
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 29
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 50
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 44
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 45
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 47
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 48
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 49
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 51
+                        },
+                        new
+                        {
+                            RoleId = 9,
+                            PermissionId = 1
+                        },
+                        new
+                        {
+                            RoleId = 9,
+                            PermissionId = 5
+                        },
+                        new
+                        {
+                            RoleId = 9,
+                            PermissionId = 24
+                        },
+                        new
+                        {
+                            RoleId = 9,
+                            PermissionId = 32
+                        },
+                        new
+                        {
+                            RoleId = 9,
+                            PermissionId = 33
+                        },
+                        new
+                        {
+                            RoleId = 9,
+                            PermissionId = 44
+                        });
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.SalesDelivery", b =>
@@ -1678,6 +3182,27 @@ namespace Haseb.Api.Migrations
                     b.ToTable("TransferOperations");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.UserRole", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RoleId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("AssignedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("AssignedByUserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("UserId", "RoleId");
+
+                    b.HasIndex("RoleId");
+
+                    b.ToTable("UserRoles");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.Warehouse", b =>
                 {
                     b.Property<int>("Id")
@@ -1902,6 +3427,24 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Product");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.RefreshToken", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.RefreshToken", "ReplacedBy")
+                        .WithMany()
+                        .HasForeignKey("ReplacedByTokenId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.AppUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ReplacedBy");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.ReservationAllocation", b =>
                 {
                     b.HasOne("Haseb.Api.Models.Product", "Product")
@@ -1938,6 +3481,25 @@ namespace Haseb.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("StockReservation");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.RolePermission", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Permission", "Permission")
+                        .WithMany()
+                        .HasForeignKey("PermissionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.Role", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Permission");
+
+                    b.Navigation("Role");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.SalesDelivery", b =>
@@ -2342,6 +3904,25 @@ namespace Haseb.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("StockTransfer");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.UserRole", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Role", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.AppUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Role");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Warehouse", b =>

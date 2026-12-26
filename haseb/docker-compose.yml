@@ -18,6 +18,10 @@ services:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Default: Host=db;Port=5432;Database=${POSTGRES_DB:-haseb};Username=${POSTGRES_USER:-haseb};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD را در فایل haseb/.env تنظیم کنید}
+      # احراز هویت فاز A: کلید امضای JWT و مدیر اولیه (راهنما در README).
+      HASEB_JWT_SIGNING_KEY: ${HASEB_JWT_SIGNING_KEY:-}
+      HASEB_ADMIN_USERNAME: ${HASEB_ADMIN_USERNAME:-}
+      HASEB_ADMIN_PASSWORD: ${HASEB_ADMIN_PASSWORD:-}
     ports: ["8080:8080"]
     depends_on:
       db:

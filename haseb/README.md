@@ -687,3 +687,65 @@ Still unverified / remaining, honestly:
 - The customer + order cycle (Phases A–C) is complete. Next candidates:
   purchasing/suppliers, distribution/fleet, and accounting integration —
   each needs its own design step first.
+
+## Authentication / roles / audit — Phase A (identity core)
+
+Design: `docs/design/auth-roles-audit-fa.md` (Persian). Phase A builds the
+identity core only; authorization on existing business endpoints and binding
+approvals to real approver identity are Phase B, and the audit log UI is
+Phase C. Existing endpoints and the frontend keep working unchanged.
+
+What exists now:
+
+- Users, 9 seeded system roles (مدیر سیستم، مدیر فروش، کارشناس فروش/ویزیتور،
+  مدیر انبار، انباردار، مدیر توزیع، راننده، مدیر مالی، اپراتور), a 55-item
+  operation-level permission catalog mapped to the existing endpoints, and
+  the default role↔permission matrix (seeded by migration `AuthPhaseA`;
+  existing business data is untouched).
+- `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`,
+  `POST /api/v1/auth/logout`, `POST /api/v1/auth/change-password`,
+  `GET /api/v1/auth/me`. Short-lived JWT access token (15 min default,
+  claims: user id, username, roles, permissions) + rotating refresh token
+  (14 days default) stored only as a SHA-256 hash, with reuse detection that
+  revokes the whole token family. Web clients get the refresh token in an
+  HttpOnly cookie; mobile clients send `clientType: "mobile"` and receive it
+  in the response body.
+- Passwords hashed with ASP.NET Core Identity `PasswordHasher` (PBKDF2);
+  policy: at least 10 characters with a letter and a digit. Account lockout
+  after 5 failed logins for 15 minutes, plus a per-IP login rate limit
+  (10/minute). All values are configurable under `Auth:*` (see design doc).
+- No default password anywhere. The first admin is created only when no
+  users exist and `HASEB_ADMIN_USERNAME` / `HASEB_ADMIN_PASSWORD` are set;
+  that admin must change the password on first login. Without those
+  variables the API still starts, `/health` stays public, a clear warning is
+  logged, and login is impossible until bootstrap.
+- JWT signing key from `HASEB_JWT_SIGNING_KEY` (at least 32 characters).
+  Outside Development a missing/short key stops startup (fail-fast). In
+  Development a temporary per-run key is generated with a logged warning so
+  Codespaces keeps working; tokens then die on restart.
+
+### Codespaces / Docker setup for auth
+
+Add these to `haseb/.env` (see `.env.example`; never commit `.env`):
+
+```bash
+# generate a signing key:
+openssl rand -base64 48
+```
+
+```dotenv
+HASEB_JWT_SIGNING_KEY=<paste the generated value>
+HASEB_ADMIN_USERNAME=admin
+HASEB_ADMIN_PASSWORD=<a strong password, at least 10 chars with a letter and a digit>
+```
+
+Then `docker compose up -d --build`, log in as the admin, and change the
+password when `mustChangePassword` is true. After the first admin exists the
+`HASEB_ADMIN_*` variables have no effect and can be removed; keep
+`HASEB_JWT_SIGNING_KEY` stable, because changing it invalidates access
+tokens (refresh tokens keep working).
+
+Security notes: keep `.env` out of Git, use HTTPS in production (the refresh
+cookie becomes `Secure` automatically on HTTPS), set
+`ASPNETCORE_ENVIRONMENT=Production` when deploying so Swagger stays off and
+the signing key is mandatory.
