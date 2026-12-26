@@ -4,7 +4,11 @@
 ابزار خودکاری که کد را به GitHub می‌فرستد اجازه‌ی نوشتن در پوشه‌ی
 `.github/workflows` را ندارد، پس این یک قدم را باید خودتان انجام دهید.
 فقط یک بار لازم است؛ بعد از آن با هر push روی شاخه‌ی `implementation-v0.1`
-و هر Pull Request، تست‌ها خودکار اجرا می‌شوند.
+و هر Pull Request، تست‌ها و تست دود سرتاسری Docker کاملاً خودکار اجرا
+می‌شوند و هیچ دستور دستی دیگری لازم نیست.
+
+لینک مستقیم متن خام فایل آماده (برای کپی):
+https://raw.githubusercontent.com/jafaryhouman-sketch/food-erp-demo/implementation-v0.1/docs/ci/erp-tests.yml
 
 ## روش اول: از سایت GitHub (ساده‌ترین)
 
@@ -27,8 +31,8 @@
 ۶. متن کپی‌شده را در بدنه‌ی فایل بچسبانید.
 ۷. پایین صفحه **Commit changes** را بزنید (مستقیم روی `implementation-v0.1`).
 ۸. به تب **Actions** بروید؛ باید اجرای «ERP Automated Tests» را ببینید.
-   چهار بخش دارد: تست‌های ریشه، بک‌اند، فرانت‌اند و اعتبارسنجی Compose.
-   سبز شدن هر چهار یعنی همه‌چیز سالم است.
+   پنج بخش دارد: تست‌های ریشه، بک‌اند، فرانت‌اند، اعتبارسنجی Compose و
+   تست دود سرتاسری Docker. سبز شدن هر پنج یعنی همه‌چیز سالم است.
 
 ## روش دوم: از Codespaces
 
@@ -51,6 +55,7 @@ git push
 | بک‌اند | `dotnet build` + `dotnet test` روی `haseb/backend/Haseb.Api.Tests` | کامپایل API و تست‌های خودکار .NET |
 | فرانت‌اند | `npm ci` + `npm run build` در `haseb/frontend` | تایپ‌چک TypeScript و ساخت React |
 | Compose | `docker compose config` برای هر دو فایل توسعه و تولید | سالم بودن فایل‌های اجرا و متغیرهای اجباری |
+| تست دود Docker | `docker compose up` + `haseb/scripts/smoke-test.sh` | کل سیستم واقعاً بالا می‌آید و چرخه‌ی ورود تا فاکتور و وصول و پشتیبان‌گیری کار می‌کند |
 
 تست‌ها روی هر push به `implementation-v0.1` و هر Pull Request به همین شاخه
 اجرا می‌شوند و از تب Actions هم می‌شود دستی اجراشان کرد (workflow_dispatch).
@@ -63,7 +68,7 @@ git push
    (یا در رابط جدید: **Settings → Rules → Rulesets → New ruleset**).
 ۲. الگوی شاخه: `implementation-v0.1`
 ۳. گزینه‌ی **Require status checks to pass before merging** را روشن کنید و
-   هر چهار بررسی «ERP Automated Tests» را انتخاب کنید.
+   هر پنج بررسی «ERP Automated Tests» را انتخاب کنید.
 ۴. ذخیره کنید.
 
 از آن به بعد، Pull Requestی که تست‌هایش قرمز باشد قابل ادغام نیست؛ اول باید
