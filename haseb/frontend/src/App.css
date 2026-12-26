@@ -219,3 +219,12 @@ tbody tr:last-child td { border-bottom: 0; }
   .stop-line-row { flex-direction: column; align-items: stretch; }
   .stop-line-row input { width: 100%; }
 }
+
+/* بستن سفر و تسویه فاز C: چک‌لیست، فرم‌های تعیین‌تکلیف و گزارش عملکرد */
+.closing-body { padding: 0 22px 20px; display: grid; gap: 10px; }
+.closing-body h4 { margin: 10px 0 2px; font-size: 13px; color: #30334b; }
+.closing-body .report-summary { padding: 4px 0; }
+.closing-blockers { margin: 6px 0 0; padding-inline-start: 18px; }
+.closing-line-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.closing-line-controls input { width: 110px; }
+.closing-line-controls select { width: auto; }
