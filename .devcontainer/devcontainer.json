@@ -7,12 +7,26 @@
   //
   // چرا تصویر universal؟ این همان تصویر پیش‌فرض خود GitHub Codespaces است
   // و روی میزبان‌های Codespaces از قبل کش شده؛ Docker و Compose و Python3
-  // و .NET داخل خودش هست (از جمله راه‌انداز docker-in-docker در متادیتای
-  // تصویر). پس هیچ Feature اضافه‌ای نصب نمی‌شود: ساخت Codespace دیگر
-  // منتظر ساخته‌شدن لایه‌ی docker-in-docker روی ماشین ۲ هسته‌ای نمی‌ماند
-  // (علت گیرکردن صفحه‌ی «Setting up your codespace» در تلاش‌های قبلی).
+  // و .NET داخل خودش هست. پس هیچ Feature اضافه‌ای نصب نمی‌شود.
+  //
+  // ⚠️ درس خطای 502 (۲۰۲۶-۱۲-۲۷): راه‌انداز docker-in-docker داخل تصویر
+  // universal یک entrypoint است (/usr/local/share/docker-init.sh) که
+  // daemon داکر را روشن می‌کند. تنظیم پیش‌فرض overrideCommand=true آن
+  // entrypoint را با sleep infinity جایگزین می‌کند؛ daemon هرگز روشن
+  // نمی‌شود، docker compose اجرا نمی‌شود و پورت 5173 خطای 502 می‌دهد.
+  // پس overrideCommand باید false باشد و کانتینر privileged اجرا شود
+  // تا daemon داخلی بتواند کانتینرهای db/api/web را بسازد.
   "name": "Haseb (حاسب)",
   "image": "mcr.microsoft.com/devcontainers/universal:latest",
+  "overrideCommand": false,
+  "privileged": true,
+  "init": true,
+  "mounts": [
+    "source=haseb-dind-var-lib-docker,target=/var/lib/docker,type=volume"
+  ],
+  "containerEnv": {
+    "DOCKER_BUILDKIT": "1"
+  },
   // ویرایشگر منتظر هیچ‌کدام از دستورهای چرخه‌ی حیات نماند؛
   // postCreate/postStart خودشان هم سریع برمی‌گردند و کار سنگین پس‌زمینه است.
   "waitFor": "initializeCommand",
@@ -20,15 +34,20 @@
   "portsAttributes": {
     "5173": {
       "label": "حاسب — سایت (Frontend)",
-      "onAutoForward": "notify"
+      "onAutoForward": "notify",
+      "protocol": "http"
     },
     "8080": {
       "label": "حاسب — API",
-      "onAutoForward": "silent"
+      "onAutoForward": "silent",
+      "protocol": "http"
     }
   },
   // ساخت اولیه: تنظیمات فوری + راه‌اندازی پس‌زمینه (سریع برمی‌گردد)
   "postCreateCommand": "bash .devcontainer/post-create.sh",
   // هر بار روشن‌شدن دوباره‌ی Codespace: سرویس‌ها در پس‌زمینه بالا می‌آیند
-  "postStartCommand": "bash .devcontainer/post-start.sh"
+  "postStartCommand": "bash .devcontainer/post-start.sh",
+  // هر بار اتصال ویرایشگر: اگر برنامه بالا نیست، راه‌اندازی دوباره تلاش
+  // می‌کند (قفل فایلی جلوی اجرای هم‌زمان را می‌گیرد؛ سریع برمی‌گردد).
+  "postAttachCommand": "bash .devcontainer/post-start.sh"
 }
