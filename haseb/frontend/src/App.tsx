@@ -24,6 +24,35 @@ type Reservation = { id: number; warehouseId: number; warehouseName?: string; re
 type TransferLine = { id: number; productId: number; productCode?: string; productName?: string; unit?: string; stockBatchId: number; batchCode?: string; expiryDate?: string | null; quantity: number; receivedQuantity: number; shortageQuantity: number; remainingQuantity: number }
 type Transfer = { id: number; fromWarehouseId: number; fromWarehouseName?: string; toWarehouseId: number; toWarehouseName?: string; toWarehouseType?: string; transitWarehouseName?: string | null; status: string; statusLabel: string; reason?: string | null; createdAt: string; shippedAt?: string | null; receivedAt?: string | null; lines: TransferLine[] }
 type Movement = { id: number; productId: number; productName: string; productCode: string; type: string; movementType?: string; warehouseName?: string; batchCode?: string; expiryDate?: string | null; quantity: number; balanceAfter: number; originalQuantity?: number | null; originalUnit?: string | null; description?: string; createdAt: string; unit: string }
+type AlertItem = { productId: number; productCode?: string | null; productName?: string | null; unit?: string | null; stockBatchId?: number | null; batchCode?: string | null; expiryDate?: string | null; quantity: number }
+type InventoryAlert = {
+  type: string; typeLabel: string; severity: string; severityLabel: string
+  title: string; message: string
+  warehouseId?: number | null; warehouseName?: string | null; warehouseType?: string | null
+  productId?: number | null; productCode?: string | null; productName?: string | null; unit?: string | null
+  stockBatchId?: number | null; batchCode?: string | null; expiryDate?: string | null; daysToExpiry?: number | null
+  quantity?: number | null; physicalQuantity?: number | null; reservedQuantity?: number | null
+  availableQuantity?: number | null; expiredQuantity?: number | null; minimumQuantity?: number | null
+  reservationId?: number | null; reservationExpiresAt?: string | null; hoursToReservationExpiry?: number | null
+  transferId?: number | null; transferStatus?: string | null
+  fromWarehouseName?: string | null; toWarehouseName?: string | null
+  shippedAt?: string | null; ageDays?: number | null; remainingQuantity?: number | null
+  items?: AlertItem[] | null
+}
+type AlertReport = {
+  generatedAt: string
+  thresholds: { nearExpiryDays: number; reservationExpiringWithinHours: number; transferStaleDays: number }
+  countsByType: Record<string, number>
+  countsBySeverity: Record<string, number>
+  alerts: InventoryAlert[]
+}
+type FefoLine = { stockBatchId: number; batchCode: string; expiryDate?: string | null; daysToExpiry?: number | null; isLegacyBatch: boolean; physicalQuantity: number; reservedQuantity: number; availableQuantity: number; suggestedQuantity: number }
+type FefoSuggestion = {
+  warehouseId: number; warehouseName: string; productId: number; productCode: string; productName: string
+  baseUnit: string; requestedQuantity: number; requestedUnit: string; requestedBaseQuantity: number
+  availableQuantity: number; allocatedQuantity: number; shortfallQuantity: number; isFullyCovered: boolean
+  lines: FefoLine[]
+}
 
 type ProductForm = {
   code: string
@@ -69,6 +98,18 @@ export default function App() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [balances, setBalances] = useState<Balance[]>([])
   const [warehouseFilter, setWarehouseFilter] = useState('')
+  const [alertReport, setAlertReport] = useState<AlertReport | null>(null)
+  const [alertsLoading, setAlertsLoading] = useState(false)
+  const [alertsError, setAlertsError] = useState('')
+  const [alertTypeFilter, setAlertTypeFilter] = useState('')
+  const [onlyExpiryBalances, setOnlyExpiryBalances] = useState(false)
+  const [highlight, setHighlight] = useState<{ balanceKey?: string; productId?: number; reservationId?: number; transferId?: number }>({})
+  const [reservationFefo, setReservationFefo] = useState<FefoSuggestion | null>(null)
+  const [reservationFefoError, setReservationFefoError] = useState('')
+  const [reservationFefoLoading, setReservationFefoLoading] = useState(false)
+  const [movementFefo, setMovementFefo] = useState<FefoSuggestion | null>(null)
+  const [movementFefoError, setMovementFefoError] = useState('')
+  const [movementFefoLoading, setMovementFefoLoading] = useState(false)
   const [movementWarehouseId, setMovementWarehouseId] = useState('')
   const [receiptProductId, setReceiptProductId] = useState('')
   const [receiptWarehouseId, setReceiptWarehouseId] = useState('')
@@ -178,6 +219,22 @@ export default function App() {
     if (balanceResponse.ok) setBalances(await balanceResponse.json())
     if (reservationResponse.ok) setReservations(await reservationResponse.json())
     if (transferResponse.ok) setTransfers(await transferResponse.json())
+    await loadAlerts()
+  }
+
+  // هشدارهای انبار (فاز ۵)؛ خطای آن جدا از بقیه انبار نشان داده می‌شود تا
+  // یک خطای هشدارها کل صفحه انبار را از کار نیندازد.
+  async function loadAlerts() {
+    setAlertsLoading(true)
+    try {
+      const response = await fetch('/api/v1/inventory/alerts')
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'دریافت هشدارهای انبار ناموفق بود.')
+      setAlertReport(body as AlertReport)
+      setAlertsError('')
+    } catch (err) {
+      setAlertsError(err instanceof Error ? err.message : 'خطای دریافت هشدارها')
+    } finally { setAlertsLoading(false) }
   }
 
   async function saveMinimum(productId: number, current: number) {
@@ -371,6 +428,115 @@ export default function App() {
     return `${money(Math.round(hours / 24))} روز مانده`
   }
 
+
+  // پیش‌نمایش تخصیص FEFO (فاز ۵): پیش از ثبت رزرو/خروج دستی نشان می‌دهد
+  // کدام بچ‌ها برداشته می‌شوند؛ فقط خواندنی است و موجودی را تغییر نمی‌دهد.
+  async function fetchFefoSuggestion(productId: string, warehouseId: string, quantity: string, unit: string) {
+    const params = new URLSearchParams({ productId, quantity })
+    if (warehouseId) params.set('warehouseId', warehouseId)
+    if (unit) params.set('unit', unit)
+    const response = await fetch(`/api/v1/inventory/fefo-suggestion?${params.toString()}`)
+    const body = await response.json().catch(() => null)
+    if (!response.ok) throw new Error(body?.error || 'دریافت پیشنهاد FEFO ناموفق بود.')
+    return body as FefoSuggestion
+  }
+
+  useEffect(() => {
+    const quantity = Number(reservationQuantity)
+    if (!reservationProductId || !Number.isFinite(quantity) || quantity <= 0) {
+      setReservationFefo(null); setReservationFefoError(''); setReservationFefoLoading(false)
+      return
+    }
+    let cancelled = false
+    setReservationFefoLoading(true)
+    const timer = window.setTimeout(() => {
+      fetchFefoSuggestion(reservationProductId, reservationWarehouseId, reservationQuantity, reservationUnit)
+        .then(suggestion => { if (!cancelled) { setReservationFefo(suggestion); setReservationFefoError('') } })
+        .catch((err: Error) => { if (!cancelled) { setReservationFefo(null); setReservationFefoError(err.message) } })
+        .finally(() => { if (!cancelled) setReservationFefoLoading(false) })
+    }, 400)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [reservationProductId, reservationWarehouseId, reservationQuantity, reservationUnit])
+
+  useEffect(() => {
+    const quantity = Number(movementQuantity)
+    const warehouse = warehouses.find(w => w.id === Number(movementWarehouseId))
+    if (movementType !== 'out' || !movementProductId || !Number.isFinite(quantity) || quantity <= 0
+      || (movementWarehouseId && warehouse?.type !== 'Main')) {
+      setMovementFefo(null); setMovementFefoError(''); setMovementFefoLoading(false)
+      return
+    }
+    let cancelled = false
+    setMovementFefoLoading(true)
+    const timer = window.setTimeout(() => {
+      fetchFefoSuggestion(movementProductId, movementWarehouseId, movementQuantity, '')
+        .then(suggestion => { if (!cancelled) { setMovementFefo(suggestion); setMovementFefoError('') } })
+        .catch((err: Error) => { if (!cancelled) { setMovementFefo(null); setMovementFefoError(err.message) } })
+        .finally(() => { if (!cancelled) setMovementFefoLoading(false) })
+    }, 400)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [movementProductId, movementWarehouseId, movementType, movementQuantity, warehouses])
+
+  const fefoPreview = (suggestion: FefoSuggestion | null, loading: boolean, error: string) => {
+    if (loading) return <div className="fefo-preview">در حال محاسبه پیشنهاد FEFO…</div>
+    if (error) return <div className="fefo-preview fefo-preview-error">{error}</div>
+    if (!suggestion) return null
+    return (
+      <div className="fefo-preview">
+        <strong>پیشنهاد تخصیص FEFO از {suggestion.warehouseName}</strong>
+        <span>قابل فروش: {money(suggestion.availableQuantity)} {suggestion.baseUnit} — تخصیص پیشنهادی: {money(suggestion.allocatedQuantity)} {suggestion.baseUnit}</span>
+        {suggestion.lines.length === 0
+          ? <span>موجودی قابل فروشی برای تخصیص نیست.</span>
+          : suggestion.lines.map(line => (
+            <span key={line.stockBatchId}>
+              بچ {line.isLegacyBatch ? 'قدیمی' : line.batchCode}
+              {line.expiryDate ? ` (انقضا ${new Date(line.expiryDate).toLocaleDateString('fa-IR')}${line.daysToExpiry !== null && line.daysToExpiry !== undefined ? `، ${money(line.daysToExpiry)} روز مانده` : ''})` : ' (بدون تاریخ انقضا)'}
+              : {money(line.suggestedQuantity)} {suggestion.baseUnit}
+              {line.reservedQuantity > 0 ? ` — رزروشده این بچ: ${money(line.reservedQuantity)}` : ''}
+            </span>
+          ))}
+        {!suggestion.isFullyCovered && (
+          <span className="fefo-shortfall">کمبود: {money(suggestion.shortfallQuantity)} {suggestion.baseUnit} از مقدار درخواستی قابل تأمین نیست و ثبت با این مقدار رد می‌شود.</span>
+        )}
+      </div>
+    )
+  }
+
+  // رفتن از هشدار به نمای مربوط: فیلتر و برجسته‌سازی ردیف و اسکرول به بخش.
+  function openAlertTarget(alert: InventoryAlert) {
+    let sectionId = 'batch-inventory'
+    if (alert.type === 'NearExpiry' || alert.type === 'ExpiredPending') {
+      if (alert.warehouseId) setWarehouseFilter(String(alert.warehouseId))
+      setOnlyExpiryBalances(true)
+      setHighlight({ balanceKey: `${alert.warehouseId}:${alert.productId}:${alert.stockBatchId}` })
+      sectionId = 'batch-inventory'
+    } else if (alert.type === 'LowAvailableStock') {
+      setInventorySearch(alert.productCode || '')
+      setOnlyLowStock(true)
+      setHighlight({ productId: alert.productId ?? undefined })
+      sectionId = 'inventory-status'
+    } else if (alert.type === 'ReservationExpiring') {
+      setHighlight({ reservationId: alert.reservationId ?? undefined })
+      sectionId = 'reservations'
+    } else if (alert.type === 'StaleTransfer') {
+      setHighlight({ transferId: alert.transferId ?? undefined })
+      sectionId = 'transfers'
+    }
+    window.setTimeout(() => {
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 60)
+  }
+
+  const alertTypeLabels: Record<string, string> = {
+    NearExpiry: 'نزدیک انقضا',
+    ExpiredPending: 'منقضی تعیین‌تکلیف‌نشده',
+    LowAvailableStock: 'کمبود موجودی قابل فروش',
+    ReservationExpiring: 'رزرو در آستانه انقضا',
+    StaleTransfer: 'انتقال در راه طولانی',
+  }
+  const visibleAlerts = (alertReport?.alerts ?? [])
+    .filter(alert => !alertTypeFilter || alert.type === alertTypeFilter)
+  const nearExpiryAlertDays = alertReport?.thresholds.nearExpiryDays ?? 30
 
   // انتقال بین انبارها (فاز ۴): پیش‌نویس، ارسال به انبار در راه، رسید جزئی، لغو.
   useEffect(() => {
@@ -969,6 +1135,19 @@ export default function App() {
           <article className="stat-card"><div className="stat-icon orange">!</div><div><span>کمبود موجودی</span><strong>{money(inventory.filter(x => x.isLowStock).length)}</strong></div></article>
           <article className="stat-card"><div className="stat-icon green">↻</div><div><span>گردش‌های اخیر</span><strong>{money(movements.length)}</strong></div></article>
         </section>
+        <section className="table-card" id="inventory-alerts"><div className="table-heading"><div><h2>هشدارهای انبار</h2><span>{alertReport ? `نزدیک انقضا تا ${money(alertReport.thresholds.nearExpiryDays)} روز، رزرو در آستانه انقضا تا ${money(alertReport.thresholds.reservationExpiringWithinHours)} ساعت و انتقال در راه بیش از ${money(alertReport.thresholds.transferStaleDays)} روز بررسی می‌شود.` : 'نزدیک انقضا، منقضی تعیین‌تکلیف‌نشده، کمبود موجودی قابل فروش، رزرو در آستانه انقضا و انتقال در راه طولانی.'}</span></div><div className="table-actions"><select aria-label="فیلتر نوع هشدار" value={alertTypeFilter} onChange={e=>setAlertTypeFilter(e.target.value)}><option value="">همه هشدارها</option>{Object.entries(alertTypeLabels).map(([type, label])=><option key={type} value={type}>{label}{alertReport ? ` (${money(alertReport.countsByType[type] ?? 0)})` : ''}</option>)}</select><button className="refresh-button" title="به‌روزرسانی هشدارها" onClick={()=>loadAlerts()}>↻</button></div></div>
+          {alertReport && <div className="alert-summary">
+            <span className="severity-badge severity-critical">بحرانی: {money(alertReport.countsBySeverity.critical ?? 0)}</span>
+            <span className="severity-badge severity-warning">هشدار: {money(alertReport.countsBySeverity.warning ?? 0)}</span>
+            <span className="severity-badge severity-info">اطلاع: {money(alertReport.countsBySeverity.info ?? 0)}</span>
+            {Object.entries(alertTypeLabels).map(([type, label])=><span key={type} className="alert-count-chip">{label}: {money(alertReport.countsByType[type] ?? 0)}</span>)}
+          </div>}
+          {alertsLoading && !alertReport ? <div className="empty-state">در حال دریافت هشدارها…</div>
+            : alertsError ? <div className="alert">{alertsError} <button className="text-button" onClick={()=>loadAlerts()}>تلاش دوباره</button></div>
+            : !alertReport || alertReport.alerts.length === 0 ? <div className="empty-state"><strong>هشداری وجود ندارد</strong><span>موجودی، انقضا، رزروها و انتقال‌ها در وضعیت عادی‌اند.</span></div>
+            : visibleAlerts.length === 0 ? <div className="empty-state">هشداری از این نوع وجود ندارد.</div>
+            : <div className="table-wrap"><table><thead><tr><th>شدت</th><th>نوع هشدار</th><th>شرح</th><th>مقدار / موعد</th><th>عملیات</th></tr></thead><tbody>{visibleAlerts.map((alert, index)=><tr key={`${alert.type}-${alert.warehouseId ?? ''}-${alert.productId ?? ''}-${alert.stockBatchId ?? ''}-${alert.reservationId ?? ''}-${alert.transferId ?? ''}-${index}`}><td><span className={`severity-badge severity-${alert.severity}`}>{alert.severityLabel}</span></td><td>{alert.typeLabel}</td><td><strong>{alert.title}</strong><br/><span>{alert.message}</span>{alert.items && alert.items.length > 0 ? <>{alert.items.map(item=><div key={`${item.productId}-${item.stockBatchId ?? ''}`}><small>{item.productCode} — {item.productName}{item.batchCode ? ` / بچ ${item.batchCode}` : ''}: {money(item.quantity)} {item.unit || ''}</small></div>)}</> : null}</td><td>{alert.type === 'LowAvailableStock' ? <>قابل فروش {money(alert.availableQuantity ?? 0)} از حداقل {money(alert.minimumQuantity ?? 0)} {alert.unit || ''}<br/><small>فیزیکی {money(alert.physicalQuantity ?? 0)}، رزروشده {money(alert.reservedQuantity ?? 0)}{(alert.expiredQuantity ?? 0) > 0 ? `، منقضی ${money(alert.expiredQuantity ?? 0)}` : ''}</small></> : alert.type === 'ReservationExpiring' ? <>{money(alert.remainingQuantity ?? 0)} {alert.unit || ''}<br/><small>{alert.reservationExpiresAt ? new Date(alert.reservationExpiresAt).toLocaleString('fa-IR') : ''}</small></> : alert.type === 'StaleTransfer' ? <>{money(alert.remainingQuantity ?? 0)} {alert.unit || ''} باقی‌مانده<br/><small>{alert.fromWarehouseName || '—'} ← {alert.toWarehouseName || '—'}{alert.ageDays !== null && alert.ageDays !== undefined ? `، ${money(Math.round(alert.ageDays))} روز در راه` : ''}</small></> : <>{money(alert.quantity ?? 0)} {alert.unit || ''}<br/><small>{alert.expiryDate ? `انقضا ${new Date(alert.expiryDate).toLocaleDateString('fa-IR')}` : ''}{alert.daysToExpiry !== null && alert.daysToExpiry !== undefined ? (alert.daysToExpiry >= 0 ? `، ${money(alert.daysToExpiry)} روز مانده` : `، ${money(-alert.daysToExpiry)} روز گذشته`) : ''}</small></>}</td><td><button className="text-button" onClick={()=>openAlertTarget(alert)}>مشاهده</button></td></tr>)}</tbody></table></div>}
+        </section>
         <section className="table-card"><div className="table-heading"><div><h2>رسید بچ‌محور</h2><span>ورود کالا با کد بچ و تاریخ انقضا؛ خروج‌ها به روش FEFO از نزدیک‌ترین انقضا برداشته می‌شوند.</span></div></div>
           <form className="inventory-form" onSubmit={saveReceipt}>
             <label>کالا<select required value={receiptProductId} onChange={e => { setReceiptProductId(e.target.value); setReceiptUnit('') }}><option value="">انتخاب کالا</option>{products.filter(p=>p.isActive).map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></label>
@@ -990,28 +1169,30 @@ export default function App() {
             <label>نوع گردش<select value={movementType} onChange={e=>setMovementType(e.target.value as 'in'|'out')}><option value="in">ورود به انبار</option><option value="out">خروج از انبار</option></select></label>
             <label>مقدار<input required type="number" min="0.001" step="0.001" value={movementQuantity} onChange={e=>setMovementQuantity(e.target.value)} /></label>
             <label>شرح<input maxLength={500} value={movementDescription} onChange={e=>setMovementDescription(e.target.value)} placeholder="اختیاری" /></label>
+            {movementType === 'out' && fefoPreview(movementFefo, movementFefoLoading, movementFefoError)}
             <button className="secondary-button" type="button" onClick={()=>{setMovementProductId('');setMovementType('in');setMovementQuantity('');setMovementDescription('');setError('')}}>پاک‌کردن فرم</button><button className="primary-button" disabled={movementSaving || products.filter(p=>p.isActive).length===0}>{movementSaving ? 'در حال ثبت…' : 'ثبت گردش'}</button>
           </form>
         </section>
-        <section className="table-card"><div className="table-heading"><div><h2>وضعیت موجودی</h2><span>{money(visibleInventory.length)} قلم نمایش داده می‌شود</span></div><div className="table-actions"><input aria-label="جست‌وجوی موجودی" placeholder="جست‌وجوی کد یا نام کالا" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)}/><label className="low-stock-filter"><input type="checkbox" checked={onlyLowStock} onChange={e=>setOnlyLowStock(e.target.checked)}/> فقط کمبودها</label><select aria-label="مرتب‌سازی موجودی" value={inventorySort} onChange={e=>setInventorySort(e.target.value as 'name'|'quantity')}><option value="name">مرتب‌سازی نام</option><option value="quantity">کمترین موجودی</option></select><button className="refresh-button" onClick={()=>{setLoading(true);loadInventory().catch((err:Error)=>setError(err.message)).finally(()=>setLoading(false))}}>↻</button></div></div>
-          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={10} className="empty-state">در حال دریافت…</td></tr> : visibleInventory.length === 0 ? <tr><td colSpan={10} className="empty-state">موردی با این فیلتر پیدا نشد.</td></tr> : visibleInventory.map(row=><tr key={row.productId}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.reservedQuantity)}</td><td>{money(row.availableQuantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/><button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button></div></td></tr>)}</tbody></table></div>
+        <section className="table-card" id="inventory-status"><div className="table-heading"><div><h2>وضعیت موجودی</h2><span>{money(visibleInventory.length)} قلم نمایش داده می‌شود</span></div><div className="table-actions"><input aria-label="جست‌وجوی موجودی" placeholder="جست‌وجوی کد یا نام کالا" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)}/><label className="low-stock-filter"><input type="checkbox" checked={onlyLowStock} onChange={e=>setOnlyLowStock(e.target.checked)}/> فقط کمبودها</label><select aria-label="مرتب‌سازی موجودی" value={inventorySort} onChange={e=>setInventorySort(e.target.value as 'name'|'quantity')}><option value="name">مرتب‌سازی نام</option><option value="quantity">کمترین موجودی</option></select><button className="refresh-button" onClick={()=>{setLoading(true);loadInventory().catch((err:Error)=>setError(err.message)).finally(()=>setLoading(false))}}>↻</button></div></div>
+          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={10} className="empty-state">در حال دریافت…</td></tr> : visibleInventory.length === 0 ? <tr><td colSpan={10} className="empty-state">موردی با این فیلتر پیدا نشد.</td></tr> : visibleInventory.map(row=><tr key={row.productId} className={highlight.productId === row.productId ? 'row-highlight' : ''}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.reservedQuantity)}</td><td>{money(row.availableQuantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/><button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button></div></td></tr>)}</tbody></table></div>
         </section>
-        <section className="table-card"><div className="table-heading"><div><h2>موجودی به تفکیک بچ</h2><span>مانده هر بچ در هر انبار؛ بچ نزدیک انقضا با هشدار و بچ منقضی غیرقابل فروش است.</span></div><select aria-label="فیلتر انبار" value={warehouseFilter} onChange={e=>setWarehouseFilter(e.target.value)}><option value="">همه انبارها</option>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
-          <div className="table-wrap"><table><thead><tr><th>انبار</th><th>کالا</th><th>کد بچ</th><th>تاریخ انقضا</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>وضعیت</th></tr></thead><tbody>{balances.filter(b=>!warehouseFilter || b.warehouseId===Number(warehouseFilter)).length===0 ? <tr><td colSpan={8} className="empty-state">مانده‌ای برای نمایش وجود ندارد.</td></tr> : balances.filter(b=>!warehouseFilter || b.warehouseId===Number(warehouseFilter)).map(b=>{ const days = b.expiryDate ? Math.ceil((new Date(b.expiryDate).getTime() - Date.now()) / 86400000) : null; const expired = days !== null && days < 0; const near = days !== null && days >= 0 && days <= 30; return <tr key={b.id}><td>{b.warehouseName}</td><td className="product-name">{b.productCode} — {b.productName}</td><td>{b.isLegacyBatch ? 'قدیمی' : b.batchCode}{b.isReturnBatch ? ' (مرجوعی)' : ''}</td><td>{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString('fa-IR') : '—'}</td><td>{money(b.quantity)} {b.unit}</td><td>{money(b.reservedQuantity)}</td><td>{money(expired ? 0 : b.availableQuantity)} {b.unit}</td><td><span className={`status ${expired || near || b.warehouseType !== 'Main' ? 'status-inactive' : 'status-active'}`}><i/>{b.warehouseType === 'Quarantine' ? 'قرنطینه — غیرقابل فروش' : b.warehouseType === 'Transit' ? 'در راه — غیرقابل فروش' : expired ? 'منقضی' : near ? `نزدیک انقضا (${money(days ?? 0)} روز)` : 'سالم'}</span></td></tr> })}</tbody></table></div>
+        <section className="table-card" id="batch-inventory"><div className="table-heading"><div><h2>موجودی به تفکیک بچ</h2><span>مانده هر بچ در هر انبار به ترتیب FEFO (نزدیک‌ترین انقضا اول)؛ بچ نزدیک انقضا با هشدار و بچ منقضی غیرقابل فروش است.</span></div><div className="table-actions"><label className="low-stock-filter"><input type="checkbox" checked={onlyExpiryBalances} onChange={e=>setOnlyExpiryBalances(e.target.checked)}/> فقط نزدیک انقضا / منقضی</label><select aria-label="فیلتر انبار" value={warehouseFilter} onChange={e=>setWarehouseFilter(e.target.value)}><option value="">همه انبارها</option>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></div></div>
+          {(() => { const daysOf = (b: Balance) => b.expiryDate ? Math.ceil((new Date(b.expiryDate).getTime() - new Date(new Date().toDateString()).getTime()) / 86400000) : null; const visible = balances.filter(b=>!warehouseFilter || b.warehouseId===Number(warehouseFilter)).filter(b=>{ if (!onlyExpiryBalances) return true; const days = daysOf(b); return b.quantity > 0 && days !== null && days <= nearExpiryAlertDays }).sort((a, b) => { const da = daysOf(a); const db = daysOf(b); if (da === null && db === null) return a.productName.localeCompare(b.productName, 'fa'); if (da === null) return 1; if (db === null) return -1; return da - db }); return <div className="table-wrap"><table><thead><tr><th>انبار</th><th>کالا</th><th>کد بچ</th><th>تاریخ تولید</th><th>تاریخ انقضا</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>وضعیت</th></tr></thead><tbody>{visible.length===0 ? <tr><td colSpan={9} className="empty-state">{onlyExpiryBalances ? 'بچ نزدیک انقضا یا منقضی با موجودی وجود ندارد.' : 'مانده‌ای برای نمایش وجود ندارد.'}</td></tr> : visible.map(b=>{ const days = daysOf(b); const expired = days !== null && days < 0; const near = days !== null && days >= 0 && days <= nearExpiryAlertDays; return <tr key={b.id} className={highlight.balanceKey === `${b.warehouseId}:${b.productId}:${b.stockBatchId}` ? 'row-highlight' : ''}><td>{b.warehouseName}</td><td className="product-name">{b.productCode} — {b.productName}</td><td>{b.isLegacyBatch ? 'قدیمی' : b.batchCode}{b.isReturnBatch ? ' (مرجوعی)' : ''}</td><td>{b.productionDate ? new Date(b.productionDate).toLocaleDateString('fa-IR') : '—'}</td><td>{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString('fa-IR') : '—'}{days !== null ? <><br/><small>{expired ? `${money(-days)} روز از انقضا گذشته` : `${money(days)} روز مانده`}</small></> : null}</td><td>{money(b.quantity)} {b.unit}</td><td>{money(b.reservedQuantity)}</td><td>{money(expired ? 0 : b.availableQuantity)} {b.unit}</td><td>{b.warehouseType === 'Quarantine' && <span className="status status-inactive"><i/>قرنطینه — غیرقابل فروش</span>}{b.warehouseType === 'Transit' && <span className="status status-inactive"><i/>در راه — غیرقابل فروش</span>}{expired ? <span className="severity-badge severity-critical">منقضی</span> : near && b.quantity > 0 ? <span className="severity-badge severity-warning">نزدیک انقضا ({money(days ?? 0)} روز)</span> : b.warehouseType === 'Main' ? <span className="status status-active"><i/>سالم</span> : null}</td></tr> })}</tbody></table></div> })()}
         </section>
-        <section className="table-card"><div className="table-heading"><div><h2>رزرو موجودی</h2><span>کنارگذاشتن کالا برای سفارش با تخصیص FEFO؛ مهلت پیش‌فرض رزرو ۴۸ ساعت است و پس از آن موجودی خودکار آزاد می‌شود.</span></div></div>
+        <section className="table-card" id="reservations"><div className="table-heading"><div><h2>رزرو موجودی</h2><span>کنارگذاشتن کالا برای سفارش با تخصیص FEFO؛ مهلت پیش‌فرض رزرو ۴۸ ساعت است و پس از آن موجودی خودکار آزاد می‌شود.</span></div></div>
           <form className="inventory-form" onSubmit={saveReservation}>
             <label>کالا<select required value={reservationProductId} onChange={e => { setReservationProductId(e.target.value); setReservationUnit('') }}><option value="">انتخاب کالا</option>{products.filter(p=>p.isActive).map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></label>
             <label>انبار<select value={reservationWarehouseId} onChange={e=>setReservationWarehouseId(e.target.value)}><option value="">انبار اصلی (پیش‌فرض)</option>{warehouses.filter(w=>w.isActive && w.type === 'Main').map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
             <label>مقدار<input required type="number" min="0.001" step="0.001" value={reservationQuantity} onChange={e=>setReservationQuantity(e.target.value)} /></label>
             <label>واحد<select value={reservationUnit} onChange={e=>setReservationUnit(e.target.value)}><option value="">{reservationProduct ? reservationProduct.unit : 'واحد پایه'}</option>{(reservationProduct?.unitConversions ?? []).map(c=><option key={c.unitName} value={c.unitName}>{c.unitName} (هر واحد {money(c.factorToBase)} {reservationProduct?.unit})</option>)}</select></label>
             <label>شماره سفارش (اختیاری)<input type="number" min="1" step="1" value={reservationReference} onChange={e=>setReservationReference(e.target.value)} placeholder="جای‌نگهدارنده تا ساخت ماژول سفارش" /></label>
+            {fefoPreview(reservationFefo, reservationFefoLoading, reservationFefoError)}
             <button className="primary-button" disabled={reservationSaving || products.filter(p=>p.isActive).length===0}>{reservationSaving ? 'در حال ثبت…' : 'ثبت رزرو'}</button>
           </form>
-          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>انبار</th><th>سند مرجع</th><th>وضعیت</th><th>مهلت</th><th>تخصیص بچ‌ها</th><th>عملیات</th></tr></thead><tbody>{reservations.length===0 ? <tr><td colSpan={7} className="empty-state">رزروی ثبت نشده است.</td></tr> : reservations.map(r=><tr key={r.id}><td>{money(r.id)}</td><td>{r.warehouseName || '—'}</td><td>{r.referenceId ? `${r.referenceType || 'سند'} ${money(r.referenceId)}` : '—'}</td><td><span className={`status ${r.status==='Active' || r.status==='PartiallyConsumed' ? 'status-active' : 'status-inactive'}`}><i/>{r.statusLabel}</span></td><td>{reservationExpiryLabel(r)}<br/><small>{new Date(r.expiresAt).toLocaleString('fa-IR')}</small></td><td>{r.allocations.map(a=><div key={a.id}>{a.productCode} — {a.productName} / بچ {a.batchCode || '—'}{a.expiryDate ? ` (انقضا ${new Date(a.expiryDate).toLocaleDateString('fa-IR')})` : ''}: باقی‌مانده {money(a.remainingQuantity)} از {money(a.quantity)} {a.unit || ''}</div>)}</td><td>{(r.status==='Active' || r.status==='PartiallyConsumed') ? <div className="minimum-editor"><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'consume')}>مصرف و خروج</button><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'release')}>آزادسازی</button></div> : '—'}</td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>انبار</th><th>سند مرجع</th><th>وضعیت</th><th>مهلت</th><th>تخصیص بچ‌ها</th><th>عملیات</th></tr></thead><tbody>{reservations.length===0 ? <tr><td colSpan={7} className="empty-state">رزروی ثبت نشده است.</td></tr> : reservations.map(r=><tr key={r.id} className={highlight.reservationId === r.id ? 'row-highlight' : ''}><td>{money(r.id)}</td><td>{r.warehouseName || '—'}</td><td>{r.referenceId ? `${r.referenceType || 'سند'} ${money(r.referenceId)}` : '—'}</td><td><span className={`status ${r.status==='Active' || r.status==='PartiallyConsumed' ? 'status-active' : 'status-inactive'}`}><i/>{r.statusLabel}</span></td><td>{reservationExpiryLabel(r)}<br/><small>{new Date(r.expiresAt).toLocaleString('fa-IR')}</small></td><td>{r.allocations.map(a=><div key={a.id}>{a.productCode} — {a.productName} / بچ {a.batchCode || '—'}{a.expiryDate ? ` (انقضا ${new Date(a.expiryDate).toLocaleDateString('fa-IR')})` : ''}: باقی‌مانده {money(a.remainingQuantity)} از {money(a.quantity)} {a.unit || ''}</div>)}</td><td>{(r.status==='Active' || r.status==='PartiallyConsumed') ? <div className="minimum-editor"><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'consume')}>مصرف و خروج</button><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'release')}>آزادسازی</button></div> : '—'}</td></tr>)}</tbody></table></div>
         </section>
         
-        <section className="table-card"><div className="table-heading"><div><h2>انتقال بین انبارها</h2><span>انتقال دومرحله‌ای است: ارسال، موجودی را به انبار در راه می‌برد و رسید در مقصد آن را وارد انبار مقصد می‌کند. رسید جزئی ممکن است و باقی‌مانده در راه می‌ماند؛ لغو فقط پیش از رسید ممکن است و موجودی را به مبدأ برمی‌گرداند. موجودی رزروشده قابل انتقال نیست.</span></div></div>
+        <section className="table-card" id="transfers"><div className="table-heading"><div><h2>انتقال بین انبارها</h2><span>انتقال دومرحله‌ای است: ارسال، موجودی را به انبار در راه می‌برد و رسید در مقصد آن را وارد انبار مقصد می‌کند. رسید جزئی ممکن است و باقی‌مانده در راه می‌ماند؛ لغو فقط پیش از رسید ممکن است و موجودی را به مبدأ برمی‌گرداند. موجودی رزروشده قابل انتقال نیست.</span></div></div>
           <form className="inventory-form" onSubmit={saveWarehouse}>
             <label>کد انبار جدید<input maxLength={30} value={warehouseCode} onChange={e=>setWarehouseCode(e.target.value)} placeholder="مثلاً BRANCH2" /></label>
             <label>نام انبار جدید<input maxLength={200} value={warehouseName} onChange={e=>setWarehouseName(e.target.value)} placeholder="مثلاً انبار شعبه دوم" /></label>
@@ -1029,7 +1210,7 @@ export default function App() {
             <button className="secondary-button" type="submit" disabled={transferSaving || products.filter(p=>p.isActive).length===0}>{transferSaving ? 'در حال ثبت…' : 'ثبت پیش‌نویس انتقال'}</button>
             <button className="primary-button" type="button" disabled={transferSaving || products.filter(p=>p.isActive).length===0} onClick={() => createTransfer(true)}>{transferSaving ? 'در حال ثبت…' : 'ثبت و ارسال به انبار در راه'}</button>
           </form>
-          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>مسیر</th><th>وضعیت</th><th>خط‌ها و رسید</th><th>عملیات</th></tr></thead><tbody>{transfers.length===0 ? <tr><td colSpan={5} className="empty-state">انتقالی ثبت نشده است.</td></tr> : transfers.map(t=><tr key={t.id}><td>{money(t.id)}<br/><small>{new Date(t.createdAt).toLocaleString('fa-IR')}</small></td><td>{t.fromWarehouseName || '—'} ← {t.transitWarehouseName ? `${t.transitWarehouseName} ← ` : ''}{t.toWarehouseName || '—'}{t.reason ? <><br/><small>دلیل: {t.reason}</small></> : null}</td><td><span className={`status ${t.status==='Received' ? 'status-active' : 'status-inactive'}`}><i/>{t.statusLabel}</span></td><td>{t.lines.map(l=><div key={l.id}>{l.productCode} — {l.productName} / بچ {l.batchCode || '—'}{l.expiryDate ? ` (انقضا ${new Date(l.expiryDate).toLocaleDateString('fa-IR')})` : ''}: ارسال {money(l.quantity)}، دریافتی {money(l.receivedQuantity)}{l.shortageQuantity > 0 ? `، کسری ${money(l.shortageQuantity)}` : ''}، باقی‌مانده {money(l.remainingQuantity)} {l.unit || ''}{(t.status==='InTransit' || t.status==='PartiallyReceived') && l.remainingQuantity > 0 ? <span className="minimum-editor"> <input aria-label={`مقدار دریافتی خط ${l.id}`} type="number" min="0" step="0.001" placeholder="دریافتی" value={receiveDrafts[l.id]?.quantity ?? String(l.remainingQuantity)} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:e.target.value,shortage:previous[l.id]?.shortage ?? ''}}))} /> <input aria-label={`کسری خط ${l.id}`} type="number" min="0" step="0.001" placeholder="کسری" value={receiveDrafts[l.id]?.shortage ?? ''} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:previous[l.id]?.quantity ?? String(l.remainingQuantity),shortage:e.target.value}}))} /></span> : null}</div>)}{(t.status==='InTransit' || t.status==='PartiallyReceived') ? <div className="minimum-editor"><input aria-label={`دلیل کسری انتقال ${t.id}`} maxLength={500} placeholder="دلیل کسری (اگر کسری دارید الزامی است)" value={shortageReasons[t.id] ?? ''} onChange={e=>setShortageReasons(previous=>({...previous,[t.id]:e.target.value}))} /></div> : null}</td><td><div className="minimum-editor">{t.status==='Draft' && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'ship')}>ارسال</button>}{(t.status==='InTransit' || t.status==='PartiallyReceived') && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>receiveTransfer(t)}>ثبت رسید</button>}{(t.status==='Draft' || (t.status==='InTransit' && t.lines.every(l=>l.receivedQuantity===0 && l.shortageQuantity===0))) && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'cancel')}>لغو</button>}{t.status==='Received' || t.status==='Cancelled' ? '—' : null}</div></td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>مسیر</th><th>وضعیت</th><th>خط‌ها و رسید</th><th>عملیات</th></tr></thead><tbody>{transfers.length===0 ? <tr><td colSpan={5} className="empty-state">انتقالی ثبت نشده است.</td></tr> : transfers.map(t=><tr key={t.id} className={highlight.transferId === t.id ? 'row-highlight' : ''}><td>{money(t.id)}<br/><small>{new Date(t.createdAt).toLocaleString('fa-IR')}</small></td><td>{t.fromWarehouseName || '—'} ← {t.transitWarehouseName ? `${t.transitWarehouseName} ← ` : ''}{t.toWarehouseName || '—'}{t.reason ? <><br/><small>دلیل: {t.reason}</small></> : null}</td><td><span className={`status ${t.status==='Received' ? 'status-active' : 'status-inactive'}`}><i/>{t.statusLabel}</span></td><td>{t.lines.map(l=><div key={l.id}>{l.productCode} — {l.productName} / بچ {l.batchCode || '—'}{l.expiryDate ? ` (انقضا ${new Date(l.expiryDate).toLocaleDateString('fa-IR')})` : ''}: ارسال {money(l.quantity)}، دریافتی {money(l.receivedQuantity)}{l.shortageQuantity > 0 ? `، کسری ${money(l.shortageQuantity)}` : ''}، باقی‌مانده {money(l.remainingQuantity)} {l.unit || ''}{(t.status==='InTransit' || t.status==='PartiallyReceived') && l.remainingQuantity > 0 ? <span className="minimum-editor"> <input aria-label={`مقدار دریافتی خط ${l.id}`} type="number" min="0" step="0.001" placeholder="دریافتی" value={receiveDrafts[l.id]?.quantity ?? String(l.remainingQuantity)} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:e.target.value,shortage:previous[l.id]?.shortage ?? ''}}))} /> <input aria-label={`کسری خط ${l.id}`} type="number" min="0" step="0.001" placeholder="کسری" value={receiveDrafts[l.id]?.shortage ?? ''} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:previous[l.id]?.quantity ?? String(l.remainingQuantity),shortage:e.target.value}}))} /></span> : null}</div>)}{(t.status==='InTransit' || t.status==='PartiallyReceived') ? <div className="minimum-editor"><input aria-label={`دلیل کسری انتقال ${t.id}`} maxLength={500} placeholder="دلیل کسری (اگر کسری دارید الزامی است)" value={shortageReasons[t.id] ?? ''} onChange={e=>setShortageReasons(previous=>({...previous,[t.id]:e.target.value}))} /></div> : null}</td><td><div className="minimum-editor">{t.status==='Draft' && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'ship')}>ارسال</button>}{(t.status==='InTransit' || t.status==='PartiallyReceived') && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>receiveTransfer(t)}>ثبت رسید</button>}{(t.status==='Draft' || (t.status==='InTransit' && t.lines.every(l=>l.receivedQuantity===0 && l.shortageQuantity===0))) && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'cancel')}>لغو</button>}{t.status==='Received' || t.status==='Cancelled' ? '—' : null}</div></td></tr>)}</tbody></table></div>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>قرنطینه و مرجوعی</h2><span>مرجوعی مشتری و کالای آسیب‌دیده اول وارد قرنطینه می‌شود و آنجا قابل فروش و رزرو نیست. پس از بررسی، کالای سالم و منقضی‌نشده با دلیل به انبار اصلی برمی‌گردد.</span></div></div>
           <form className="inventory-form" onSubmit={saveQuarantineReturn}>
