@@ -19,16 +19,18 @@ public record CustomerRequest(
 public record CustomerResult(
     CustomerStatus Status, Customer? Customer = null, string? Error = null);
 
-// مانده‌ی مشتری همیشه محاسبه‌ای است (سند طراحی بخش ۷). در فاز A هنوز
-// فاکتور/مرجوعی/دریافت وجود ندارد، پس عددها واقعاً صفرند؛ فاز C همین
-// ساختار را از جدول‌های اسناد پر می‌کند و شکل پاسخ عوض نمی‌شود.
+// مانده‌ی مشتری همیشه محاسبه‌ای است (سند طراحی بخش ۷): فاکتورهای نهایی
+// منهای بستانکاری مرجوعی‌های تأییدشده منهای دریافت‌ها. مواجهه‌ی اعتباری
+// مانده + بخش فاکتورنشده‌ی سفارش‌های تأییدشده است تا هیچ مبلغی دوبار
+// شمرده نشود؛ بستانکاری مصرف‌نشده پیش‌دریافت مشتری است.
 public record CustomerBalance(
     int CustomerId, string CustomerCode, string CustomerName,
     decimal CreditLimit, int PaymentTermsDays,
     decimal OpenInvoiceTotal, decimal ReturnCreditTotal, decimal PaymentTotal,
     decimal Receivables, decimal Balance, decimal AvailableCredit,
     DateTime AsOfUtc, decimal ConfirmedOrderExposure = 0,
-    decimal CreditExposure = 0);
+    decimal CreditExposure = 0, decimal UnappliedCredit = 0,
+    decimal OverdueInvoiceTotal = 0, int OverdueInvoiceCount = 0);
 
 public record PriceListRequest(
     string? Code, string? Name, string? Description = null,
@@ -273,9 +275,12 @@ public static class CustomerService
         var customer = await db.Customers.SingleOrDefaultAsync(c => c.Id == id, ct);
         if (customer is null)
             return new CustomerResult(CustomerStatus.NotFound, Error: "مشتری پیدا نشد.");
-        if (await db.SalesOrders.AnyAsync(o => o.CustomerId == id, ct))
+        if (await db.SalesOrders.AnyAsync(o => o.CustomerId == id, ct)
+            || await db.SalesInvoices.AnyAsync(i => i.CustomerId == id, ct)
+            || await db.CustomerPayments.AnyAsync(p => p.CustomerId == id, ct)
+            || await db.SalesReturns.AnyAsync(r => r.CustomerId == id, ct))
             return new CustomerResult(CustomerStatus.Conflict,
-                Error: "این مشتری سابقه‌ی سفارش دارد و قابل حذف نیست؛ به‌جای حذف، مشتری را غیرفعال کنید.");
+                Error: "این مشتری سابقه‌ی سفارش/فاکتور/دریافت دارد و قابل حذف نیست؛ به‌جای حذف، مشتری را غیرفعال کنید.");
         db.Customers.Remove(customer);
         await db.SaveChangesAsync(ct);
         return new CustomerResult(CustomerStatus.Ok);
@@ -288,24 +293,18 @@ public static class CustomerService
             .SingleOrDefaultAsync(c => c.Id == customerId, ct);
         if (customer is null)
             return null;
-        // فاز C: جمع فاکتورهای نهایی، بستانکاری مرجوعی‌های تأییدشده و
-        // دریافت‌ها از جدول‌های اسناد خوانده می‌شود (سند طراحی بخش ۷).
-        const decimal openInvoices = 0m;
-        const decimal returnCredits = 0m;
-        const decimal payments = 0m;
-        var receivables = openInvoices - returnCredits - payments;
-        // مواجهه‌ی اعتباری (سند طراحی بخش ۴): مانده‌ی بدهی + سفارش‌های
-        // تأییدشده‌ی هنوز فاکتورنشده؛ اعتبار قابل استفاده از همین کم می‌شود.
-        var confirmedExposure = await OrderService.ConfirmedExposureAsync(
-            db, customerId, ct: ct);
-        var creditExposure = receivables + confirmedExposure;
+        var financials = await FulfillmentService.ComputeFinancialsAsync(
+            db, customerId, ct);
         return new CustomerBalance(
             customer.Id, customer.Code, customer.Name,
             customer.CreditLimit, customer.PaymentTermsDays,
-            openInvoices, returnCredits, payments,
-            receivables, receivables,
-            customer.CreditLimit - creditExposure,
-            DateTime.UtcNow, confirmedExposure, creditExposure);
+            financials.InvoiceTotal, financials.ReturnCreditTotal,
+            financials.PaymentTotal,
+            financials.Balance, financials.Balance,
+            customer.CreditLimit - financials.CreditExposure,
+            DateTime.UtcNow, financials.UninvoicedExposure,
+            financials.CreditExposure, financials.UnappliedCredit,
+            financials.OverdueTotal, financials.OverdueCount);
     }
 
     // ---- لیست قیمت ----
