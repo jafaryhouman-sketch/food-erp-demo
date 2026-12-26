@@ -332,6 +332,9 @@ namespace Haseb.Api.Migrations
                     b.Property<bool>("IsLegacy")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsReturnBatch")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("ProductId")
                         .HasColumnType("integer");
 
@@ -503,6 +506,9 @@ namespace Haseb.Api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<DateTime?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -512,6 +518,10 @@ namespace Haseb.Api.Migrations
                     b.Property<string>("IdempotencyKey")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<DateTime?>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
@@ -527,6 +537,9 @@ namespace Haseb.Api.Migrations
                     b.Property<int>("ToWarehouseId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("TransitWarehouseId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("FromWarehouseId");
@@ -536,6 +549,8 @@ namespace Haseb.Api.Migrations
                         .HasFilter("\"IdempotencyKey\" IS NOT NULL");
 
                     b.HasIndex("ToWarehouseId");
+
+                    b.HasIndex("TransitWarehouseId");
 
                     b.ToTable("StockTransfers");
                 });
@@ -559,6 +574,10 @@ namespace Haseb.Api.Migrations
                         .HasPrecision(18, 3)
                         .HasColumnType("numeric(18,3)");
 
+                    b.Property<decimal>("ShortageQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
                     b.Property<int>("StockBatchId")
                         .HasColumnType("integer");
 
@@ -574,6 +593,44 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("StockTransferId");
 
                     b.ToTable("StockTransferLines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.TransferOperation", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("OperationType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<int>("StockTransferId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("StockTransferId");
+
+                    b.ToTable("TransferOperations");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Warehouse", b =>
@@ -805,9 +862,16 @@ namespace Haseb.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Haseb.Api.Models.Warehouse", "TransitWarehouse")
+                        .WithMany()
+                        .HasForeignKey("TransitWarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("FromWarehouse");
 
                     b.Navigation("ToWarehouse");
+
+                    b.Navigation("TransitWarehouse");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.StockTransferLine", b =>
@@ -833,6 +897,17 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Product");
 
                     b.Navigation("StockBatch");
+
+                    b.Navigation("StockTransfer");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.TransferOperation", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.StockTransfer", "StockTransfer")
+                        .WithMany()
+                        .HasForeignKey("StockTransferId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.Navigation("StockTransfer");
                 });

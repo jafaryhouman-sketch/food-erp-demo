@@ -97,6 +97,12 @@ public static class InventoryService
                 return new MovementResult(MovementStatus.NotFound, Error: "انبار پیدا نشد.");
             if (!warehouse.IsActive)
                 return Bad("این انبار غیرفعال است و گردش روی آن ثبت نمی‌شود.");
+            // موجودی در راه فقط با سند انتقال جابه‌جا می‌شود و خروج از قرنطینه
+            // فقط با سند برگشت به انبار اصلی یا سند حذف است (فاز ۴).
+            if (warehouse.Type == WarehouseTypes.Transit)
+                return Bad("گردش دستی روی انبار در راه مجاز نیست؛ موجودی در راه فقط با سند انتقال جابه‌جا می‌شود.");
+            if (warehouse.Type == WarehouseTypes.Quarantine && normalizedType == "out")
+                return Bad("خروج از قرنطینه فقط با سند برگشت به انبار اصلی یا سند حذف آسیب/انقضا انجام می‌شود.");
 
             await LockWarehouseProductAsync(db, warehouse.Id, productId, cancellationToken);
 
@@ -529,7 +535,63 @@ public static class InventoryService
         return (quantity * conversion.FactorToBase, null);
     }
 
-    private static async Task<InventoryBalance> EnsureBalanceAsync(
+    // قفل چند انبار+کالا با ترتیب ثابت (شناسه انبار، بعد شناسه کالا) تا عملیات
+    // چندانباره‌ی فاز ۴ (انتقال، برگشت از قرنطینه) بن‌بست نسازد.
+    internal static async Task LockWarehouseProductsAsync(
+        HasebDbContext db, IEnumerable<(int WarehouseId, int ProductId)> pairs,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (warehouseId, productId) in pairs
+            .Distinct().OrderBy(p => p.WarehouseId).ThenBy(p => p.ProductId))
+            await LockWarehouseProductAsync(db, warehouseId, productId, cancellationToken);
+    }
+
+    // کلید سند روی گردش اول است و خط‌های بعدی پسوند شماره می‌گیرند تا ایندکس
+    // یکتا حفظ شود و تکرار درخواست همه‌ی خط‌ها را برگرداند.
+    internal static string? LineKey(string? idempotencyKey, int lineIndex) =>
+        idempotencyKey is null
+            ? null
+            : lineIndex == 0 ? idempotencyKey : $"{idempotencyKey}#{lineIndex + 1}";
+
+    // مانده‌های یک کالا در یک انبار به ترتیب FEFO: نزدیک‌ترین انقضا اول، بچ
+    // بدون تاریخ آخر، در تساوی قدیمی‌ترین رسید. بچ منقضی فقط وقتی می‌آید که
+    // سند حذف انقضا یا انتقال به قرنطینه صریحاً بخواهد.
+    internal static async Task<List<InventoryBalance>> FefoBalancesAsync(
+        HasebDbContext db, int warehouseId, int productId, bool includeExpired,
+        CancellationToken cancellationToken)
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var balances = await db.InventoryBalances
+            .Include(b => b.StockBatch)
+            .Where(b => b.WarehouseId == warehouseId && b.ProductId == productId)
+            .ToListAsync(cancellationToken);
+        return balances
+            .Where(b => b.StockBatch!.IsActive
+                && (includeExpired || !IsExpired(b.StockBatch, today)))
+            .OrderBy(b => b.StockBatch!.ExpiryDate is null)
+            .ThenBy(b => b.StockBatch!.ExpiryDate)
+            .ThenBy(b => b.StockBatch!.ReceivedAt)
+            .ThenBy(b => b.StockBatchId)
+            .ToList();
+    }
+
+    // انبار پیش‌فرض یک نوع (قرنطینه/در راه) یا انبار مشخص‌شده از همان نوع.
+    internal static async Task<Warehouse?> ResolveTypedWarehouseAsync(
+        HasebDbContext db, int? warehouseId, string type, string defaultCode,
+        CancellationToken cancellationToken)
+    {
+        await EnsureDefaultWarehouseAsync(db, cancellationToken);
+        if (warehouseId is not null)
+            return await db.Warehouses.SingleOrDefaultAsync(
+                w => w.Id == warehouseId && w.Type == type, cancellationToken);
+        return await db.Warehouses
+            .Where(w => w.Type == type && w.IsActive)
+            .OrderByDescending(w => w.Code == defaultCode)
+            .ThenBy(w => w.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    internal static async Task<InventoryBalance> EnsureBalanceAsync(
         HasebDbContext db, int warehouseId, int productId, int batchId,
         CancellationToken cancellationToken)
     {
@@ -618,7 +680,7 @@ public static class InventoryService
 
     // درخواست تکراری با همان کلید، همان سند قبلی (همه‌ی خط‌هایش) را برمی‌گرداند
     // و موجودی را دوباره تغییر نمی‌دهد.
-    private static async Task<MovementResult?> FindReplayAsync(
+    internal static async Task<MovementResult?> FindReplayAsync(
         HasebDbContext db, string key, CancellationToken cancellationToken)
     {
         var prefix = key + "#";
@@ -637,7 +699,7 @@ public static class InventoryService
     }
 
     // بچ قدیمی/سیستمی کالا برای کالای بدون ردیابی بچ و گردش دستی دوره گذار.
-    private static async Task<StockBatch> EnsureSystemBatchAsync(
+    internal static async Task<StockBatch> EnsureSystemBatchAsync(
         HasebDbContext db, Product product, CancellationToken cancellationToken)
     {
         var batch = await db.StockBatches

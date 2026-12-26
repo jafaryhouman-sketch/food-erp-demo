@@ -471,14 +471,28 @@ app.MapGet("/api/v1/inventory/balances", async (
             expiryDate = b.StockBatch.ExpiryDate,
             unitCost = b.StockBatch.UnitCost,
             isLegacyBatch = b.StockBatch.IsLegacy,
+            isReturnBatch = b.StockBatch.IsReturnBatch,
             b.Quantity,
             b.ReservedQuantity,
-            availableQuantity = b.Quantity - b.ReservedQuantity,
             b.UpdatedAt
         })
         .ToListAsync();
 
-    return Results.Ok(balances);
+    // موجودی قرنطینه و در راه و بچ منقضی قابل فروش نیست (سند طراحی، بخش ۳).
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    return Results.Ok(balances.Select(b => new
+    {
+        b.Id, b.WarehouseId, b.warehouseCode, b.warehouseName, b.warehouseType,
+        b.ProductId, b.productCode, b.productName, b.unit, b.StockBatchId,
+        b.batchCode, b.productionDate, b.expiryDate, b.unitCost, b.isLegacyBatch,
+        b.isReturnBatch,
+        b.Quantity, b.ReservedQuantity,
+        availableQuantity = b.warehouseType == WarehouseTypes.Main
+            && (b.expiryDate is null || b.expiryDate >= today)
+            ? Math.Max(0, b.Quantity - b.ReservedQuantity)
+            : 0,
+        b.UpdatedAt
+    }));
 });
 
 
@@ -494,20 +508,25 @@ app.MapGet("/api/v1/inventory/batches", async (int? expiringWithinDays, HasebDbC
         .Select(b => new
         {
             b.WarehouseId, warehouseName = b.Warehouse!.Name,
+            warehouseType = b.Warehouse.Type,
             b.ProductId, productCode = b.Product!.Code, productName = b.Product.Name,
             unit = b.Product.Unit,
             b.StockBatchId, batchCode = b.StockBatch!.BatchCode,
             expiryDate = b.StockBatch.ExpiryDate,
-            b.Quantity, b.ReservedQuantity,
-            availableQuantity = b.Quantity - b.ReservedQuantity
+            b.Quantity, b.ReservedQuantity
         })
         .ToListAsync();
 
     return Results.Ok(balances.Select(b => new
     {
-        b.WarehouseId, b.warehouseName, b.ProductId, b.productCode, b.productName,
+        b.WarehouseId, b.warehouseName, b.warehouseType, b.ProductId,
+        b.productCode, b.productName,
         b.unit, b.StockBatchId, b.batchCode, b.expiryDate,
-        b.Quantity, b.ReservedQuantity, b.availableQuantity,
+        b.Quantity, b.ReservedQuantity,
+        availableQuantity = b.warehouseType == WarehouseTypes.Main
+            && b.expiryDate >= today
+            ? Math.Max(0, b.Quantity - b.ReservedQuantity)
+            : 0,
         isExpired = b.expiryDate < today,
         daysToExpiry = b.expiryDate!.Value.DayNumber - today.DayNumber
     }));
@@ -638,6 +657,278 @@ app.MapPost("/api/v1/inventory/reservations/{id:int}/consume", async (
 });
 
 
+// مدیریت انبار (فاز ۴): ساخت انبار اصلی/قرنطینه تازه برای انتقال بین انبارها.
+// انبار در راه را سامانه مدیریت می‌کند و انبار دارای سابقه حذف نمی‌شود، فقط
+// غیرفعال می‌شود (سند طراحی، بخش ۲).
+static object WarehouseBody(Warehouse w) => new
+{
+    w.Id, w.BranchId, w.Code, w.Name, w.Type, w.IsActive
+};
+
+app.MapPost("/api/v1/warehouses", async (WarehouseInput input, HasebDbContext db) =>
+{
+    var code = input.Code?.Trim() ?? "";
+    var name = input.Name?.Trim() ?? "";
+    var type = input.Type?.Trim() ?? WarehouseTypes.Main;
+    if (code.Length is 0 or > 30 || name.Length is 0 or > 200)
+        return Results.BadRequest(new { error = "کد و نام انبار باید معتبر باشند؛ طول فیلدها را بررسی کنید." });
+    if (type is not (WarehouseTypes.Main or WarehouseTypes.Quarantine))
+        return Results.BadRequest(new { error = "نوع انبار باید Main (اصلی) یا Quarantine (قرنطینه) باشد؛ انبار در راه را سامانه مدیریت می‌کند." });
+
+    var main = await InventoryService.EnsureDefaultWarehouseAsync(db);
+    if (await db.Warehouses.AnyAsync(w => w.BranchId == main.BranchId && w.Code == code))
+        return Results.Conflict(new { error = "کد انبار در این شعبه تکراری است." });
+
+    var warehouse = new Warehouse
+    {
+        BranchId = main.BranchId, Code = code, Name = name, Type = type,
+        IsActive = input.IsActive
+    };
+    db.Warehouses.Add(warehouse);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/v1/warehouses/{warehouse.Id}", WarehouseBody(warehouse));
+});
+
+app.MapPut("/api/v1/warehouses/{id:int}", async (
+    int id, WarehouseInput input, HasebDbContext db) =>
+{
+    var warehouse = await db.Warehouses.FindAsync(id);
+    if (warehouse is null)
+        return Results.NotFound(new { error = "انبار پیدا نشد." });
+    var code = input.Code?.Trim() ?? "";
+    var name = input.Name?.Trim() ?? "";
+    if (code.Length is 0 or > 30 || name.Length is 0 or > 200)
+        return Results.BadRequest(new { error = "کد و نام انبار باید معتبر باشند؛ طول فیلدها را بررسی کنید." });
+    if (await db.Warehouses.AnyAsync(
+            w => w.BranchId == warehouse.BranchId && w.Code == code && w.Id != id))
+        return Results.Conflict(new { error = "کد انبار در این شعبه تکراری است." });
+
+    // نوع انبار عوض نمی‌شود تا سابقه‌ی گردش‌ها بی‌معنا نشود.
+    warehouse.Code = code;
+    warehouse.Name = name;
+    warehouse.IsActive = input.IsActive;
+    await db.SaveChangesAsync();
+    return Results.Ok(WarehouseBody(warehouse));
+});
+
+// انتقال بین انبارها (فاز ۴): پیش‌نویس با تخصیص FEFO، ارسال به انبار در راه،
+// رسید جزئی/کامل در مقصد، کسری با سند جدا و لغو فقط پیش از رسید.
+static object TransferBody(StockTransfer t) => new
+{
+    t.Id, t.FromWarehouseId, fromWarehouseName = t.FromWarehouse?.Name,
+    t.ToWarehouseId, toWarehouseName = t.ToWarehouse?.Name,
+    toWarehouseType = t.ToWarehouse?.Type,
+    t.TransitWarehouseId, transitWarehouseName = t.TransitWarehouse?.Name,
+    t.Status, statusLabel = TransferService.StatusLabel(t.Status),
+    t.Reason, t.CreatedAt, t.ShippedAt, t.ReceivedAt, t.CancelledAt,
+    t.IdempotencyKey,
+    lines = t.Lines.OrderBy(l => l.Id).Select(l => new
+    {
+        l.Id, l.ProductId, productCode = l.Product?.Code,
+        productName = l.Product?.Name, unit = l.Product?.Unit,
+        l.StockBatchId, batchCode = l.StockBatch?.BatchCode,
+        expiryDate = l.StockBatch?.ExpiryDate,
+        l.Quantity, l.ReceivedQuantity, l.ShortageQuantity,
+        remainingQuantity = l.Quantity - l.ReceivedQuantity - l.ShortageQuantity
+    })
+};
+
+static IResult TransferError(TransferResult result) => result.Status switch
+{
+    TransferResultStatus.NotFound => Results.NotFound(new { error = result.Error }),
+    TransferResultStatus.Conflict => Results.Conflict(new { error = result.Error }),
+    _ => result.Available is null
+        ? Results.BadRequest(new { error = result.Error })
+        : Results.BadRequest(new
+        {
+            error = result.Error, available = result.Available,
+            productId = result.ProductId
+        })
+};
+
+static object TransferActionBody(TransferResult result) => new
+{
+    transfer = TransferBody(result.Transfer!),
+    lines = (result.Movements ?? Array.Empty<StockMovement>()).Select(m => new
+    {
+        m.Id, m.ProductId, m.Type, m.MovementType, m.WarehouseId,
+        warehouseName = m.Warehouse?.Name, m.StockBatchId,
+        batchCode = m.StockBatch?.BatchCode,
+        expiryDate = m.StockBatch?.ExpiryDate, m.Quantity, m.BalanceAfter,
+        m.Description
+    })
+};
+
+app.MapPost("/api/v1/inventory/transfers", async (
+    TransferInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var items = (input.Items ?? new List<TransferItemInput>())
+        .Select(i => new TransferItemRequest(
+            i.ProductId, i.Quantity, i.Unit, i.StockBatchId)).ToList();
+    var result = await TransferService.CreateAsync(db, new CreateTransferRequest(
+        input.FromWarehouseId, input.ToWarehouseId, input.Reason, items,
+        idempotencyKey));
+    if (result.Transfer is null)
+        return TransferError(result);
+    return result.Status == TransferResultStatus.Replayed
+        ? Results.Ok(TransferBody(result.Transfer))
+        : Results.Created(
+            $"/api/v1/inventory/transfers/{result.Transfer.Id}",
+            TransferBody(result.Transfer));
+});
+
+app.MapGet("/api/v1/inventory/transfers", async (
+    string? status, int? fromWarehouseId, int? toWarehouseId, HasebDbContext db) =>
+{
+    var query = db.StockTransfers.AsNoTracking()
+        .Include(t => t.FromWarehouse)
+        .Include(t => t.ToWarehouse)
+        .Include(t => t.TransitWarehouse)
+        .Include(t => t.Lines).ThenInclude(l => l.Product)
+        .Include(t => t.Lines).ThenInclude(l => l.StockBatch)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(t => t.Status == status);
+    if (fromWarehouseId is not null)
+        query = query.Where(t => t.FromWarehouseId == fromWarehouseId);
+    if (toWarehouseId is not null)
+        query = query.Where(t => t.ToWarehouseId == toWarehouseId);
+    var transfers = await query
+        .OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id)
+        .Take(200).ToListAsync();
+    return Results.Ok(transfers.Select(TransferBody));
+});
+
+app.MapGet("/api/v1/inventory/transfers/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var transfer = await db.StockTransfers.AsNoTracking()
+        .Include(t => t.FromWarehouse)
+        .Include(t => t.ToWarehouse)
+        .Include(t => t.TransitWarehouse)
+        .Include(t => t.Lines).ThenInclude(l => l.Product)
+        .Include(t => t.Lines).ThenInclude(l => l.StockBatch)
+        .SingleOrDefaultAsync(t => t.Id == id);
+    return transfer is null
+        ? Results.NotFound(new { error = "انتقال پیدا نشد." })
+        : Results.Ok(TransferBody(transfer));
+});
+
+app.MapPost("/api/v1/inventory/transfers/{id:int}/ship", async (
+    int id, TransferActionInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await TransferService.ShipAsync(
+        db, id, new TransferActionRequest(idempotencyKey, input.Reason));
+    return result.Transfer is null || result.Error is not null
+        ? TransferError(result)
+        : Results.Ok(TransferActionBody(result));
+});
+
+app.MapPost("/api/v1/inventory/transfers/{id:int}/receive", async (
+    int id, ReceiveTransferInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var lines = input.Lines?
+        .Select(l => new ReceiveTransferLineRequest(
+            l.LineId, l.Quantity, l.ShortageQuantity)).ToList();
+    var result = await TransferService.ReceiveAsync(
+        db, id, new ReceiveTransferRequest(lines, input.Reason, idempotencyKey));
+    return result.Transfer is null || result.Error is not null
+        ? TransferError(result)
+        : Results.Ok(TransferActionBody(result));
+});
+
+app.MapPost("/api/v1/inventory/transfers/{id:int}/cancel", async (
+    int id, TransferActionInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await TransferService.CancelAsync(
+        db, id, new TransferActionRequest(idempotencyKey, input.Reason));
+    return result.Transfer is null || result.Error is not null
+        ? TransferError(result)
+        : Results.Ok(TransferActionBody(result));
+});
+
+// قرنطینه و سند حذف (فاز ۴): ورود مرجوعی، برگشت به انبار اصلی، حذف آسیب/انقضا.
+static IResult QuarantineMovementResult(
+    MovementResult result, string createdPath)
+{
+    if (result.Status == MovementStatus.NotFound)
+        return Results.NotFound(new { error = result.Error });
+    if (result.Status == MovementStatus.BadRequest)
+        return result.Available is null
+            ? Results.BadRequest(new { error = result.Error })
+            : Results.BadRequest(new { error = result.Error, available = result.Available });
+
+    var movement = result.Movement!;
+    var body = new
+    {
+        movement.Id, movement.ProductId, movement.Type, movement.MovementType,
+        movement.WarehouseId, warehouseName = movement.Warehouse?.Name,
+        movement.StockBatchId, batchCode = movement.StockBatch?.BatchCode,
+        expiryDate = movement.StockBatch?.ExpiryDate,
+        isReturnBatch = movement.StockBatch?.IsReturnBatch ?? false,
+        movement.Quantity, movement.BalanceAfter,
+        movement.OriginalQuantity, movement.OriginalUnit,
+        movement.Description, movement.ReferenceType, movement.ReferenceId,
+        movement.CreatedAt, movement.IdempotencyKey,
+        productName = result.Product?.Name, unit = result.Product?.Unit,
+        lines = (result.Movements ?? new[] { movement }).Select(m => new
+        {
+            m.Id, m.Type, m.MovementType, m.WarehouseId,
+            warehouseName = m.Warehouse?.Name, m.StockBatchId,
+            batchCode = m.StockBatch?.BatchCode,
+            expiryDate = m.StockBatch?.ExpiryDate, m.Quantity, m.BalanceAfter
+        })
+    };
+    return result.Status == MovementStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"{createdPath}/{movement.Id}", body);
+}
+
+app.MapPost("/api/v1/inventory/quarantine/returns", async (
+    QuarantineReturnInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await QuarantineService.ReceiveReturnAsync(
+        db, new ReturnToQuarantineRequest(
+            input.ProductId, input.WarehouseId, input.Quantity, input.Unit,
+            input.StockBatchId, input.BatchCode, input.ExpiryDate, input.Reason,
+            input.ReferenceType, input.ReferenceId, idempotencyKey));
+    return QuarantineMovementResult(result, "/api/v1/inventory/quarantine/returns");
+});
+
+app.MapPost("/api/v1/inventory/quarantine/release", async (
+    QuarantineReleaseInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await QuarantineService.ReleaseAsync(
+        db, new ReleaseFromQuarantineRequest(
+            input.ProductId, input.WarehouseId, input.ToWarehouseId,
+            input.StockBatchId, input.Quantity, input.Unit, input.Reason,
+            idempotencyKey));
+    return QuarantineMovementResult(result, "/api/v1/inventory/quarantine/release");
+});
+
+app.MapPost("/api/v1/inventory/write-offs", async (
+    WriteOffInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await QuarantineService.WriteOffAsync(
+        db, new WriteOffRequest(
+            input.ProductId, input.WarehouseId, input.StockBatchId,
+            input.Quantity, input.Unit, input.Kind, input.Reason, idempotencyKey));
+    return QuarantineMovementResult(result, "/api/v1/inventory/write-offs");
+});
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -658,4 +949,25 @@ record ReservationActionInput(int? ProductId = null, decimal? Quantity = null,
 record ReceiptInput(int ProductId, decimal Quantity, int? WarehouseId = null, string? Unit = null,
     string? BatchCode = null, DateOnly? ProductionDate = null, DateOnly? ExpiryDate = null,
     decimal? UnitCost = null, int? SupplierId = null, string? Description = null,
+    string? IdempotencyKey = null);
+record WarehouseInput(string Code, string Name, string? Type = null, bool IsActive = true);
+record TransferInput(int ToWarehouseId, int? FromWarehouseId = null, string? Reason = null,
+    List<TransferItemInput>? Items = null, string? IdempotencyKey = null);
+record TransferItemInput(int ProductId, decimal Quantity, string? Unit = null,
+    int? StockBatchId = null);
+record TransferActionInput(string? IdempotencyKey = null, string? Reason = null);
+record ReceiveTransferInput(List<ReceiveTransferLineInput>? Lines = null,
+    string? Reason = null, string? IdempotencyKey = null);
+record ReceiveTransferLineInput(int LineId, decimal Quantity,
+    decimal ShortageQuantity = 0);
+record QuarantineReturnInput(int ProductId, decimal Quantity, string? Reason,
+    int? WarehouseId = null, string? Unit = null, int? StockBatchId = null,
+    string? BatchCode = null, DateOnly? ExpiryDate = null,
+    string? ReferenceType = null, long? ReferenceId = null,
+    string? IdempotencyKey = null);
+record QuarantineReleaseInput(int ProductId, int StockBatchId, decimal Quantity,
+    string? Reason, int? WarehouseId = null, int? ToWarehouseId = null,
+    string? Unit = null, string? IdempotencyKey = null);
+record WriteOffInput(int ProductId, decimal Quantity, string? Kind, string? Reason,
+    int? WarehouseId = null, int? StockBatchId = null, string? Unit = null,
     string? IdempotencyKey = null);

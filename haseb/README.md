@@ -203,6 +203,84 @@ carried every field):
   Backend, test project and frontend build; `dotnet test` execution still
   cannot complete in the preparation environment (testhost timeout).
 
-Remaining: Phase 4 transfers/quarantine returns, Phase 5 alerts/UI
-completion, warehouse management endpoints, and removing the legacy
-`Inventories` table after reconciliation is trusted.
+Remaining at that point: Phase 4 transfers/quarantine returns, Phase 5
+alerts/UI completion, and removing the legacy `Inventories` table after
+reconciliation is trusted.
+
+## Phase 4: inter-warehouse transfers and quarantine
+
+- Two-step transfers through the in-transit warehouse:
+  `POST /api/v1/inventory/transfers` creates a draft with FEFO batch
+  allocation (or a chosen batch; expired batches may only go to
+  quarantine, and a quarantine destination requires a reason). Creating a
+  draft does not reserve stock. `.../transfers/{id}/ship` moves stock
+  source → in-transit (`TransferOut`/`TransferIn` pair per line, same
+  batch and expiry); reserved stock cannot be transferred.
+  `.../transfers/{id}/receive` moves in-transit → destination and supports
+  partial receipt (status `PartiallyReceived`, remainder stays in
+  transit); a per-line shortage quantity with a mandatory reason writes a
+  separate `AdjustmentOut` shortage document. `.../transfers/{id}/cancel`
+  works only before any receipt and returns in-transit stock to the
+  source. Statuses: Draft, InTransit, PartiallyReceived, Received,
+  Cancelled. At every moment source + in-transit + destination is
+  constant except for documented shortages. `GET` list/detail with
+  status/warehouse filters.
+- Quarantine: `POST /api/v1/inventory/quarantine/returns` receives
+  customer returns/damaged goods into quarantine with a mandatory reason
+  and an original-document reference placeholder (`referenceType`/
+  `referenceId` until the sales module exists), linked to the original
+  batch or a marked return batch (`IsReturnBatch`) with declared expiry.
+  `POST /api/v1/inventory/quarantine/release` returns healthy,
+  non-expired stock to a main warehouse with the inspection result/reason
+  (`ReturnToStock` pair). `POST /api/v1/inventory/write-offs` writes off
+  expired (`Expiry`) or damaged (`Damage`) stock from quarantine or a main
+  warehouse with a mandatory reason; expiry write-off only takes expired
+  batches, reserved stock cannot be written off, and physical stock drops
+  through immutable `ExpiryWriteOff`/`DamageWriteOff` movements.
+- Quarantine and in-transit stock is never sellable: balances and batch
+  alerts report `availableQuantity = 0` for quarantine/transit rows and
+  expired batches, reservations stay main-warehouse-only, and manual
+  movements are blocked on the in-transit warehouse and for stock-out of
+  quarantine (release/write-off documents are the only way out).
+- `POST/PUT /api/v1/warehouses` manage main/quarantine warehouses (unique
+  code per branch, type immutable, no delete — deactivate instead) so a
+  second main warehouse can be a transfer destination; the in-transit
+  warehouse stays system-managed.
+- Idempotency keys are honored on transfer create/ship/receive/cancel
+  (operation keys in `TransferOperations`, migration
+  `TransferQuarantinePhase4`, which also adds transfer reason/transit
+  warehouse/cancelled-at, line shortage quantity and the return-batch
+  flag) and on quarantine return/release/write-off movements. Concurrency
+  uses warehouse+product advisory locks taken in fixed
+  (warehouse, product) order for multi-warehouse documents.
+- Frontend (Persian RTL): warehouse creation form, transfer form
+  (product/source/destination/quantity/unit/optional batch/reason, draft
+  or create-and-ship), transfer list with status, per-line partial
+  receive and shortage inputs with shortage reason, ship/cancel actions
+  with confirmation; quarantine return form, quarantine stock table,
+  release form with inspection reason, and a damage/expiry write-off form
+  with confirmation. Stable idempotency key per attempt, server errors
+  shown. Movement history shows Persian document-type labels.
+- Verified against real PostgreSQL 16.4 starting from a simulated
+  post-stabilization database (migrations applied through Phase 4, legacy
+  stock preserved): 52/52 HTTP checks passed, including reserved stock
+  blocked from transfer (available=9), ship main 24 / transit 15 /
+  destination 0, partial receive 6 then 8 + shortage 1 (destination 14,
+  separate shortage document), cancel restoring the source and being
+  rejected after partial receipt, quarantine return/release/damage and
+  expiry write-offs with available-stock numbers, expired stock excluded
+  from available (physical 25, available 18) then written off,
+  idempotent replays of ship/receive/cancel/return/release/write-off,
+  10 concurrent ships and 10 concurrent write-offs against stock 6
+  yielding exactly 6 successes each, ledger-to-balance reconciliation for
+  every balance, legacy inventory view in sync, and data surviving an API
+  restart. Backend, test project and frontend (`npm ci` + build) build;
+  `dotnet test` execution still cannot complete in the preparation
+  environment (testhost connection timeout), so CI remains the place to
+  confirm the official test run.
+
+Remaining: Phase 5 alerts/UI completion and removing the legacy
+`Inventories` table after reconciliation is trusted in production.
+Authentication/roles are still not built, so sensitive documents
+(write-offs, adjustments) rely on manual management approval until users
+exist.
