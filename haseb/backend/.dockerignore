@@ -1,0 +1,5 @@
+**/bin/
+**/obj/
+Haseb.Api.Tests/
+.env
+*.md
