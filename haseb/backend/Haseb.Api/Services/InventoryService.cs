@@ -425,7 +425,11 @@ public static class InventoryService
 
         var hasBalance = await db.InventoryBalances
             .AnyAsync(b => b.ProductId == productId && b.Quantity != 0, cancellationToken);
-        if (hasMovements || hasBalance || (inventory is not null && inventory.Quantity != 0))
+        // کالای دارای ردیف لیست قیمت هم حذف نمی‌شود تا لیست قیمت بی‌صدا ناقص نشود.
+        var hasPriceItems = await db.PriceListItems
+            .AnyAsync(i => i.ProductId == productId, cancellationToken);
+        if (hasMovements || hasBalance || hasPriceItems
+            || (inventory is not null && inventory.Quantity != 0))
             return DeleteProductStatus.Conflict;
 
         // رکوردهای صفر و بدون سابقه، سابقه محسوب نمی‌شوند و همراه کالا حذف می‌شوند.
