@@ -8,7 +8,8 @@ public class StockBatch
     public string BatchCode { get; set; } = "";
     public DateOnly? ProductionDate { get; set; }
     public DateOnly? ExpiryDate { get; set; }
-    // جای اتصال ماژول خرید آینده؛ هنوز جدول تأمین‌کننده نداریم.
+    // تأمین‌کننده‌ی بچ (فاز A خرید)؛ کلید خارجی واقعی است و تأمین‌کننده‌ی
+    // دارای بچ حذف نمی‌شود.
     public int? SupplierId { get; set; }
     public DateTime ReceivedAt { get; set; } = DateTime.UtcNow;
     // قلاب ارزش‌گذاری آینده (FIFO/میانگین موزون)؛ روش نهایی هنوز تصمیم‌گیری نشده است.
@@ -20,6 +21,7 @@ public class StockBatch
     public bool IsReturnBatch { get; set; }
     public bool IsActive { get; set; } = true;
     public Product? Product { get; set; }
+    public Supplier? Supplier { get; set; }
 }
 
 // مانده موجودی به تفکیک انبار + کالا + بچ.
