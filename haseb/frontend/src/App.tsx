@@ -6,6 +6,7 @@ import {
 } from './api'
 import { ChangePasswordScreen, LoginScreen } from './AuthScreens'
 import AdminPage from './AdminPage'
+import PurchasingPage from './PurchasingPage'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
 type Product = {
@@ -283,7 +284,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'admin'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'admin'>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -1180,7 +1181,11 @@ export default function App() {
     if (!user) return
     const has = (code: string) => user.permissions.includes(code)
     setLoading(true); setError('')
-    if (has('products.view')) {
+    if (has('purchase-orders.view') && !has('orders.view')) {
+      // نقش‌های خرید مستقیم به صفحه‌ی خرید می‌روند.
+      setActivePage('purchasing')
+      setLoading(false)
+    } else if (has('products.view')) {
       setActivePage('products')
       loadProducts().catch((err: Error) => setError(err.message))
         .finally(() => setLoading(false))
@@ -2126,6 +2131,7 @@ export default function App() {
           {can('inventory.view') && <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>}
           {can('invoices.view') && <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>}
           {can('customers.view') && <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([can('products.view') ? loadProducts() : Promise.resolve(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>}
+          {canAny(['suppliers.view', 'purchase-orders.view']) && <button className={`nav-item ${activePage === 'purchasing' ? 'selected' : ''}`} onClick={() => setActivePage('purchasing')}><span>⇩</span> خرید و تأمین‌کنندگان</button>}
           {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
         </nav>
 
@@ -2141,14 +2147,14 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'admin' ? <AdminPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>

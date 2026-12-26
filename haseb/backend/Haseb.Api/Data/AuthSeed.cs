@@ -68,6 +68,18 @@ public static class AuthSeed
         ("roles.manage", "مدیریت نقش‌ها و دسترسی‌ها", "مدیریت سیستم"),
         ("audit.view", "مشاهده گزارش ممیزی", "مدیریت سیستم"),
         ("settings.manage", "مدیریت تنظیمات سیستم", "مدیریت سیستم"),
+        // خرید و تأمین‌کنندگان فاز A (سند طراحی purchasing-suppliers-fa بخش ۵).
+        ("suppliers.view", "مشاهده تأمین‌کنندگان", "تأمین‌کنندگان"),
+        ("suppliers.create", "ایجاد تأمین‌کننده", "تأمین‌کنندگان"),
+        ("suppliers.update", "ویرایش تأمین‌کننده", "تأمین‌کنندگان"),
+        ("suppliers.activate", "فعال/غیرفعال‌سازی تأمین‌کننده", "تأمین‌کنندگان"),
+        ("suppliers.delete", "حذف تأمین‌کننده", "تأمین‌کنندگان"),
+        ("purchase-orders.view", "مشاهده سفارش‌های خرید", "سفارش‌های خرید"),
+        ("purchase-orders.create", "ایجاد سفارش خرید", "سفارش‌های خرید"),
+        ("purchase-orders.update", "ویرایش سفارش خرید", "سفارش‌های خرید"),
+        ("purchase-orders.confirm", "تأیید سفارش خرید", "سفارش‌های خرید"),
+        ("purchase-orders.cancel", "لغو سفارش خرید", "سفارش‌های خرید"),
+        ("purchase-orders.complete", "تکمیل و بستن باقی‌مانده سفارش خرید", "سفارش‌های خرید"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -82,6 +94,9 @@ public static class AuthSeed
         ("driver", "راننده", "مشاهده و تحویل سفارش، ثبت برگشت"),
         ("finance-manager", "مدیر مالی", "فاکتور، پرداخت، اعمال اعتبار و گزارش سررسید"),
         ("operator", "اپراتور", "مشاهده و ثبت پایه‌ی سفارش"),
+        // خرید فاز A: سازنده و تأییدکننده‌ی تعهد خرید یکی نیستند.
+        ("purchasing-manager", "مدیر خرید", "تأمین‌کننده، سفارش خرید و تأیید/لغو/تکمیل آن"),
+        ("purchasing-specialist", "کارشناس خرید", "ثبت تأمین‌کننده و پیش‌نویس سفارش خرید، بدون تأیید تعهد"),
     ];
 
     // ماتریس پیش‌فرض؛ مدیر سیستم همه‌ی دسترسی‌ها را دارد.
@@ -122,6 +137,8 @@ public static class AuthSeed
             "transfers.receive", "transfers.cancel",
             "quarantine.return", "quarantine.release", "inventory.writeoff",
             "orders.view", "returns.view", "returns.approve",
+            // مشاهده‌ی خرید برای آمادگی رسید (فاز B خرید).
+            "suppliers.view", "purchase-orders.view",
         ],
         ["storekeeper"] =
         [
@@ -133,6 +150,7 @@ public static class AuthSeed
             "transfers.view", "transfers.ship", "transfers.receive",
             "quarantine.return",
             "orders.view", "orders.load",
+            "suppliers.view", "purchase-orders.view",
         ],
         ["distribution-manager"] =
         [
@@ -156,6 +174,25 @@ public static class AuthSeed
             "invoices.view", "returns.view",
             "payments.view", "payments.create", "payments.reverse",
             "reports.overdue.view",
+            // مشاهده‌ی خرید برای آمادگی فاکتور و پرداخت (فاز C خرید).
+            "suppliers.view", "purchase-orders.view",
+        ],
+        ["purchasing-manager"] =
+        [
+            "products.view", "inventory.view", "inventory.alerts.view",
+            "warehouses.view",
+            "suppliers.view", "suppliers.create", "suppliers.update",
+            "suppliers.activate", "suppliers.delete",
+            "purchase-orders.view", "purchase-orders.create",
+            "purchase-orders.update", "purchase-orders.confirm",
+            "purchase-orders.cancel", "purchase-orders.complete",
+        ],
+        ["purchasing-specialist"] =
+        [
+            "products.view", "inventory.view", "warehouses.view",
+            "suppliers.view", "suppliers.create", "suppliers.update",
+            "purchase-orders.view", "purchase-orders.create",
+            "purchase-orders.update",
         ],
         ["operator"] =
         [

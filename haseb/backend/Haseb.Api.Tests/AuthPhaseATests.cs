@@ -73,9 +73,10 @@ public class AuthPhaseATests : IDisposable
     }
 
     [Fact]
-    public async Task Seed_HasNineRoles_AndAdminHasEveryPermission()
+    public async Task Seed_HasElevenRoles_AndAdminHasEveryPermission()
     {
-        Assert.Equal(9, await _db.Roles.CountAsync());
+        // ۹ نقش اولیه + مدیر خرید و کارشناس خرید (فاز A خرید).
+        Assert.Equal(11, await _db.Roles.CountAsync());
         var permissionCount = await _db.Permissions.CountAsync();
         Assert.True(permissionCount >= 50);
         var admin = await _db.Roles.SingleAsync(r => r.Code == "system-admin");
