@@ -191,6 +191,131 @@ namespace Haseb.Api.Migrations
                     b.ToTable("Branches");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.Cheque", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("BankName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("BounceIdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("BounceReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("BouncedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("BouncedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ChequeNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("ClearIdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("ClearedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ClearedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CustomerId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CustomerPaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DepositIdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("DepositedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DepositedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateOnly>("DueDate")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("FinancialEntryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Received");
+
+                    b.Property<int?>("SupplierId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SupplierPaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("TreasuryAccountId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("CustomerPaymentId")
+                        .IsUnique()
+                        .HasFilter("\"CustomerPaymentId\" IS NOT NULL");
+
+                    b.HasIndex("SupplierId");
+
+                    b.HasIndex("SupplierPaymentId")
+                        .IsUnique()
+                        .HasFilter("\"SupplierPaymentId\" IS NOT NULL");
+
+                    b.HasIndex("TreasuryAccountId");
+
+                    b.HasIndex("Status", "DueDate");
+
+                    b.HasIndex("Direction", "Status", "DueDate");
+
+                    b.ToTable("Cheques");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.Company", b =>
                 {
                     b.Property<int>("Id")
@@ -1487,6 +1612,27 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "خزانه‌داری",
                             Code = "finance.documents.reverse",
                             NameFa = "برگشت سند مالی"
+                        },
+                        new
+                        {
+                            Id = 88,
+                            CategoryFa = "چک",
+                            Code = "finance.cheques.view",
+                            NameFa = "مشاهده چک‌های دریافتی و پرداختی"
+                        },
+                        new
+                        {
+                            Id = 89,
+                            CategoryFa = "چک",
+                            Code = "finance.cheques.manage",
+                            NameFa = "واگذاری، وصول/پاس‌کردن و برگشت چک"
+                        },
+                        new
+                        {
+                            Id = 90,
+                            CategoryFa = "گزارش‌های مالی",
+                            Code = "finance.reports.view",
+                            NameFa = "مشاهده گزارش‌های مالی و عملیاتی"
                         });
                 });
 
@@ -3228,6 +3374,21 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 88
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 89
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 90
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -3928,6 +4089,21 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 8,
+                            PermissionId = 88
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 89
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 90
+                        },
+                        new
+                        {
                             RoleId = 9,
                             PermissionId = 1
                         },
@@ -4243,6 +4419,16 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 12,
+                            PermissionId = 88
+                        },
+                        new
+                        {
+                            RoleId = 12,
+                            PermissionId = 89
+                        },
+                        new
+                        {
                             RoleId = 13,
                             PermissionId = 44
                         },
@@ -4270,6 +4456,16 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 13,
                             PermissionId = 85
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 88
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 90
                         });
                 });
 
@@ -5781,6 +5977,44 @@ namespace Haseb.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Company");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Cheque", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Customer", "Customer")
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.CustomerPayment", "CustomerPayment")
+                        .WithMany()
+                        .HasForeignKey("CustomerPaymentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.Supplier", "Supplier")
+                        .WithMany()
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.SupplierPayment", "SupplierPayment")
+                        .WithMany()
+                        .HasForeignKey("SupplierPaymentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.TreasuryAccount", "TreasuryAccount")
+                        .WithMany()
+                        .HasForeignKey("TreasuryAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("CustomerPayment");
+
+                    b.Navigation("Supplier");
+
+                    b.Navigation("SupplierPayment");
+
+                    b.Navigation("TreasuryAccount");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Customer", b =>
