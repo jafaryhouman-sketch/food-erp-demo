@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import {
+  apiFetch, getCurrentUser, logout as apiLogout, onAuthEvent,
+  refreshSession, type CurrentUser,
+} from './api'
+import { ChangePasswordScreen, LoginScreen } from './AuthScreens'
+import AdminPage from './AdminPage'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
 type Product = {
@@ -277,7 +283,13 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'admin'>('products')
+  // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
+  const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
+  const [authChecked, setAuthChecked] = useState(false)
+  const [toast, setToast] = useState('')
+  const can = (code: string) => authUser?.permissions.includes(code) ?? false
+  const canAny = (codes: string[]) => codes.some(code => can(code))
   const [inventory, setInventory] = useState<InventoryRow[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
   const [movementProductId, setMovementProductId] = useState('')
@@ -447,7 +459,7 @@ export default function App() {
 
   async function loadProducts() {
     try {
-      const response = await fetch('/api/v1/products')
+      const response = await apiFetch('/api/v1/products')
       if (!response.ok) {
         setApiConnected(false)
         throw new Error('دریافت فهرست کالاها ناموفق بود.')
@@ -463,10 +475,10 @@ export default function App() {
 
   async function loadInventory() {
     const [stockResponse, movementResponse, warehouseResponse, balanceResponse, reservationResponse, transferResponse] = await Promise.all([
-      fetch('/api/v1/inventory'), fetch('/api/v1/inventory/movements'),
-      fetch('/api/v1/warehouses'), fetch('/api/v1/inventory/balances'),
-      fetch('/api/v1/inventory/reservations'),
-      fetch('/api/v1/inventory/transfers'),
+      apiFetch('/api/v1/inventory'), apiFetch('/api/v1/inventory/movements'),
+      apiFetch('/api/v1/warehouses'), apiFetch('/api/v1/inventory/balances'),
+      apiFetch('/api/v1/inventory/reservations'),
+      apiFetch('/api/v1/inventory/transfers'),
     ])
     if (!stockResponse.ok || !movementResponse.ok) throw new Error('دریافت اطلاعات انبار ناموفق بود.')
     setInventory(await stockResponse.json())
@@ -483,7 +495,7 @@ export default function App() {
   async function loadAlerts() {
     setAlertsLoading(true)
     try {
-      const response = await fetch('/api/v1/inventory/alerts')
+      const response = await apiFetch('/api/v1/inventory/alerts')
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error || 'دریافت هشدارهای انبار ناموفق بود.')
       setAlertReport(body as AlertReport)
@@ -502,7 +514,7 @@ export default function App() {
     }
     setError('')
     try {
-      const response = await fetch(`/api/v1/inventory/${productId}/minimum`, {
+      const response = await apiFetch(`/api/v1/inventory/${productId}/minimum`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ minimumQuantity }),
       })
@@ -534,7 +546,7 @@ export default function App() {
         : `movement-${Date.now()}-${Math.random().toString(36).slice(2)}`
     }
     try {
-      const response = await fetch('/api/v1/inventory/movements', {
+      const response = await apiFetch('/api/v1/inventory/movements', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': movementIdempotencyKey.current },
         body: JSON.stringify({ productId: Number(movementProductId), type: movementType, quantity, description: movementDescription, warehouseId: movementWarehouseId ? Number(movementWarehouseId) : null, idempotencyKey: movementIdempotencyKey.current }),
@@ -579,7 +591,7 @@ export default function App() {
         : `receipt-${Date.now()}-${Math.random().toString(36).slice(2)}`
     }
     try {
-      const response = await fetch('/api/v1/inventory/receipts', {
+      const response = await apiFetch('/api/v1/inventory/receipts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': receiptIdempotencyKey.current },
         body: JSON.stringify({
@@ -630,7 +642,7 @@ export default function App() {
       reservationIdempotencyKey.current = newIdempotencyKey('reservation')
     try {
       const referenceId = reservationReference.trim() ? Number(reservationReference) : null
-      const response = await fetch('/api/v1/inventory/reservations', {
+      const response = await apiFetch('/api/v1/inventory/reservations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': reservationIdempotencyKey.current },
         body: JSON.stringify({
@@ -661,7 +673,7 @@ export default function App() {
     if (!reservationActionKeys.current[mapKey])
       reservationActionKeys.current[mapKey] = newIdempotencyKey(action)
     try {
-      const response = await fetch(`/api/v1/inventory/reservations/${reservation.id}/${action}`, {
+      const response = await apiFetch(`/api/v1/inventory/reservations/${reservation.id}/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': reservationActionKeys.current[mapKey] },
         body: JSON.stringify({ idempotencyKey: reservationActionKeys.current[mapKey] }),
@@ -691,7 +703,7 @@ export default function App() {
     const params = new URLSearchParams({ productId, quantity })
     if (warehouseId) params.set('warehouseId', warehouseId)
     if (unit) params.set('unit', unit)
-    const response = await fetch(`/api/v1/inventory/fefo-suggestion?${params.toString()}`)
+    const response = await apiFetch(`/api/v1/inventory/fefo-suggestion?${params.toString()}`)
     const body = await response.json().catch(() => null)
     if (!response.ok) throw new Error(body?.error || 'دریافت پیشنهاد FEFO ناموفق بود.')
     return body as FefoSuggestion
@@ -822,7 +834,7 @@ export default function App() {
     if (!transferCreateKey.current)
       transferCreateKey.current = newIdempotencyKey('transfer')
     try {
-      const response = await fetch('/api/v1/inventory/transfers', {
+      const response = await apiFetch('/api/v1/inventory/transfers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': transferCreateKey.current },
         body: JSON.stringify({
@@ -847,7 +859,7 @@ export default function App() {
         const mapKey = `${body.id}-ship`
         if (!transferActionKeys.current[mapKey])
           transferActionKeys.current[mapKey] = newIdempotencyKey('ship')
-        const shipResponse = await fetch(`/api/v1/inventory/transfers/${body.id}/ship`, {
+        const shipResponse = await apiFetch(`/api/v1/inventory/transfers/${body.id}/ship`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Idempotency-Key': transferActionKeys.current[mapKey] },
           body: JSON.stringify({ idempotencyKey: transferActionKeys.current[mapKey] }),
@@ -878,7 +890,7 @@ export default function App() {
     if (!transferActionKeys.current[mapKey])
       transferActionKeys.current[mapKey] = newIdempotencyKey(action)
     try {
-      const response = await fetch(`/api/v1/inventory/transfers/${transfer.id}/${action}`, {
+      const response = await apiFetch(`/api/v1/inventory/transfers/${transfer.id}/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': transferActionKeys.current[mapKey] },
         body: JSON.stringify({ idempotencyKey: transferActionKeys.current[mapKey], reason }),
@@ -921,7 +933,7 @@ export default function App() {
     if (!transferActionKeys.current[mapKey])
       transferActionKeys.current[mapKey] = newIdempotencyKey('receive')
     try {
-      const response = await fetch(`/api/v1/inventory/transfers/${transfer.id}/receive`, {
+      const response = await apiFetch(`/api/v1/inventory/transfers/${transfer.id}/receive`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': transferActionKeys.current[mapKey] },
         body: JSON.stringify({
@@ -953,7 +965,7 @@ export default function App() {
     setWarehouseSaving(true)
     setError('')
     try {
-      const response = await fetch('/api/v1/warehouses', {
+      const response = await apiFetch('/api/v1/warehouses', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: warehouseCode.trim(), name: warehouseName.trim(), type: warehouseType, isActive: true }),
       })
@@ -1005,7 +1017,7 @@ export default function App() {
       returnIdempotencyKey.current = newIdempotencyKey('quarantine-return')
     try {
       const referenceId = returnReference.trim() ? Number(returnReference) : null
-      const response = await fetch('/api/v1/inventory/quarantine/returns', {
+      const response = await apiFetch('/api/v1/inventory/quarantine/returns', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': returnIdempotencyKey.current },
         body: JSON.stringify({
@@ -1053,7 +1065,7 @@ export default function App() {
     if (!releaseIdempotencyKey.current)
       releaseIdempotencyKey.current = newIdempotencyKey('quarantine-release')
     try {
-      const response = await fetch('/api/v1/inventory/quarantine/release', {
+      const response = await apiFetch('/api/v1/inventory/quarantine/release', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': releaseIdempotencyKey.current },
         body: JSON.stringify({
@@ -1096,7 +1108,7 @@ export default function App() {
     if (!writeOffIdempotencyKey.current)
       writeOffIdempotencyKey.current = newIdempotencyKey('write-off')
     try {
-      const response = await fetch('/api/v1/inventory/write-offs', {
+      const response = await apiFetch('/api/v1/inventory/write-offs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': writeOffIdempotencyKey.current },
         body: JSON.stringify({
@@ -1127,11 +1139,79 @@ export default function App() {
     OpeningBalance: 'موجودی اول دوره',
   } as Record<string, string>)[movementType || ''] || movementType || '—'
 
+  // بازیابی نشست از کوکی refresh هنگام بارگذاری صفحه؛ توکن دسترسی فقط در
+  // حافظه است و با هر بارگذاری از همین مسیر تازه می‌شود.
   useEffect(() => {
-    loadProducts()
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoading(false))
+    let cancelled = false
+    refreshSession().then(ok => {
+      if (cancelled) return
+      setAuthUser(ok ? getCurrentUser() : null)
+      setAuthChecked(true)
+    })
+    return () => { cancelled = true }
   }, [])
+
+  // رویدادهای نشست: پایان نشست -> صفحه ورود؛ تغییر رمز اجباری -> صفحه
+  // تغییر رمز؛ 403 عملیات -> پیام فارسی (toast).
+  useEffect(() => onAuthEvent(event => {
+    if (event.type === 'session-expired') {
+      setAuthUser(null)
+      setToast('نشست شما تمام شده است؛ دوباره وارد شوید.')
+    } else if (event.type === 'password-change-required') {
+      setAuthUser(event.user)
+    } else if (event.type === 'forbidden') {
+      setToast(event.message)
+    }
+  }), [])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 6000)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  // پس از ورود، صفحه‌ی پیش‌فرض بر اساس دسترسی کاربر انتخاب و داده‌اش
+  // بارگذاری می‌شود؛ راننده مستقیم به سفارش‌ها می‌رود، نه کالاها.
+  const authUserId = authUser?.id
+  const mustChange = authUser?.mustChangePassword ?? false
+  useEffect(() => {
+    if (!authUserId || mustChange) return
+    const user = getCurrentUser()
+    if (!user) return
+    const has = (code: string) => user.permissions.includes(code)
+    setLoading(true); setError('')
+    if (has('products.view')) {
+      setActivePage('products')
+      loadProducts().catch((err: Error) => setError(err.message))
+        .finally(() => setLoading(false))
+    } else if (has('orders.view')) {
+      setActivePage('orders')
+      loadOrders().catch((err: Error) => setError(err.message))
+        .finally(() => setLoading(false))
+    } else if (has('inventory.view')) {
+      setActivePage('inventory')
+      loadInventory().catch((err: Error) => setError(err.message))
+        .finally(() => setLoading(false))
+    } else if (has('customers.view')) {
+      setActivePage('customers')
+      loadCustomers().catch((err: Error) => setError(err.message))
+        .finally(() => setLoading(false))
+    } else if (has('invoices.view')) {
+      setActivePage('finance')
+      loadFinance().catch((err: Error) => setError(err.message))
+        .finally(() => setLoading(false))
+    } else {
+      setActivePage('admin')
+      setLoading(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUserId, mustChange])
+
+  async function handleLogout() {
+    await apiLogout()
+    setAuthUser(null)
+    setToast('از سامانه خارج شدید.')
+  }
 
   const filteredProducts = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
@@ -1188,7 +1268,7 @@ export default function App() {
     setError('')
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         editingId ? `/api/v1/products/${editingId}` : '/api/v1/products',
         {
           method: editingId ? 'PUT' : 'POST',
@@ -1225,7 +1305,7 @@ export default function App() {
     if (!window.confirm(`کالای «${product.name}» حذف شود؟`)) return
 
     try {
-      const response = await fetch(`/api/v1/products/${product.id}`, {
+      const response = await apiFetch(`/api/v1/products/${product.id}`, {
         method: 'DELETE',
       })
       if (!response.ok) {
@@ -1245,8 +1325,8 @@ export default function App() {
     if (customerSearch.trim()) params.set('search', customerSearch.trim())
     if (customerActiveFilter) params.set('isActive', customerActiveFilter)
     const [customerResponse, priceListResponse] = await Promise.all([
-      fetch(`/api/v1/customers?${params.toString()}`),
-      fetch('/api/v1/price-lists'),
+      apiFetch(`/api/v1/customers?${params.toString()}`),
+      apiFetch('/api/v1/price-lists'),
     ])
     const customerBody = await customerResponse.json().catch(() => null)
     if (!customerResponse.ok) throw new Error(customerBody?.error || 'دریافت فهرست مشتریان ناموفق بود.')
@@ -1265,7 +1345,7 @@ export default function App() {
   }
 
   async function loadPriceItems(priceListId: number) {
-    const response = await fetch(`/api/v1/price-lists/${priceListId}/items`)
+    const response = await apiFetch(`/api/v1/price-lists/${priceListId}/items`)
     const body = await response.json().catch(() => null)
     if (!response.ok) throw new Error(body?.error || 'دریافت ردیف‌های قیمت ناموفق بود.')
     setPriceItems(body as PriceListItem[])
@@ -1311,7 +1391,7 @@ export default function App() {
     if (!editingCustomerId && !customerCreateKey.current)
       customerCreateKey.current = newIdempotencyKey('customer')
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         editingCustomerId ? `/api/v1/customers/${editingCustomerId}` : '/api/v1/customers',
         {
           method: editingCustomerId ? 'PUT' : 'POST',
@@ -1347,7 +1427,7 @@ export default function App() {
     if (!window.confirm(`مشتری «${customer.name}» ${label} شود؟${customer.isActive ? ' مشتری غیرفعال سفارش تازه نمی‌گیرد.' : ''}`)) return
     setError('')
     try {
-      const response = await fetch(`/api/v1/customers/${customer.id}/${action}`, { method: 'POST' })
+      const response = await apiFetch(`/api/v1/customers/${customer.id}/${action}`, { method: 'POST' })
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error || `${label}‌کردن مشتری انجام نشد.`)
       await loadCustomers()
@@ -1360,7 +1440,7 @@ export default function App() {
     if (!window.confirm(`مشتری «${customer.name}» حذف شود؟ مشتری دارای سابقه سفارش/فاکتور حذف نمی‌شود و باید غیرفعال شود.`)) return
     setError('')
     try {
-      const response = await fetch(`/api/v1/customers/${customer.id}`, { method: 'DELETE' })
+      const response = await apiFetch(`/api/v1/customers/${customer.id}`, { method: 'DELETE' })
       if (!response.ok) {
         const body = await response.json().catch(() => null)
         throw new Error(body?.error || 'حذف مشتری انجام نشد.')
@@ -1396,7 +1476,7 @@ export default function App() {
     if (!editingPriceListId && !priceListCreateKey.current)
       priceListCreateKey.current = newIdempotencyKey('price-list')
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         editingPriceListId ? `/api/v1/price-lists/${editingPriceListId}` : '/api/v1/price-lists',
         {
           method: editingPriceListId ? 'PUT' : 'POST',
@@ -1427,7 +1507,7 @@ export default function App() {
     if (!window.confirm(`لیست قیمت «${list.name}» و ردیف‌هایش حذف شود؟ لیست منتسب به مشتری حذف نمی‌شود و باید غیرفعال شود.`)) return
     setError('')
     try {
-      const response = await fetch(`/api/v1/price-lists/${list.id}`, { method: 'DELETE' })
+      const response = await apiFetch(`/api/v1/price-lists/${list.id}`, { method: 'DELETE' })
       if (!response.ok) {
         const body = await response.json().catch(() => null)
         throw new Error(body?.error || 'حذف لیست قیمت انجام نشد.')
@@ -1449,7 +1529,7 @@ export default function App() {
     setPriceItemSaving(true)
     setError('')
     try {
-      const response = await fetch(`/api/v1/price-lists/${selectedPriceListId}/items`, {
+      const response = await apiFetch(`/api/v1/price-lists/${selectedPriceListId}/items`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           productId: Number(priceItemProductId), unitPrice,
@@ -1471,7 +1551,7 @@ export default function App() {
     if (!window.confirm(`ردیف قیمت «${item.productName || item.productCode}» از این لیست حذف شود؟ قیمت سفارش‌های قبلی عکس‌برداری شده و عوض نمی‌شود.`)) return
     setError('')
     try {
-      const response = await fetch(`/api/v1/price-lists/${item.priceListId}/items/${item.id}`, { method: 'DELETE' })
+      const response = await apiFetch(`/api/v1/price-lists/${item.priceListId}/items/${item.id}`, { method: 'DELETE' })
       if (!response.ok) {
         const body = await response.json().catch(() => null)
         throw new Error(body?.error || 'حذف ردیف قیمت انجام نشد.')
@@ -1494,11 +1574,11 @@ export default function App() {
     if (orderStatusFilter) params.set('status', orderStatusFilter)
     if (orderNeedsFilter) params.set('needsReReservation', 'true')
     const [orderResponse, customerResponse, productResponse, warehouseResponse, balanceResponse] = await Promise.all([
-      fetch(`/api/v1/orders?${params.toString()}`),
-      fetch('/api/v1/customers?pageSize=500'),
-      fetch('/api/v1/products'),
-      fetch('/api/v1/warehouses'),
-      fetch('/api/v1/inventory/balances'),
+      apiFetch(`/api/v1/orders?${params.toString()}`),
+      apiFetch('/api/v1/customers?pageSize=500'),
+      apiFetch('/api/v1/products'),
+      apiFetch('/api/v1/warehouses'),
+      apiFetch('/api/v1/inventory/balances'),
     ])
     const orderBody = await orderResponse.json().catch(() => null)
     if (!orderResponse.ok) throw new Error(orderBody?.error || 'دریافت فهرست سفارش‌ها ناموفق بود.')
@@ -1528,7 +1608,7 @@ export default function App() {
   async function refreshLinePrice(index: number, customerId: string, productId: string) {
     if (!customerId || !productId) return
     try {
-      const response = await fetch(`/api/v1/customers/${customerId}/prices/${productId}`)
+      const response = await apiFetch(`/api/v1/customers/${customerId}/prices/${productId}`)
       const body = await response.json().catch(() => null)
       if (!response.ok || !body) return
       setOrderLinesForm(previous => previous.map((line, i) => i === index
@@ -1608,7 +1688,7 @@ export default function App() {
     if (!editingOrderId && !orderCreateKey.current)
       orderCreateKey.current = newIdempotencyKey('order')
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         editingOrderId ? `/api/v1/orders/${editingOrderId}` : '/api/v1/orders',
         {
           method: editingOrderId ? 'PUT' : 'POST',
@@ -1651,7 +1731,7 @@ export default function App() {
     if (!window.confirm(`سفارش ${order.orderNumber} با جمع ${money(order.grandTotal)} تومان تأیید و موجودی آن رزرو شود؟`)) return
     setOrderActionId(order.id); setError('')
     const key = orderActionKey(order.id, 'confirm')
-    const send = (extra: Record<string, unknown>) => fetch(`/api/v1/orders/${order.id}/confirm`, {
+    const send = (extra: Record<string, unknown>) => apiFetch(`/api/v1/orders/${order.id}/confirm`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify(extra),
@@ -1672,7 +1752,8 @@ export default function App() {
           if (!reason) { setError(body.error); return }
           extra.discountApproved = true; extra.discountApprovalReason = reason
         }
-        extra.approvedBy = window.prompt('نام تأییدکننده (مدیر):') || null
+        // تأییدکننده از توکن کاربر واردشده گرفته می‌شود (فاز B)؛ نام
+        // دستی پذیرفته نمی‌شود و تأییدکننده نمی‌تواند همان درخواست‌کننده باشد.
         response = await send(extra)
         body = await response.json().catch(() => null)
       }
@@ -1695,7 +1776,7 @@ export default function App() {
     if (!reason) return
     setOrderActionId(order.id); setError('')
     try {
-      const response = await fetch(`/api/v1/orders/${order.id}/cancel`, {
+      const response = await apiFetch(`/api/v1/orders/${order.id}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderActionKey(order.id, 'cancel') },
         body: JSON.stringify({ reason }),
@@ -1714,7 +1795,7 @@ export default function App() {
     if (!window.confirm(`برای سفارش ${order.orderNumber} رزرو موجودی تازه ثبت شود؟`)) return
     setOrderActionId(order.id); setError('')
     try {
-      const response = await fetch(`/api/v1/orders/${order.id}/re-reserve`, {
+      const response = await apiFetch(`/api/v1/orders/${order.id}/re-reserve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderActionKey(order.id, 're-reserve') },
         body: JSON.stringify({}),
@@ -1739,8 +1820,8 @@ export default function App() {
   async function loadOrderDocuments(orderId: number) {
     try {
       const [docsResponse, timelineResponse] = await Promise.all([
-        fetch(`/api/v1/orders/${orderId}/documents`),
-        fetch(`/api/v1/orders/${orderId}/timeline`),
+        apiFetch(`/api/v1/orders/${orderId}/documents`),
+        apiFetch(`/api/v1/orders/${orderId}/timeline`),
       ])
       if (docsResponse.ok) setOrderDocuments(await docsResponse.json())
       if (timelineResponse.ok)
@@ -1782,7 +1863,7 @@ export default function App() {
   ) {
     setOrderActionId(order.id); setError('')
     try {
-      const response = await fetch(`/api/v1/orders/${order.id}/${action}`, {
+      const response = await apiFetch(`/api/v1/orders/${order.id}/${action}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1856,10 +1937,10 @@ export default function App() {
     if (invoiceOverdueOnly) params.set('overdueOnly', 'true')
     const [invoiceResponse, paymentResponse, returnResponse, customerResponse] =
       await Promise.all([
-        fetch(`/api/v1/invoices?${params.toString()}`),
-        fetch('/api/v1/payments?includeReversed=true'),
-        fetch('/api/v1/returns'),
-        fetch('/api/v1/customers?pageSize=500'),
+        apiFetch(`/api/v1/invoices?${params.toString()}`),
+        apiFetch('/api/v1/payments?includeReversed=true'),
+        apiFetch('/api/v1/returns'),
+        apiFetch('/api/v1/customers?pageSize=500'),
       ])
     const invoiceBody = await invoiceResponse.json().catch(() => null)
     if (!invoiceResponse.ok)
@@ -1892,7 +1973,7 @@ export default function App() {
     if (!window.confirm('بستانکاری به مقدار پذیرفته‌شده صادر و روی فاکتورهای باز مشتری اعمال شود؟ کالا در قرنطینه می‌ماند.')) return
     setFinanceActionId(salesReturn.id); setError('')
     try {
-      const response = await fetch(`/api/v1/returns/${salesReturn.id}/approve`, {
+      const response = await apiFetch(`/api/v1/returns/${salesReturn.id}/approve`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1917,7 +1998,7 @@ export default function App() {
     if (!reason) return
     setFinanceActionId(payment.id); setError('')
     try {
-      const response = await fetch(`/api/v1/payments/${payment.id}/reverse`, {
+      const response = await apiFetch(`/api/v1/payments/${payment.id}/reverse`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1959,7 +2040,7 @@ export default function App() {
     if (!paymentCreateKey.current)
       paymentCreateKey.current = newIdempotencyKey('payment')
     try {
-      const response = await fetch('/api/v1/payments', {
+      const response = await apiFetch('/api/v1/payments', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1989,7 +2070,7 @@ export default function App() {
     setStatement(null)
     if (!customerId) return
     try {
-      const response = await fetch(`/api/v1/customers/${customerId}/statement`)
+      const response = await apiFetch(`/api/v1/customers/${customerId}/statement`)
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error || 'دریافت صورتحساب مشتری ناموفق بود.')
       setStatement(body as CustomerStatement)
@@ -1998,8 +2079,37 @@ export default function App() {
     }
   }
 
+  if (!authChecked) {
+    return (
+      <div className="auth-shell" dir="rtl">
+        <div className="auth-card"><h1>حاسب</h1><p>در حال بررسی نشست…</p></div>
+      </div>
+    )
+  }
+  if (!authUser) {
+    return (
+      <>
+        {toast && <div className="toast" role="alert">{toast}</div>}
+        <LoginScreen onLoggedIn={user => { setToast(''); setAuthUser(user) }} />
+      </>
+    )
+  }
+  if (authUser.mustChangePassword) {
+    return (
+      <ChangePasswordScreen
+        user={authUser}
+        onChanged={user => {
+          setAuthUser(user)
+          setToast('رمز عبور شما عوض شد؛ خوش آمدید.')
+        }}
+        onLogout={handleLogout}
+      />
+    )
+  }
+
   return (
     <div className="app-shell" dir="rtl">
+      {toast && <div className="toast" role="alert">{toast}</div>}
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">ح</div>
@@ -2011,45 +2121,43 @@ export default function App() {
 
         <div className="nav-caption">مدیریت کسب‌وکار</div>
         <nav className="navigation">
-          <div className="nav-item"><span>▦</span> نمای کلی</div>
-          <button className={`nav-item ${activePage === 'orders' ? 'selected' : ''}`} onClick={() => { setActivePage('orders'); setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>↗</span> فروش و سفارش‌ها</button>
-          <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>
-          <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>
-          <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>
-          <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([loadProducts(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>
-          <div className="nav-item"><span>⇄</span> تأمین‌کنندگان</div>
-          <div className="nav-item"><span>◫</span> گزارش‌ها</div>
+          {can('orders.view') && <button className={`nav-item ${activePage === 'orders' ? 'selected' : ''}`} onClick={() => { setActivePage('orders'); setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>↗</span> فروش و سفارش‌ها</button>}
+          {can('products.view') && <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>}
+          {can('inventory.view') && <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>}
+          {can('invoices.view') && <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>}
+          {can('customers.view') && <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([can('products.view') ? loadProducts() : Promise.resolve(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>}
+          {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="user-avatar">م</div>
+          <div className="user-avatar">{authUser.displayName.slice(0, 1)}</div>
           <div className="user-info">
-            <strong>مدیر سیستم</strong>
-            <span>دسترسی کامل</span>
+            <strong>{authUser.displayName}</strong>
+            <span>{authUser.roles.map(r => r.name).join('، ') || authUser.username}</span>
           </div>
-          <span className="user-dots">•••</span>
+          <button className="logout-button" onClick={handleLogout}>خروج</button>
         </div>
       </aside>
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'products' ? <section className="page-content">
+        {activePage === 'admin' ? <AdminPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>
               <h1>کالاها و محصولات</h1>
               <p>اطلاعات کالاها، قیمت‌ها و وضعیت فعال بودن محصولات را مدیریت کنید.</p>
             </div>
-            <button className="primary-button" onClick={openCreate}>
+            {can('products.create') && <button className="primary-button" onClick={openCreate}>
               <span>＋</span> افزودن کالای جدید
-            </button>
+            </button>}
           </div>
 
           <section className="stats-grid">
@@ -2113,7 +2221,7 @@ export default function App() {
                         <div className="empty-icon">▤</div>
                         <strong>{search ? 'نتیجه‌ای پیدا نشد' : 'هنوز کالایی ثبت نشده است'}</strong>
                         <span>{search ? 'عبارت جست‌وجو را تغییر دهید.' : 'برای شروع، اولین کالا را ثبت کنید.'}</span>
-                        {!search && <button className="text-button" onClick={openCreate}>افزودن اولین کالا</button>}
+                        {!search && can('products.create') && <button className="text-button" onClick={openCreate}>افزودن اولین کالا</button>}
                       </td>
                     </tr>
                   ) : filteredProducts.map((product) => (
@@ -2130,8 +2238,8 @@ export default function App() {
                       </td>
                       <td>
                         <div className="row-actions">
-                          <button title="ویرایش" onClick={() => openEdit(product)}>✎</button>
-                          <button title="حذف" className="delete-action" onClick={() => deleteProduct(product)}>⌫</button>
+                          {can('products.update') && <button title="ویرایش" onClick={() => openEdit(product)}>✎</button>}
+                          {can('products.delete') && <button title="حذف" className="delete-action" onClick={() => deleteProduct(product)}>⌫</button>}
                         </div>
                       </td>
                     </tr>
@@ -2151,9 +2259,9 @@ export default function App() {
               <h1>سفارش‌های فروش</h1>
               <p>پیش‌نویس با عکس‌برداری قیمت، تأیید با کنترل سقف اعتبار و تخفیف (سقف بدون تأیید مدیر {money(salesMaxDiscount)}٪) و رزرو FEFO موجودی. نرخ مالیات {money(salesTaxRate)}٪ در سفارش عکس‌برداری می‌شود.</p>
             </div>
-            <button className="primary-button" onClick={openCreateOrder}>
+            {can('orders.create') && <button className="primary-button" onClick={openCreateOrder}>
               <span>＋</span> سفارش جدید
-            </button>
+            </button>}
           </div>
 
           <section className="stats-grid">
@@ -2214,7 +2322,7 @@ export default function App() {
                         <div className="empty-icon">↗</div>
                         <strong>{orderSearch || orderStatusFilter || orderNeedsFilter ? 'نتیجه‌ای پیدا نشد' : 'هنوز سفارشی ثبت نشده است'}</strong>
                         <span>{orderSearch || orderStatusFilter || orderNeedsFilter ? 'عبارت جست‌وجو یا فیلتر را تغییر دهید و ↻ را بزنید.' : 'برای شروع چرخه‌ی فروش، اولین سفارش را ثبت کنید.'}</span>
-                        {!orderSearch && !orderStatusFilter && !orderNeedsFilter && <button className="text-button" onClick={openCreateOrder}>ثبت اولین سفارش</button>}
+                        {!orderSearch && !orderStatusFilter && !orderNeedsFilter && can('orders.create') && <button className="text-button" onClick={openCreateOrder}>ثبت اولین سفارش</button>}
                       </td>
                     </tr>
                   ) : orders.map((order) => (
@@ -2235,10 +2343,10 @@ export default function App() {
                       <td>
                         <div className="row-actions">
                           <button title="جزئیات" onClick={() => selectOrder(order)}>◫</button>
-                          {order.status === 'Draft' && <button title="ویرایش پیش‌نویس" onClick={() => openEditOrder(order)}>✎</button>}
-                          {order.status === 'Draft' && <button title="تأیید و رزرو" disabled={orderActionId === order.id} onClick={() => confirmOrder(order)}>✓</button>}
-                          {order.status === 'Confirmed' && <button title="رزرو مجدد" disabled={orderActionId === order.id} onClick={() => reReserveOrder(order)}>↻</button>}
-                          {['Draft', 'Confirmed', 'Reserved'].includes(order.status) && <button title="لغو سفارش" className="delete-action" disabled={orderActionId === order.id} onClick={() => cancelOrder(order)}>⌫</button>}
+                          {order.status === 'Draft' && can('orders.update') && <button title="ویرایش پیش‌نویس" onClick={() => openEditOrder(order)}>✎</button>}
+                          {order.status === 'Draft' && can('orders.confirm') && <button title="تأیید و رزرو" disabled={orderActionId === order.id} onClick={() => confirmOrder(order)}>✓</button>}
+                          {order.status === 'Confirmed' && can('orders.re-reserve') && <button title="رزرو مجدد" disabled={orderActionId === order.id} onClick={() => reReserveOrder(order)}>↻</button>}
+                          {['Draft', 'Confirmed', 'Reserved'].includes(order.status) && can('orders.cancel') && <button title="لغو سفارش" className="delete-action" disabled={orderActionId === order.id} onClick={() => cancelOrder(order)}>⌫</button>}
                         </div>
                       </td>
                     </tr>
@@ -2265,23 +2373,28 @@ export default function App() {
                   </span>
                 </div>
                 <div className="table-actions">
-                  {selectedOrder.status === 'Draft' && <button className="secondary-button" onClick={() => openEditOrder(selectedOrder)}>ویرایش پیش‌نویس</button>}
-                  {selectedOrder.status === 'Draft' && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => confirmOrder(selectedOrder)}>تأیید و رزرو موجودی</button>}
-                  {selectedOrder.status === 'Confirmed' && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => reReserveOrder(selectedOrder)}>رزرو مجدد</button>}
-                  {['Draft', 'Confirmed', 'Reserved'].includes(selectedOrder.status) && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => cancelOrder(selectedOrder)}>لغو سفارش</button>}
+                  {selectedOrder.status === 'Draft' && can('orders.update') && <button className="secondary-button" onClick={() => openEditOrder(selectedOrder)}>ویرایش پیش‌نویس</button>}
+                  {selectedOrder.status === 'Draft' && can('orders.confirm') && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => confirmOrder(selectedOrder)}>تأیید و رزرو موجودی</button>}
+                  {selectedOrder.status === 'Confirmed' && can('orders.re-reserve') && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => reReserveOrder(selectedOrder)}>رزرو مجدد</button>}
+                  {['Draft', 'Confirmed', 'Reserved'].includes(selectedOrder.status) && can('orders.cancel') && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => cancelOrder(selectedOrder)}>لغو سفارش</button>}
                   {['Reserved', 'Loaded', 'PartiallyDelivered'].includes(selectedOrder.status)
                     && selectedOrder.lines.some(l => (l.remainingToLoadQuantity ?? 0) > 0)
+                    && can('orders.load')
                     && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => loadOrderGoods(selectedOrder)}>بارگیری</button>}
                   {['Loaded', 'PartiallyDelivered'].includes(selectedOrder.status)
                     && selectedOrder.lines.some(l => (l.loadedUndeliveredQuantity ?? 0) > 0)
+                    && can('orders.deliver')
                     && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => deliverOrderGoods(selectedOrder)}>تحویل و صدور فاکتور</button>}
                   {['PartiallyDelivered', 'Delivered', 'Completed'].includes(selectedOrder.status)
                     && selectedOrder.lines.some(l => (l.returnableQuantity ?? 0) > 0)
+                    && can('orders.returns.create')
                     && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => returnOrderGoods(selectedOrder)}>ثبت مرجوعی</button>}
                   {['Loaded', 'PartiallyDelivered', 'Delivered'].includes(selectedOrder.status)
+                    && can('orders.complete')
                     && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => completeOrder(selectedOrder)}>تکمیل سفارش</button>}
                   {(selectedOrder.status === 'Loaded' || selectedOrder.status === 'PartiallyDelivered')
                     && selectedOrder.needsReReservation
+                    && can('orders.re-reserve')
                     && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => reReserveOrder(selectedOrder)}>رزرو مجدد باقی‌مانده</button>}
                 </div>
               </div>
@@ -2588,9 +2701,9 @@ export default function App() {
                 <input aria-label="مرجع دریافت" value={paymentReference}
                   onChange={(e) => setPaymentReference(e.target.value)}
                   placeholder="مرجع (شماره چک/پیگیری)" />
-                <button className="primary-button" type="submit" disabled={paymentSaving}>
+                {can('payments.create') && <button className="primary-button" type="submit" disabled={paymentSaving}>
                   ثبت دریافت
-                </button>
+                </button>}
               </div>
               {paymentCustomerId && (
                 <div className="table-wrap">
@@ -2661,7 +2774,7 @@ export default function App() {
                         : <span className="status status-active"><i /> معتبر</span>}</td>
                       <td>
                         <div className="row-actions">
-                          {!payment.isReversed && (
+                          {!payment.isReversed && can('payments.reverse') && (
                             <button title="برگشت دریافت" className="delete-action"
                               disabled={financeActionId === payment.id}
                               onClick={() => reversePayment(payment)}>⌫</button>
@@ -2705,7 +2818,7 @@ export default function App() {
                         : '—'}</td>
                       <td>
                         <div className="row-actions">
-                          {salesReturn.status === 'Received' && (
+                          {salesReturn.status === 'Received' && can('returns.approve') && (
                             <button title="تأیید بررسی و صدور بستانکاری"
                               disabled={financeActionId === salesReturn.id}
                               onClick={() => approveReturn(salesReturn)}>✓</button>
@@ -2788,9 +2901,9 @@ export default function App() {
               <h1>مشتریان و لیست قیمت</h1>
               <p>مشتری، سقف اعتبار، مهلت پرداخت و قیمت توافقی هر مشتری را مدیریت کنید. قیمت فروش از لیست مشتری، بعد لیست پیش‌فرض و در پایان قیمت پایه‌ی کالا می‌آید.</p>
             </div>
-            <button className="primary-button" onClick={openCreateCustomer}>
+            {can('customers.create') && <button className="primary-button" onClick={openCreateCustomer}>
               <span>＋</span> افزودن مشتری جدید
-            </button>
+            </button>}
           </div>
 
           <section className="stats-grid">
@@ -2847,7 +2960,7 @@ export default function App() {
                         <div className="empty-icon">♧</div>
                         <strong>{customerSearch || customerActiveFilter ? 'نتیجه‌ای پیدا نشد' : 'هنوز مشتری‌ای ثبت نشده است'}</strong>
                         <span>{customerSearch || customerActiveFilter ? 'عبارت جست‌وجو یا فیلتر را تغییر دهید و ↻ را بزنید.' : 'برای شروع چرخه‌ی سفارش، اولین مشتری را ثبت کنید.'}</span>
-                        {!customerSearch && !customerActiveFilter && <button className="text-button" onClick={openCreateCustomer}>افزودن اولین مشتری</button>}
+                        {!customerSearch && !customerActiveFilter && can('customers.create') && <button className="text-button" onClick={openCreateCustomer}>افزودن اولین مشتری</button>}
                       </td>
                     </tr>
                   ) : customers.map((customer) => (
@@ -2867,9 +2980,9 @@ export default function App() {
                       </td>
                       <td>
                         <div className="row-actions">
-                          <button title="ویرایش" onClick={() => openEditCustomer(customer)}>✎</button>
-                          <button title={customer.isActive ? 'غیرفعال‌کردن' : 'فعال‌کردن'} onClick={() => toggleCustomerActive(customer)}>{customer.isActive ? '⊘' : '✓'}</button>
-                          <button title="حذف" className="delete-action" onClick={() => deleteCustomer(customer)}>⌫</button>
+                          {can('customers.update') && <button title="ویرایش" onClick={() => openEditCustomer(customer)}>✎</button>}
+                          {can('customers.activate') && <button title={customer.isActive ? 'غیرفعال‌کردن' : 'فعال‌کردن'} onClick={() => toggleCustomerActive(customer)}>{customer.isActive ? '⊘' : '✓'}</button>}
+                          {can('customers.delete') && <button title="حذف" className="delete-action" onClick={() => deleteCustomer(customer)}>⌫</button>}
                         </div>
                       </td>
                     </tr>
@@ -2890,7 +3003,7 @@ export default function App() {
                 <span>حداکثر یک لیست پیش‌فرض فعال وجود دارد؛ لیست منتسب به مشتری حذف نمی‌شود، فقط غیرفعال می‌شود.</span>
               </div>
               <div className="table-actions">
-                <button className="primary-button" onClick={openCreatePriceList}><span>＋</span> لیست قیمت جدید</button>
+                {can('price-lists.manage') && <button className="primary-button" onClick={openCreatePriceList}><span>＋</span> لیست قیمت جدید</button>}
               </div>
             </div>
             <div className="table-wrap">
@@ -2916,8 +3029,8 @@ export default function App() {
                       <td>
                         <div className="row-actions">
                           <button title="ردیف‌های قیمت" onClick={() => { setSelectedPriceListId(String(list.id)); loadPriceItems(list.id).catch((err: Error) => setError(err.message)) }}>▤</button>
-                          <button title="ویرایش" onClick={() => openEditPriceList(list)}>✎</button>
-                          <button title="حذف" className="delete-action" onClick={() => deletePriceList(list)}>⌫</button>
+                          {can('price-lists.manage') && <button title="ویرایش" onClick={() => openEditPriceList(list)}>✎</button>}
+                          {can('price-lists.manage') && <button title="حذف" className="delete-action" onClick={() => deletePriceList(list)}>⌫</button>}
                         </div>
                       </td>
                     </tr>
@@ -2983,7 +3096,7 @@ export default function App() {
                         : 'همیشه'}</td>
                       <td>
                         <div className="row-actions">
-                          <button title="حذف ردیف" className="delete-action" onClick={() => deletePriceItem(item)}>⌫</button>
+                          {can('price-lists.manage') && <button title="حذف ردیف" className="delete-action" onClick={() => deletePriceItem(item)}>⌫</button>}
                         </div>
                       </td>
                     </tr>
@@ -3024,7 +3137,7 @@ export default function App() {
             {receiptProduct?.trackExpiry && <label>تاریخ انقضا *<input required type="date" value={receiptExpiryDate} onChange={e=>setReceiptExpiryDate(e.target.value)} /></label>}
             <label>هزینه واحد (تومان)<input type="number" min="0" step="0.01" value={receiptUnitCost} onChange={e=>setReceiptUnitCost(e.target.value)} placeholder="اختیاری" /></label>
             <label>شرح<input maxLength={500} value={receiptDescription} onChange={e=>setReceiptDescription(e.target.value)} placeholder="اختیاری؛ برای کالای منقضی به قرنطینه الزامی" /></label>
-            <button className="primary-button" disabled={receiptSaving || products.filter(p=>p.isActive).length===0}>{receiptSaving ? 'در حال ثبت…' : 'ثبت رسید'}</button>
+            {can('inventory.receive') && <button className="primary-button" disabled={receiptSaving || products.filter(p=>p.isActive).length===0}>{receiptSaving ? 'در حال ثبت…' : 'ثبت رسید'}</button>}
           </form>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>ثبت ورود / خروج</h2><span>ثبت گردش، موجودی را به‌روزرسانی می‌کند.</span></div></div>
@@ -3035,11 +3148,11 @@ export default function App() {
             <label>مقدار<input required type="number" min="0.001" step="0.001" value={movementQuantity} onChange={e=>setMovementQuantity(e.target.value)} /></label>
             <label>شرح<input maxLength={500} value={movementDescription} onChange={e=>setMovementDescription(e.target.value)} placeholder="اختیاری" /></label>
             {movementType === 'out' && fefoPreview(movementFefo, movementFefoLoading, movementFefoError)}
-            <button className="secondary-button" type="button" onClick={()=>{setMovementProductId('');setMovementType('in');setMovementQuantity('');setMovementDescription('');setError('')}}>پاک‌کردن فرم</button><button className="primary-button" disabled={movementSaving || products.filter(p=>p.isActive).length===0}>{movementSaving ? 'در حال ثبت…' : 'ثبت گردش'}</button>
+            <button className="secondary-button" type="button" onClick={()=>{setMovementProductId('');setMovementType('in');setMovementQuantity('');setMovementDescription('');setError('')}}>پاک‌کردن فرم</button>{can('inventory.adjust') && <button className="primary-button" disabled={movementSaving || products.filter(p=>p.isActive).length===0}>{movementSaving ? 'در حال ثبت…' : 'ثبت گردش'}</button>}
           </form>
         </section>
         <section className="table-card" id="inventory-status"><div className="table-heading"><div><h2>وضعیت موجودی</h2><span>{money(visibleInventory.length)} قلم نمایش داده می‌شود</span></div><div className="table-actions"><input aria-label="جست‌وجوی موجودی" placeholder="جست‌وجوی کد یا نام کالا" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)}/><label className="low-stock-filter"><input type="checkbox" checked={onlyLowStock} onChange={e=>setOnlyLowStock(e.target.checked)}/> فقط کمبودها</label><select aria-label="مرتب‌سازی موجودی" value={inventorySort} onChange={e=>setInventorySort(e.target.value as 'name'|'quantity')}><option value="name">مرتب‌سازی نام</option><option value="quantity">کمترین موجودی</option></select><button className="refresh-button" onClick={()=>{setLoading(true);loadInventory().catch((err:Error)=>setError(err.message)).finally(()=>setLoading(false))}}>↻</button></div></div>
-          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={10} className="empty-state">در حال دریافت…</td></tr> : visibleInventory.length === 0 ? <tr><td colSpan={10} className="empty-state">موردی با این فیلتر پیدا نشد.</td></tr> : visibleInventory.map(row=><tr key={row.productId} className={highlight.productId === row.productId ? 'row-highlight' : ''}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.reservedQuantity)}</td><td>{money(row.availableQuantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/><button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button></div></td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={10} className="empty-state">در حال دریافت…</td></tr> : visibleInventory.length === 0 ? <tr><td colSpan={10} className="empty-state">موردی با این فیلتر پیدا نشد.</td></tr> : visibleInventory.map(row=><tr key={row.productId} className={highlight.productId === row.productId ? 'row-highlight' : ''}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.reservedQuantity)}</td><td>{money(row.availableQuantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/>{can('inventory.minimum.update') && <button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button>}</div></td></tr>)}</tbody></table></div>
         </section>
         <section className="table-card" id="batch-inventory"><div className="table-heading"><div><h2>موجودی به تفکیک بچ</h2><span>مانده هر بچ در هر انبار به ترتیب FEFO (نزدیک‌ترین انقضا اول)؛ بچ نزدیک انقضا با هشدار و بچ منقضی غیرقابل فروش است.</span></div><div className="table-actions"><label className="low-stock-filter"><input type="checkbox" checked={onlyExpiryBalances} onChange={e=>setOnlyExpiryBalances(e.target.checked)}/> فقط نزدیک انقضا / منقضی</label><select aria-label="فیلتر انبار" value={warehouseFilter} onChange={e=>setWarehouseFilter(e.target.value)}><option value="">همه انبارها</option>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></div></div>
           {(() => { const daysOf = (b: Balance) => b.expiryDate ? Math.ceil((new Date(b.expiryDate).getTime() - new Date(new Date().toDateString()).getTime()) / 86400000) : null; const visible = balances.filter(b=>!warehouseFilter || b.warehouseId===Number(warehouseFilter)).filter(b=>{ if (!onlyExpiryBalances) return true; const days = daysOf(b); return b.quantity > 0 && days !== null && days <= nearExpiryAlertDays }).sort((a, b) => { const da = daysOf(a); const db = daysOf(b); if (da === null && db === null) return a.productName.localeCompare(b.productName, 'fa'); if (da === null) return 1; if (db === null) return -1; return da - db }); return <div className="table-wrap"><table><thead><tr><th>انبار</th><th>کالا</th><th>کد بچ</th><th>تاریخ تولید</th><th>تاریخ انقضا</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>وضعیت</th></tr></thead><tbody>{visible.length===0 ? <tr><td colSpan={9} className="empty-state">{onlyExpiryBalances ? 'بچ نزدیک انقضا یا منقضی با موجودی وجود ندارد.' : 'مانده‌ای برای نمایش وجود ندارد.'}</td></tr> : visible.map(b=>{ const days = daysOf(b); const expired = days !== null && days < 0; const near = days !== null && days >= 0 && days <= nearExpiryAlertDays; return <tr key={b.id} className={highlight.balanceKey === `${b.warehouseId}:${b.productId}:${b.stockBatchId}` ? 'row-highlight' : ''}><td>{b.warehouseName}</td><td className="product-name">{b.productCode} — {b.productName}</td><td>{b.isLegacyBatch ? 'قدیمی' : b.batchCode}{b.isReturnBatch ? ' (مرجوعی)' : ''}</td><td>{b.productionDate ? new Date(b.productionDate).toLocaleDateString('fa-IR') : '—'}</td><td>{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString('fa-IR') : '—'}{days !== null ? <><br/><small>{expired ? `${money(-days)} روز از انقضا گذشته` : `${money(days)} روز مانده`}</small></> : null}</td><td>{money(b.quantity)} {b.unit}</td><td>{money(b.reservedQuantity)}</td><td>{money(expired ? 0 : b.availableQuantity)} {b.unit}</td><td>{b.warehouseType === 'Quarantine' && <span className="status status-inactive"><i/>قرنطینه — غیرقابل فروش</span>}{b.warehouseType === 'Transit' && <span className="status status-inactive"><i/>در راه — غیرقابل فروش</span>}{expired ? <span className="severity-badge severity-critical">منقضی</span> : near && b.quantity > 0 ? <span className="severity-badge severity-warning">نزدیک انقضا ({money(days ?? 0)} روز)</span> : b.warehouseType === 'Main' ? <span className="status status-active"><i/>سالم</span> : null}</td></tr> })}</tbody></table></div> })()}
@@ -3052,9 +3165,9 @@ export default function App() {
             <label>واحد<select value={reservationUnit} onChange={e=>setReservationUnit(e.target.value)}><option value="">{reservationProduct ? reservationProduct.unit : 'واحد پایه'}</option>{(reservationProduct?.unitConversions ?? []).map(c=><option key={c.unitName} value={c.unitName}>{c.unitName} (هر واحد {money(c.factorToBase)} {reservationProduct?.unit})</option>)}</select></label>
             <label>شماره سفارش (اختیاری)<input type="number" min="1" step="1" value={reservationReference} onChange={e=>setReservationReference(e.target.value)} placeholder="جای‌نگهدارنده تا ساخت ماژول سفارش" /></label>
             {fefoPreview(reservationFefo, reservationFefoLoading, reservationFefoError)}
-            <button className="primary-button" disabled={reservationSaving || products.filter(p=>p.isActive).length===0}>{reservationSaving ? 'در حال ثبت…' : 'ثبت رزرو'}</button>
+            {can('reservations.create') && <button className="primary-button" disabled={reservationSaving || products.filter(p=>p.isActive).length===0}>{reservationSaving ? 'در حال ثبت…' : 'ثبت رزرو'}</button>}
           </form>
-          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>انبار</th><th>سند مرجع</th><th>وضعیت</th><th>مهلت</th><th>تخصیص بچ‌ها</th><th>عملیات</th></tr></thead><tbody>{reservations.length===0 ? <tr><td colSpan={7} className="empty-state">رزروی ثبت نشده است.</td></tr> : reservations.map(r=><tr key={r.id} className={highlight.reservationId === r.id ? 'row-highlight' : ''}><td>{money(r.id)}</td><td>{r.warehouseName || '—'}</td><td>{r.referenceId ? `${r.referenceType || 'سند'} ${money(r.referenceId)}` : '—'}</td><td><span className={`status ${r.status==='Active' || r.status==='PartiallyConsumed' ? 'status-active' : 'status-inactive'}`}><i/>{r.statusLabel}</span></td><td>{reservationExpiryLabel(r)}<br/><small>{new Date(r.expiresAt).toLocaleString('fa-IR')}</small></td><td>{r.allocations.map(a=><div key={a.id}>{a.productCode} — {a.productName} / بچ {a.batchCode || '—'}{a.expiryDate ? ` (انقضا ${new Date(a.expiryDate).toLocaleDateString('fa-IR')})` : ''}: باقی‌مانده {money(a.remainingQuantity)} از {money(a.quantity)} {a.unit || ''}</div>)}</td><td>{(r.status==='Active' || r.status==='PartiallyConsumed') ? <div className="minimum-editor"><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'consume')}>مصرف و خروج</button><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'release')}>آزادسازی</button></div> : '—'}</td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>انبار</th><th>سند مرجع</th><th>وضعیت</th><th>مهلت</th><th>تخصیص بچ‌ها</th><th>عملیات</th></tr></thead><tbody>{reservations.length===0 ? <tr><td colSpan={7} className="empty-state">رزروی ثبت نشده است.</td></tr> : reservations.map(r=><tr key={r.id} className={highlight.reservationId === r.id ? 'row-highlight' : ''}><td>{money(r.id)}</td><td>{r.warehouseName || '—'}</td><td>{r.referenceId ? `${r.referenceType || 'سند'} ${money(r.referenceId)}` : '—'}</td><td><span className={`status ${r.status==='Active' || r.status==='PartiallyConsumed' ? 'status-active' : 'status-inactive'}`}><i/>{r.statusLabel}</span></td><td>{reservationExpiryLabel(r)}<br/><small>{new Date(r.expiresAt).toLocaleString('fa-IR')}</small></td><td>{r.allocations.map(a=><div key={a.id}>{a.productCode} — {a.productName} / بچ {a.batchCode || '—'}{a.expiryDate ? ` (انقضا ${new Date(a.expiryDate).toLocaleDateString('fa-IR')})` : ''}: باقی‌مانده {money(a.remainingQuantity)} از {money(a.quantity)} {a.unit || ''}</div>)}</td><td>{(r.status==='Active' || r.status==='PartiallyConsumed') ? <div className="minimum-editor">{can('reservations.consume') && <button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'consume')}>مصرف و خروج</button>}{can('reservations.release') && <button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'release')}>آزادسازی</button>}</div> : '—'}</td></tr>)}</tbody></table></div>
         </section>
         
         <section className="table-card" id="transfers"><div className="table-heading"><div><h2>انتقال بین انبارها</h2><span>انتقال دومرحله‌ای است: ارسال، موجودی را به انبار در راه می‌برد و رسید در مقصد آن را وارد انبار مقصد می‌کند. رسید جزئی ممکن است و باقی‌مانده در راه می‌ماند؛ لغو فقط پیش از رسید ممکن است و موجودی را به مبدأ برمی‌گرداند. موجودی رزروشده قابل انتقال نیست.</span></div></div>
@@ -3062,7 +3175,7 @@ export default function App() {
             <label>کد انبار جدید<input maxLength={30} value={warehouseCode} onChange={e=>setWarehouseCode(e.target.value)} placeholder="مثلاً BRANCH2" /></label>
             <label>نام انبار جدید<input maxLength={200} value={warehouseName} onChange={e=>setWarehouseName(e.target.value)} placeholder="مثلاً انبار شعبه دوم" /></label>
             <label>نوع انبار<select value={warehouseType} onChange={e=>setWarehouseType(e.target.value)}><option value="Main">اصلی</option><option value="Quarantine">قرنطینه</option></select></label>
-            <button className="secondary-button" disabled={warehouseSaving}>{warehouseSaving ? 'در حال ساخت…' : 'ساخت انبار'}</button>
+            {can('warehouses.manage') && <button className="secondary-button" disabled={warehouseSaving}>{warehouseSaving ? 'در حال ساخت…' : 'ساخت انبار'}</button>}
           </form>
           <form className="inventory-form" onSubmit={e => { e.preventDefault(); createTransfer(false) }}>
             <label>کالا<select required value={transferProductId} onChange={e => { setTransferProductId(e.target.value); setTransferUnit(''); setTransferBatchId('') }}><option value="">انتخاب کالا</option>{products.filter(p=>p.isActive).map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></label>
@@ -3072,10 +3185,10 @@ export default function App() {
             <label>واحد<select value={transferUnit} onChange={e=>setTransferUnit(e.target.value)}><option value="">{transferProduct ? transferProduct.unit : 'واحد پایه'}</option>{(transferProduct?.unitConversions ?? []).map(c=><option key={c.unitName} value={c.unitName}>{c.unitName} (هر واحد {money(c.factorToBase)} {transferProduct?.unit})</option>)}</select></label>
             <label>بچ (اختیاری؛ خالی = FEFO)<select value={transferBatchId} onChange={e=>setTransferBatchId(e.target.value)}><option value="">تخصیص خودکار FEFO</option>{transferSourceBalances.map(b=><option key={b.id} value={b.stockBatchId}>{b.batchCode}{b.expiryDate ? ` — انقضا ${new Date(b.expiryDate).toLocaleDateString('fa-IR')}` : ''} — موجودی {money(b.quantity)} {b.unit}</option>)}</select></label>
             <label>دلیل{transferDestination?.type === 'Quarantine' ? ' قرنطینه *' : ' (اختیاری)'}<input maxLength={500} value={transferReason} onChange={e=>setTransferReason(e.target.value)} placeholder={transferDestination?.type === 'Quarantine' ? 'دلیل ورود به قرنطینه الزامی است' : 'اختیاری'} /></label>
-            <button className="secondary-button" type="submit" disabled={transferSaving || products.filter(p=>p.isActive).length===0}>{transferSaving ? 'در حال ثبت…' : 'ثبت پیش‌نویس انتقال'}</button>
-            <button className="primary-button" type="button" disabled={transferSaving || products.filter(p=>p.isActive).length===0} onClick={() => createTransfer(true)}>{transferSaving ? 'در حال ثبت…' : 'ثبت و ارسال به انبار در راه'}</button>
+            {can('transfers.create') && <button className="secondary-button" type="submit" disabled={transferSaving || products.filter(p=>p.isActive).length===0}>{transferSaving ? 'در حال ثبت…' : 'ثبت پیش‌نویس انتقال'}</button>}
+            {can('transfers.create') && can('transfers.ship') && <button className="primary-button" type="button" disabled={transferSaving || products.filter(p=>p.isActive).length===0} onClick={() => createTransfer(true)}>{transferSaving ? 'در حال ثبت…' : 'ثبت و ارسال به انبار در راه'}</button>}
           </form>
-          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>مسیر</th><th>وضعیت</th><th>خط‌ها و رسید</th><th>عملیات</th></tr></thead><tbody>{transfers.length===0 ? <tr><td colSpan={5} className="empty-state">انتقالی ثبت نشده است.</td></tr> : transfers.map(t=><tr key={t.id} className={highlight.transferId === t.id ? 'row-highlight' : ''}><td>{money(t.id)}<br/><small>{new Date(t.createdAt).toLocaleString('fa-IR')}</small></td><td>{t.fromWarehouseName || '—'} ← {t.transitWarehouseName ? `${t.transitWarehouseName} ← ` : ''}{t.toWarehouseName || '—'}{t.reason ? <><br/><small>دلیل: {t.reason}</small></> : null}</td><td><span className={`status ${t.status==='Received' ? 'status-active' : 'status-inactive'}`}><i/>{t.statusLabel}</span></td><td>{t.lines.map(l=><div key={l.id}>{l.productCode} — {l.productName} / بچ {l.batchCode || '—'}{l.expiryDate ? ` (انقضا ${new Date(l.expiryDate).toLocaleDateString('fa-IR')})` : ''}: ارسال {money(l.quantity)}، دریافتی {money(l.receivedQuantity)}{l.shortageQuantity > 0 ? `، کسری ${money(l.shortageQuantity)}` : ''}، باقی‌مانده {money(l.remainingQuantity)} {l.unit || ''}{(t.status==='InTransit' || t.status==='PartiallyReceived') && l.remainingQuantity > 0 ? <span className="minimum-editor"> <input aria-label={`مقدار دریافتی خط ${l.id}`} type="number" min="0" step="0.001" placeholder="دریافتی" value={receiveDrafts[l.id]?.quantity ?? String(l.remainingQuantity)} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:e.target.value,shortage:previous[l.id]?.shortage ?? ''}}))} /> <input aria-label={`کسری خط ${l.id}`} type="number" min="0" step="0.001" placeholder="کسری" value={receiveDrafts[l.id]?.shortage ?? ''} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:previous[l.id]?.quantity ?? String(l.remainingQuantity),shortage:e.target.value}}))} /></span> : null}</div>)}{(t.status==='InTransit' || t.status==='PartiallyReceived') ? <div className="minimum-editor"><input aria-label={`دلیل کسری انتقال ${t.id}`} maxLength={500} placeholder="دلیل کسری (اگر کسری دارید الزامی است)" value={shortageReasons[t.id] ?? ''} onChange={e=>setShortageReasons(previous=>({...previous,[t.id]:e.target.value}))} /></div> : null}</td><td><div className="minimum-editor">{t.status==='Draft' && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'ship')}>ارسال</button>}{(t.status==='InTransit' || t.status==='PartiallyReceived') && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>receiveTransfer(t)}>ثبت رسید</button>}{(t.status==='Draft' || (t.status==='InTransit' && t.lines.every(l=>l.receivedQuantity===0 && l.shortageQuantity===0))) && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'cancel')}>لغو</button>}{t.status==='Received' || t.status==='Cancelled' ? '—' : null}</div></td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>مسیر</th><th>وضعیت</th><th>خط‌ها و رسید</th><th>عملیات</th></tr></thead><tbody>{transfers.length===0 ? <tr><td colSpan={5} className="empty-state">انتقالی ثبت نشده است.</td></tr> : transfers.map(t=><tr key={t.id} className={highlight.transferId === t.id ? 'row-highlight' : ''}><td>{money(t.id)}<br/><small>{new Date(t.createdAt).toLocaleString('fa-IR')}</small></td><td>{t.fromWarehouseName || '—'} ← {t.transitWarehouseName ? `${t.transitWarehouseName} ← ` : ''}{t.toWarehouseName || '—'}{t.reason ? <><br/><small>دلیل: {t.reason}</small></> : null}</td><td><span className={`status ${t.status==='Received' ? 'status-active' : 'status-inactive'}`}><i/>{t.statusLabel}</span></td><td>{t.lines.map(l=><div key={l.id}>{l.productCode} — {l.productName} / بچ {l.batchCode || '—'}{l.expiryDate ? ` (انقضا ${new Date(l.expiryDate).toLocaleDateString('fa-IR')})` : ''}: ارسال {money(l.quantity)}، دریافتی {money(l.receivedQuantity)}{l.shortageQuantity > 0 ? `، کسری ${money(l.shortageQuantity)}` : ''}، باقی‌مانده {money(l.remainingQuantity)} {l.unit || ''}{(t.status==='InTransit' || t.status==='PartiallyReceived') && l.remainingQuantity > 0 ? <span className="minimum-editor"> <input aria-label={`مقدار دریافتی خط ${l.id}`} type="number" min="0" step="0.001" placeholder="دریافتی" value={receiveDrafts[l.id]?.quantity ?? String(l.remainingQuantity)} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:e.target.value,shortage:previous[l.id]?.shortage ?? ''}}))} /> <input aria-label={`کسری خط ${l.id}`} type="number" min="0" step="0.001" placeholder="کسری" value={receiveDrafts[l.id]?.shortage ?? ''} onChange={e=>setReceiveDrafts(previous=>({...previous,[l.id]:{quantity:previous[l.id]?.quantity ?? String(l.remainingQuantity),shortage:e.target.value}}))} /></span> : null}</div>)}{(t.status==='InTransit' || t.status==='PartiallyReceived') ? <div className="minimum-editor"><input aria-label={`دلیل کسری انتقال ${t.id}`} maxLength={500} placeholder="دلیل کسری (اگر کسری دارید الزامی است)" value={shortageReasons[t.id] ?? ''} onChange={e=>setShortageReasons(previous=>({...previous,[t.id]:e.target.value}))} /></div> : null}</td><td><div className="minimum-editor">{t.status==='Draft' && can('transfers.ship') && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'ship')}>ارسال</button>}{(t.status==='InTransit' || t.status==='PartiallyReceived') && can('transfers.receive') && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>receiveTransfer(t)}>ثبت رسید</button>}{(t.status==='Draft' || (t.status==='InTransit' && t.lines.every(l=>l.receivedQuantity===0 && l.shortageQuantity===0))) && can('transfers.cancel') && <button className="text-button" disabled={transferActionId===t.id} onClick={()=>transferAction(t,'cancel')}>لغو</button>}{t.status==='Received' || t.status==='Cancelled' ? '—' : null}</div></td></tr>)}</tbody></table></div>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>قرنطینه و مرجوعی</h2><span>مرجوعی مشتری و کالای آسیب‌دیده اول وارد قرنطینه می‌شود و آنجا قابل فروش و رزرو نیست. پس از بررسی، کالای سالم و منقضی‌نشده با دلیل به انبار اصلی برمی‌گردد.</span></div></div>
           <form className="inventory-form" onSubmit={saveQuarantineReturn}>
@@ -3087,14 +3200,14 @@ export default function App() {
             {returnProduct?.trackExpiry && !returnBatchId && <label>تاریخ انقضای اعلامی *<input required type="date" value={returnExpiryDate} onChange={e=>setReturnExpiryDate(e.target.value)} /></label>}
             <label>دلیل قرنطینه *<input required maxLength={500} value={returnReason} onChange={e=>setReturnReason(e.target.value)} placeholder="مرجوعی، آسیب، مشکوک…" /></label>
             <label>شماره سفارش اصلی (اختیاری)<input type="number" min="1" step="1" value={returnReference} onChange={e=>setReturnReference(e.target.value)} placeholder="جای‌نگهدارنده تا ساخت ماژول فروش" /></label>
-            <button className="primary-button" disabled={returnSaving || products.filter(p=>p.isActive).length===0}>{returnSaving ? 'در حال ثبت…' : 'ثبت ورود به قرنطینه'}</button>
+            {can('quarantine.return') && <button className="primary-button" disabled={returnSaving || products.filter(p=>p.isActive).length===0}>{returnSaving ? 'در حال ثبت…' : 'ثبت ورود به قرنطینه'}</button>}
           </form>
           <div className="table-wrap"><table><thead><tr><th>انبار</th><th>کالا</th><th>بچ</th><th>تاریخ انقضا</th><th>موجودی قرنطینه</th><th>قابل فروش</th></tr></thead><tbody>{quarantineBalances.length===0 ? <tr><td colSpan={6} className="empty-state">موجودی‌ای در قرنطینه نیست.</td></tr> : quarantineBalances.map(b=><tr key={b.id}><td>{b.warehouseName}</td><td className="product-name">{b.productCode} — {b.productName}</td><td>{b.batchCode}{b.isReturnBatch ? ' (مرجوعی)' : ''}</td><td>{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString('fa-IR') : '—'}</td><td>{money(b.quantity)} {b.unit}</td><td>{money(b.availableQuantity)} {b.unit}</td></tr>)}</tbody></table></div>
           <form className="inventory-form" onSubmit={saveRelease}>
             <label>قلم قرنطینه<select required value={releaseBalanceKey} onChange={e=>setReleaseBalanceKey(e.target.value)}><option value="">انتخاب قلم قرنطینه</option>{quarantineBalances.map(b=><option key={b.id} value={balanceKeyOf(b)}>{b.productCode} — {b.productName} / بچ {b.batchCode} — موجودی {money(b.quantity)} {b.unit}</option>)}</select></label>
             <label>مقدار برگشت<input required type="number" min="0.001" step="0.001" value={releaseQuantity} onChange={e=>setReleaseQuantity(e.target.value)} /></label>
             <label>نتیجه بررسی و دلیل *<input required maxLength={500} value={releaseReason} onChange={e=>setReleaseReason(e.target.value)} placeholder="مثلاً بررسی شد؛ سالم و قابل فروش است" /></label>
-            <button className="primary-button" disabled={releaseSaving || quarantineBalances.length===0}>{releaseSaving ? 'در حال ثبت…' : 'برگشت به انبار اصلی'}</button>
+            {can('quarantine.release') && <button className="primary-button" disabled={releaseSaving || quarantineBalances.length===0}>{releaseSaving ? 'در حال ثبت…' : 'برگشت به انبار اصلی'}</button>}
           </form>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>سند حذف آسیب / انقضا</h2><span>خروج کالای منقضی یا آسیب‌دیده از موجودی فیزیکی فقط با این سند و ذکر دلیل انجام می‌شود؛ از قرنطینه یا انبار اصلی. مقدار رزروشده قابل حذف نیست.</span></div></div>
@@ -3104,7 +3217,7 @@ export default function App() {
             <label>نوع سند حذف<select value={writeOffKind} onChange={e=>setWriteOffKind(e.target.value)}><option value="Damage">حذف آسیب</option><option value="Expiry">حذف انقضا</option></select></label>
             <label>مقدار<input required type="number" min="0.001" step="0.001" value={writeOffQuantity} onChange={e=>setWriteOffQuantity(e.target.value)} /></label>
             <label>دلیل *<input required maxLength={500} value={writeOffReason} onChange={e=>setWriteOffReason(e.target.value)} placeholder="دلیل حذف از موجودی" /></label>
-            <button className="primary-button" disabled={writeOffSaving || writeOffBalances.length===0}>{writeOffSaving ? 'در حال ثبت…' : 'ثبت سند حذف'}</button>
+            {can('inventory.writeoff') && <button className="primary-button" disabled={writeOffSaving || writeOffBalances.length===0}>{writeOffSaving ? 'در حال ثبت…' : 'ثبت سند حذف'}</button>}
           </form>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>آخرین گردش‌های انبار</h2><span>{money(visibleMovements.length)} رویداد</span></div><select aria-label="فیلتر نوع گردش" value={movementFilter} onChange={e=>setMovementFilter(e.target.value as 'all'|'in'|'out')}><option value="all">همه گردش‌ها</option><option value="in">ورودها</option><option value="out">خروج‌ها</option></select></div><div className="table-wrap"><table><thead><tr><th>زمان</th><th>کد کالا</th><th>کالا</th><th>انبار / بچ</th><th>نوع</th><th>مقدار</th><th>مانده</th><th>شرح</th></tr></thead><tbody>{visibleMovements.length === 0 ? <tr><td colSpan={8} className="empty-state">گردشی برای نمایش وجود ندارد.</td></tr> : visibleMovements.map(m=><tr key={m.id}><td>{new Date(m.createdAt).toLocaleString('fa-IR')}</td><td>{m.productCode}</td><td>{m.productName}</td><td>{m.warehouseName || '—'}{m.batchCode ? ` / ${m.batchCode}` : ''}</td><td>{movementTypeLabel(m.movementType)} ({m.type==='in'?'ورود':'خروج'})</td><td>{money(m.quantity)} {m.unit}</td><td>{money(m.balanceAfter)} {m.unit}</td><td>{m.description||'—'}</td></tr>)}</tbody></table></div></section>
