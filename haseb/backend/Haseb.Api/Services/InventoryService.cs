@@ -100,6 +100,10 @@ public static class InventoryService
 
             await LockWarehouseProductAsync(db, warehouse.Id, productId, cancellationToken);
 
+            // رزرو منقضی این کالا پیش از محاسبه‌ی موجودی قابل فروش آزاد می‌شود.
+            await ReservationService.ExpireOverdueCoreAsync(
+                db, warehouse.Id, new[] { productId }, cancellationToken);
+
             if (normalizedKey is not null)
             {
                 var replay = await FindReplayAsync(db, normalizedKey, cancellationToken);
@@ -481,7 +485,7 @@ public static class InventoryService
         return warehouse;
     }
 
-    private static async Task<Warehouse?> ResolveWarehouseAsync(
+    internal static async Task<Warehouse?> ResolveWarehouseAsync(
         HasebDbContext db, int? warehouseId, CancellationToken cancellationToken)
     {
         // ساخت انبارهای پیش‌فرض برای دیتابیس تازه/تست؛ در محیط واقعی Migration آن‌ها را ساخته است.
@@ -494,7 +498,7 @@ public static class InventoryService
 
     // قفل به‌ازای انبار + کالا است (سند طراحی بخش ۴) تا تخصیص FEFO و خروج
     // هم‌زمان روی بچ‌های یک کالا در یک انبار با هم تداخل نکنند.
-    private static async Task LockWarehouseProductAsync(
+    internal static async Task LockWarehouseProductAsync(
         HasebDbContext db, int warehouseId, int productId, CancellationToken cancellationToken)
     {
         if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) != true)
@@ -508,7 +512,7 @@ public static class InventoryService
 
     // تبدیل مقدار سند به واحد پایه؛ مقدار ذخیره‌شده همیشه واحد پایه است و
     // مقدار و واحد اصلی روی گردش نگه داشته می‌شود.
-    private static async Task<(decimal BaseQuantity, string? Error)> ConvertToBaseAsync(
+    internal static async Task<(decimal BaseQuantity, string? Error)> ConvertToBaseAsync(
         HasebDbContext db, Product product, decimal quantity, string? unit,
         CancellationToken cancellationToken)
     {
@@ -549,7 +553,7 @@ public static class InventoryService
 
     // جدول موجودی قدیمی در دوره گذار، مجموع مانده‌های انبار اصلی را نگه می‌دارد
     // تا نمای فعلی موجودی بدون تغییر رفتار کار کند.
-    private static async Task SyncLegacyInventoryAsync(
+    internal static async Task SyncLegacyInventoryAsync(
         HasebDbContext db, int productId, CancellationToken cancellationToken)
     {
         var main = await db.Warehouses.Where(w => w.Code == "MAIN")
@@ -572,7 +576,7 @@ public static class InventoryService
         inventory.UpdatedAt = DateTime.UtcNow;
     }
 
-    private static StockMovement NewMovement(
+    internal static StockMovement NewMovement(
         Product product, Warehouse warehouse, StockBatch batch, string type,
         string movementType, decimal baseQuantity, decimal balanceAfter,
         string? description, decimal originalQuantity, string originalUnit,
@@ -595,14 +599,14 @@ public static class InventoryService
         StockBatch = batch
     };
 
-    private static bool IsExpired(StockBatch batch, DateOnly? today = null) =>
+    internal static bool IsExpired(StockBatch batch, DateOnly? today = null) =>
         batch.ExpiryDate is not null
         && batch.ExpiryDate < (today ?? DateOnly.FromDateTime(DateTime.UtcNow));
 
     private static MovementResult Bad(string error) =>
         new(MovementStatus.BadRequest, Error: error);
 
-    private static string? ValidateIdempotencyKey(string? idempotencyKey, out string? normalized)
+    internal static string? ValidateIdempotencyKey(string? idempotencyKey, out string? normalized)
     {
         normalized = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
         if (normalized is { Length: > 100 })
