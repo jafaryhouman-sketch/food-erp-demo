@@ -45,6 +45,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<Supplier> Suppliers => Set<Supplier>();
+    public DbSet<PurchaseOrder> PurchaseOrders => Set<PurchaseOrder>();
+    public DbSet<PurchaseOrderLine> PurchaseOrderLines => Set<PurchaseOrderLine>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -124,6 +127,10 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasFilter("\"ExpiryDate\" IS NULL");
             entity.HasOne(b => b.Product).WithMany()
                 .HasForeignKey(b => b.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // تأمین‌کننده‌ی دارای بچ حذف نمی‌شود (فاز A خرید).
+            entity.HasOne(b => b.Supplier).WithMany()
+                .HasForeignKey(b => b.SupplierId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -756,6 +763,103 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(a => a.ActorUserId);
             entity.HasIndex(a => a.Action);
             entity.HasIndex(a => new { a.EntityType, a.EntityId });
+        });
+
+        // تأمین‌کننده و سفارش خرید (فاز A خرید؛ سند طراحی
+        // purchasing-suppliers-fa). سند خرید حذف نمی‌شود و همه‌ی ارجاع‌ها
+        // Restrict‌اند تا سابقه‌ی خرید با حذف تأمین‌کننده/کالا/انبار از بین
+        // نرود؛ فقط ردیف فرزند پیش‌نویس هنگام ویرایش جایگزین می‌شود.
+        modelBuilder.Entity<Supplier>(entity =>
+        {
+            entity.HasKey(s => s.Id);
+            entity.Property(s => s.Code).HasMaxLength(50).IsRequired();
+            entity.Property(s => s.Name).HasMaxLength(200).IsRequired();
+            entity.Property(s => s.ContactName).HasMaxLength(200);
+            entity.Property(s => s.Phone).HasMaxLength(30);
+            entity.Property(s => s.Email).HasMaxLength(200);
+            entity.Property(s => s.City).HasMaxLength(100);
+            entity.Property(s => s.Address).HasMaxLength(500);
+            entity.Property(s => s.TaxId).HasMaxLength(50);
+            entity.Property(s => s.EconomicCode).HasMaxLength(50);
+            entity.Property(s => s.PaymentTermsDays).HasDefaultValue(30);
+            entity.Property(s => s.Notes).HasMaxLength(1000);
+            entity.Property(s => s.IdempotencyKey).HasMaxLength(100);
+            // کد تأمین‌کننده در هر شعبه یکتاست تا چندشعبه‌ای شدن بعداً محدود نشود.
+            entity.HasIndex(s => new { s.BranchId, s.Code }).IsUnique();
+            entity.HasIndex(s => s.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(s => s.IsActive);
+            entity.HasOne(s => s.Branch).WithMany()
+                .HasForeignKey(s => s.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PurchaseOrder>(entity =>
+        {
+            entity.HasKey(o => o.Id);
+            entity.Property(o => o.OrderNumber).HasMaxLength(30).IsRequired();
+            entity.Property(o => o.Status).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(PurchaseOrderStatuses.Draft);
+            entity.Property(o => o.Notes).HasMaxLength(1000);
+            entity.Property(o => o.OrderDiscountPercent).HasPrecision(9, 4);
+            entity.Property(o => o.OrderDiscountAmount).HasPrecision(18, 2);
+            entity.Property(o => o.TaxRatePercent).HasPrecision(9, 4);
+            entity.Property(o => o.Subtotal).HasPrecision(18, 2);
+            entity.Property(o => o.LineDiscountTotal).HasPrecision(18, 2);
+            entity.Property(o => o.OrderDiscountTotal).HasPrecision(18, 2);
+            entity.Property(o => o.TaxTotal).HasPrecision(18, 2);
+            entity.Property(o => o.GrandTotal).HasPrecision(18, 2);
+            entity.Property(o => o.CancelReason).HasMaxLength(500);
+            entity.Property(o => o.CompletionReason).HasMaxLength(500);
+            entity.Property(o => o.IdempotencyKey).HasMaxLength(100);
+            entity.Property(o => o.ConfirmIdempotencyKey).HasMaxLength(100);
+            entity.Property(o => o.CancelIdempotencyKey).HasMaxLength(100);
+            entity.Property(o => o.CompleteIdempotencyKey).HasMaxLength(100);
+            // شماره‌ی سند یکتاست؛ ردیف تازه پیش از شماره‌گذاری رشته‌ی خالی
+            // دارد و فیلتر، آن لحظه‌ی گذرا را از یکتایی بیرون می‌گذارد.
+            entity.HasIndex(o => o.OrderNumber).IsUnique()
+                .HasFilter("\"OrderNumber\" <> ''");
+            entity.HasIndex(o => o.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(o => new { o.SupplierId, o.Status });
+            entity.HasIndex(o => o.Status);
+            entity.HasOne(o => o.Supplier).WithMany()
+                .HasForeignKey(o => o.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(o => o.Warehouse).WithMany()
+                .HasForeignKey(o => o.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(o => o.Lines).WithOne(l => l.PurchaseOrder)
+                .HasForeignKey(l => l.PurchaseOrderId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PurchaseOrderLine>(entity =>
+        {
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.Quantity).HasPrecision(18, 3);
+            entity.Property(l => l.Unit).HasMaxLength(30).IsRequired();
+            entity.Property(l => l.ConversionFactorToBase).HasPrecision(18, 6);
+            entity.Property(l => l.BaseQuantity).HasPrecision(18, 3);
+            entity.Property(l => l.UnitCost).HasPrecision(18, 2);
+            // بهای واحد پایه از تقسیم بهای واحد واردشده بر ضریب می‌آید و
+            // برای بچ/ارزش‌گذاری دقت بیشتری از پول سند می‌خواهد.
+            entity.Property(l => l.BaseUnitCost).HasPrecision(18, 4);
+            entity.Property(l => l.DiscountPercent).HasPrecision(9, 4);
+            entity.Property(l => l.TaxRatePercent).HasPrecision(9, 4);
+            entity.Property(l => l.LineSubtotal).HasPrecision(18, 2);
+            entity.Property(l => l.LineDiscountAmount).HasPrecision(18, 2);
+            entity.Property(l => l.OrderDiscountAllocated).HasPrecision(18, 2);
+            entity.Property(l => l.LineTaxAmount).HasPrecision(18, 2);
+            entity.Property(l => l.LineTotal).HasPrecision(18, 2);
+            entity.Property(l => l.ReceivedQuantity).HasPrecision(18, 3);
+            entity.Property(l => l.RemainingCancelledQuantity).HasPrecision(18, 3);
+            entity.HasIndex(l => new { l.PurchaseOrderId, l.SortOrder });
+            // کالای دارای ردیف سفارش خرید حذف نمی‌شود تا سند خرید ناقص نشود.
+            entity.HasOne(l => l.Product).WithMany()
+                .HasForeignKey(l => l.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
     }
