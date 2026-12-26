@@ -8,13 +8,92 @@ using Haseb.Api.Models;
 using Haseb.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+
+// سخت‌سازی تولید (فاز A): هدر Server افشا نمی‌شود و در Production لاگ
+// کنسول ساخت‌یافته (JSON) است تا جمع‌آوری و جست‌وجوی لاگ ساده شود.
+// هیچ رمز، توکن یا بدنه‌ی درخواستی لاگ نمی‌شود (لاگ درخواست پایین‌تر).
+builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+if (builder.Environment.IsProduction())
+{
+    builder.Logging.ClearProviders();
+    builder.Logging.AddJsonConsole(options =>
+    {
+        options.IncludeScopes = true;
+        options.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
+        options.UseUtcTimestamp = true;
+    });
+    // لاگ SQL و لاگ داخلی میزبان در تولید فقط هشدار به بالا؛ لاگ درخواست
+    // خودمان (روش، مسیر بدون query، وضعیت، زمان، شناسه‌ی پیگیری) کافی است.
+    builder.Logging.AddFilter(
+        "Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
+    builder.Logging.AddFilter(
+        "Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+}
+
+// Swagger فقط در Development ثبت می‌شود؛ در Production نه endpoint دارد
+// نه سند OpenAPI تولید می‌کند.
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddEndpointsApiExplorer();
+    builder.Services.AddSwaggerGen();
+}
+
+// CORS: حالت پیش‌فرض هم‌مبدأ است (وب تولیدی از nginx و پروکسی /api
+// استفاده می‌کند و CORS لازم ندارد). فقط اگر کلاینت جداگانه‌ای روی مبدأ
+// دیگری لازم شد، HASEB_CORS_ORIGINS را با فهرست دقیق مبدأها (جدا با
+// ویرگول، مثل https://app.example.com) تنظیم کنید؛ «*» و مبدأ نامعتبر
+// برنامه را متوقف می‌کند تا اشتباه پیکربندی بی‌صدا رد نشود.
+var corsOrigins = (builder.Configuration["HASEB_CORS_ORIGINS"] ?? "")
+    .Split(',', StringSplitOptions.RemoveEmptyEntries
+        | StringSplitOptions.TrimEntries)
+    .Select(origin =>
+    {
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp
+                && uri.Scheme != Uri.UriSchemeHttps)
+            || uri.AbsolutePath != "/"
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment))
+            throw new InvalidOperationException(
+                $"مبدأ CORS نامعتبر است: «{origin}». HASEB_CORS_ORIGINS باید فهرست دقیق " +
+                "مبدأها باشد (مثل https://app.example.com)؛ «*» مجاز نیست.");
+        return uri.GetLeftPart(UriPartial.Authority);
+    })
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToArray();
+if (corsOrigins.Length > 0)
+    builder.Services.AddCors(options => options.AddPolicy("haseb-web",
+        policy => policy.WithOrigins(corsOrigins)
+            .AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
+
+// پشت پروکسی معکوس (nginx تولیدی یا پروکسی TLS بیرونی): فقط وقتی
+// HASEB_TRUST_PROXY=true است هدرهای X-Forwarded-For/Proto پذیرفته
+// می‌شوند تا IP واقعی برای محدودیت نرخ و https بودن برای کوکی و HSTS
+// درست تشخیص داده شود. این را فقط وقتی فعال کنید که API مستقیم از
+// اینترنت در دسترس نیست (در compose تولیدی پورت API فقط روی localhost
+// باز است و دسترسی بیرونی از nginx می‌گذرد).
+var trustProxy = builder.Configuration.GetValue("HASEB_TRUST_PROXY", false);
+if (trustProxy)
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor
+            | ForwardedHeaders.XForwardedProto;
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+    });
+
+// HSTS فقط روی پاسخ https فرستاده می‌شود (رفتار پیش‌فرض ASP.NET Core)؛
+// پس پشت پروکسی TLS با HASEB_TRUST_PROXY فعال می‌شود و روی http ساده
+// اثری ندارد. includeSubDomains عمداً خاموش است تا زیردامنه‌های بدون
+// TLS قفل نشوند؛ بعد از اطمینان از TLS همه‌ی زیردامنه‌ها می‌توان روشنش کرد.
+builder.Services.AddHsts(options =>
+    options.MaxAge = TimeSpan.FromDays(365));
 
 // رمز دیتابیس هیچ مقدار پیش‌فرضی ندارد؛ بدون تنظیمات، برنامه با خطای روشن متوقف می‌شود.
 var connectionString = builder.Configuration.GetConnectionString("Default");
@@ -166,8 +245,12 @@ if (authSettings.AccessTokenMinutes is < 5 or > 120
         "تنظیمات احراز هویت معتبر نیست؛ Auth:AccessTokenMinutes باید بین ۵ تا ۱۲۰، " +
         "Auth:RefreshTokenDays بین ۱ تا ۹۰، Auth:MaxFailedLogins بین ۳ تا ۲۰، " +
         "Auth:LockoutMinutes بین ۱ تا ۱۴۴۰ و Auth:MinPasswordLength بین ۸ تا ۶۴ باشد.");
-var refreshCookieSecure = builder.Configuration
-    .GetValue<bool?>("Auth:RefreshCookieSecure");
+// خالی یعنی خودکار (امن فقط روی https)؛ compose تولیدی وقتی تنظیم نشده
+// رشته‌ی خالی می‌فرستد، پس دستی خوانده می‌شود تا خطای تبدیل ندهد.
+var refreshCookieSecure = bool.TryParse(
+    builder.Configuration["Auth:RefreshCookieSecure"], out var cookieSecure)
+    ? cookieSecure
+    : (bool?)null;
 
 builder.Services.AddSingleton(authSettings);
 builder.Services.AddSingleton(TimeProvider.System);
@@ -242,6 +325,19 @@ builder.Services.AddRateLimiter(options =>
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0,
             }));
+    // تازه‌سازی نشست هم per-IP محدود است (۶۰ در دقیقه) تا حدس‌زدن
+    // refresh token و سوءاستفاده از endpoint عمومی سخت شود؛ سقف بالاتر
+    // از ورود است چون برنامه‌ی وب هنگام بارگذاری نشست را تازه می‌کند و
+    // چند کاربر ممکن است پشت یک IP (NAT دفتر) باشند.
+    options.AddPolicy("auth-refresh", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }));
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode =
@@ -255,6 +351,71 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
+
+if (trustProxy)
+    app.UseForwardedHeaders();
+
+// شناسه‌ی پیگیری هر درخواست: از هدر X-Correlation-Id ورودی (اگر سالم
+// باشد) یا تازه ساخته می‌شود، در پاسخ برمی‌گردد و در لاگ درخواست می‌آید
+// تا خطای کاربر با لاگ سرور قابل تطبیق باشد. لاگ درخواست فقط روش، مسیر
+// (بدون query string که ممکن است داده‌ی حساس داشته باشد)، کد وضعیت و
+// زمان پاسخ را دارد؛ هدرها و بدنه هرگز لاگ نمی‌شوند.
+app.Use(async (context, next) =>
+{
+    var correlationId =
+        context.Request.Headers["X-Correlation-Id"].ToString();
+    if (string.IsNullOrWhiteSpace(correlationId)
+        || correlationId.Length > 64
+        || correlationId.Any(c =>
+            !(char.IsLetterOrDigit(c) || c is '-' or '_' or '.')))
+        correlationId = Guid.NewGuid().ToString("N");
+    context.Items["CorrelationId"] = correlationId;
+    context.Response.Headers["X-Correlation-Id"] = correlationId;
+    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+    using (app.Logger.BeginScope(new Dictionary<string, object>
+    {
+        ["CorrelationId"] = correlationId,
+    }))
+    {
+        await next();
+        var elapsedMs = System.Diagnostics.Stopwatch
+            .GetElapsedTime(started).TotalMilliseconds;
+        var isHealth = context.Request.Path
+            .StartsWithSegments("/health");
+        app.Logger.Log(
+            isHealth ? LogLevel.Debug : LogLevel.Information,
+            "HTTP {Method} {Path} -> {StatusCode} in {ElapsedMs:F1} ms " +
+            "(correlation {CorrelationId})",
+            context.Request.Method,
+            context.Request.Path.Value,
+            context.Response.StatusCode,
+            elapsedMs,
+            correlationId);
+    }
+});
+
+// هدرهای امنیتی روی همه‌ی پاسخ‌ها. CSP سخت‌گیرانه برای API (فقط JSON
+// برمی‌گرداند)؛ مسیر Swagger در Development از آن معاف است تا UI آن کار کند.
+app.Use(async (context, next) =>
+{
+    var headers = context.Response.Headers;
+    headers["X-Content-Type-Options"] = "nosniff";
+    headers["X-Frame-Options"] = "DENY";
+    headers["Referrer-Policy"] = "no-referrer";
+    headers["Cross-Origin-Resource-Policy"] = "same-origin";
+    headers["Permissions-Policy"] =
+        "camera=(), microphone=(), geolocation=()";
+    if (!context.Request.Path.StartsWithSegments("/swagger"))
+        headers["Content-Security-Policy"] =
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+    await next();
+});
+
+if (!app.Environment.IsDevelopment())
+    app.UseHsts();
+
+if (corsOrigins.Length > 0)
+    app.UseCors("haseb-web");
 
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -331,11 +492,24 @@ using (var scope = app.Services.CreateScope())
                 bootstrapDetail);
             break;
         case BootstrapStatus.NotConfigured:
+            // در Production نبودن مدیر اولیه یعنی سیستم بی‌استفاده است؛
+            // به‌جای بالا آمدن بی‌صدا، با خطای روشن متوقف می‌شود تا
+            // متغیرها تنظیم شوند. (وقتی کاربر وجود دارد این مسیر اصلاً
+            // اجرا نمی‌شود و متغیرهای مدیر اثری ندارند.)
+            if (app.Environment.IsProduction())
+                throw new InvalidOperationException(
+                    "هیچ کاربری در سیستم نیست و HASEB_ADMIN_USERNAME/HASEB_ADMIN_PASSWORD " +
+                    "تنظیم نشده‌اند؛ در Production مدیر اولیه باید از متغیر محیطی ساخته شود " +
+                    "(راهنما در haseb/.env.production.example).");
             app.Logger.LogWarning(
                 "هیچ کاربری در سیستم نیست و HASEB_ADMIN_USERNAME/HASEB_ADMIN_PASSWORD تنظیم نشده‌اند؛ " +
                 "ورود ممکن نیست تا وقتی مدیر اولیه با متغیر محیطی ساخته شود.");
             break;
         case BootstrapStatus.Invalid:
+            if (app.Environment.IsProduction())
+                throw new InvalidOperationException(
+                    $"مدیر اولیه ساخته نشد: {bootstrapDetail} متغیرهای HASEB_ADMIN_USERNAME و " +
+                    "HASEB_ADMIN_PASSWORD را اصلاح و برنامه را دوباره اجرا کنید.");
             app.Logger.LogError(
                 "مدیر اولیه ساخته نشد: {Detail} متغیرهای HASEB_ADMIN_USERNAME و " +
                 "HASEB_ADMIN_PASSWORD را اصلاح و برنامه را دوباره اجرا کنید.",
@@ -344,7 +518,33 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+// زنده‌بودن (liveness): فقط خود فرایند؛ برای healthcheck کانتینر.
+// آمادگی (readiness): اتصال واقعی به دیتابیس را با مهلت کوتاه می‌سنجد؛
+// پاسخ هیچ جزئیات داخلی (رشته اتصال، خطای دیتابیس) افشا نمی‌کند.
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
+app.MapGet("/health/ready", async (HasebDbContext db, CancellationToken cancellationToken) =>
+{
+    try
+    {
+        using var timeout = CancellationTokenSource
+            .CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        return await db.Database.CanConnectAsync(timeout.Token)
+            ? Results.Ok(new { status = "ready", service = "haseb-api" })
+            : Results.Json(new { status = "not_ready", service = "haseb-api" },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch
+    {
+        return Results.Json(new { status = "not_ready", service = "haseb-api" },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).AllowAnonymous();
+
+// بیرون از Development مسیر Swagger صریحاً 404 است (وگرنه سیاست پیش‌فرض
+// احراز هویت روی مسیر ناشناخته 401 می‌دهد و وجود/نبود آن مبهم می‌ماند).
+if (!app.Environment.IsDevelopment())
+    app.Map("/swagger/{**path}", () => Results.NotFound()).AllowAnonymous();
 app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes", "distribution-trips", "driver-collections", "trip-closing", "driver-handover" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
@@ -375,7 +575,7 @@ app.MapPost("/api/v1/auth/refresh", async (RefreshInput input, AuthService auth,
         return AuthError(result);
     }
     return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
-}).AllowAnonymous();
+}).AllowAnonymous().RequireRateLimiting("auth-refresh");
 
 app.MapPost("/api/v1/auth/logout", async (RefreshInput input, AuthService auth, HttpContext context) =>
 {
