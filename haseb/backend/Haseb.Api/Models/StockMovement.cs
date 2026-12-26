@@ -8,6 +8,8 @@ public class StockMovement
     public decimal Quantity { get; set; }
     public decimal BalanceAfter { get; set; }
     public string? Description { get; set; }
+    // کلید جلوگیری از ثبت دوباره؛ برای گردش‌های قدیمی و درخواست‌های بدون کلید خالی است.
+    public string? IdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public Product? Product { get; set; }
 }
