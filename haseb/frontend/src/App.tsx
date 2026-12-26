@@ -16,6 +16,42 @@ type Product = {
   unitConversions?: UnitConversion[]
 }
 type Warehouse = { id: number; code: string; name: string; type: string; isActive: boolean }
+type Customer = {
+  id: number; code: string; name: string; type: string; typeLabel: string
+  contactName?: string | null; phone?: string | null; city?: string | null
+  address?: string | null; taxId?: string | null
+  creditLimit: number; paymentTermsDays: number
+  priceListId?: number | null; priceListName?: string | null; isActive: boolean
+  receivables: number; balance: number; availableCredit: number
+}
+type PriceList = {
+  id: number; code: string; name: string; description?: string | null
+  isActive: boolean; isDefault: boolean; itemCount: number; customerCount: number
+}
+type PriceListItem = {
+  id: number; priceListId: number; productId: number
+  productCode?: string; productName?: string; unit?: string; basePrice?: number
+  unitPrice: number; effectiveFrom?: string | null; effectiveTo?: string | null
+}
+type CustomerForm = {
+  code: string; name: string; type: string; contactName: string; phone: string
+  city: string; address: string; taxId: string; creditLimit: string
+  paymentTermsDays: string; priceListId: string; isActive: boolean
+}
+type PriceListForm = {
+  code: string; name: string; description: string; isActive: boolean; isDefault: boolean
+}
+const emptyCustomerForm: CustomerForm = {
+  code: '', name: '', type: 'Retail', contactName: '', phone: '', city: '',
+  address: '', taxId: '', creditLimit: '0', paymentTermsDays: '30',
+  priceListId: '', isActive: true,
+}
+const emptyPriceListForm: PriceListForm = {
+  code: '', name: '', description: '', isActive: true, isDefault: false,
+}
+const customerTypeLabels: Record<string, string> = {
+  Retail: 'خرده‌فروش', Wholesale: 'عمده‌فروش', Distributor: 'پخش‌کننده', Other: 'سایر',
+}
 type Balance = { id: number; warehouseId: number; warehouseName: string; warehouseType?: string; isReturnBatch?: boolean; productId: number; productCode: string; productName: string; unit: string; stockBatchId: number; batchCode: string; productionDate?: string | null; expiryDate?: string | null; isLegacyBatch: boolean; quantity: number; reservedQuantity: number; availableQuantity: number }
 
 type InventoryRow = { productId: number; code: string; name: string; category: string; unit: string; quantity: number; reservedQuantity: number; availableQuantity: number; minimumQuantity: number; isLowStock: boolean }
@@ -87,7 +123,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers'>('products')
   const [inventory, setInventory] = useState<InventoryRow[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
   const [movementProductId, setMovementProductId] = useState('')
@@ -188,6 +224,28 @@ export default function App() {
   const [form, setForm] = useState<ProductForm>(emptyForm)
   const [saving, setSaving] = useState(false)
   const [apiConnected, setApiConnected] = useState<boolean | null>(null)
+  // مشتری و لیست قیمت (فاز A چرخه‌ی مشتری و سفارش)
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [customerActiveFilter, setCustomerActiveFilter] = useState('')
+  const [customerModalOpen, setCustomerModalOpen] = useState(false)
+  const [editingCustomerId, setEditingCustomerId] = useState<number | null>(null)
+  const [customerForm, setCustomerForm] = useState<CustomerForm>(emptyCustomerForm)
+  const [customerSaving, setCustomerSaving] = useState(false)
+  const customerCreateKey = useRef<string | null>(null)
+  const [priceLists, setPriceLists] = useState<PriceList[]>([])
+  const [priceListModalOpen, setPriceListModalOpen] = useState(false)
+  const [editingPriceListId, setEditingPriceListId] = useState<number | null>(null)
+  const [priceListForm, setPriceListForm] = useState<PriceListForm>(emptyPriceListForm)
+  const [priceListSaving, setPriceListSaving] = useState(false)
+  const priceListCreateKey = useRef<string | null>(null)
+  const [selectedPriceListId, setSelectedPriceListId] = useState('')
+  const [priceItems, setPriceItems] = useState<PriceListItem[]>([])
+  const [priceItemProductId, setPriceItemProductId] = useState('')
+  const [priceItemUnitPrice, setPriceItemUnitPrice] = useState('')
+  const [priceItemFrom, setPriceItemFrom] = useState('')
+  const [priceItemTo, setPriceItemTo] = useState('')
+  const [priceItemSaving, setPriceItemSaving] = useState(false)
 
   async function loadProducts() {
     try {
@@ -982,6 +1040,254 @@ export default function App() {
     }
   }
 
+
+  // ---- مشتری و لیست قیمت (فاز A) ----
+  async function loadCustomers() {
+    const params = new URLSearchParams({ pageSize: '500' })
+    if (customerSearch.trim()) params.set('search', customerSearch.trim())
+    if (customerActiveFilter) params.set('isActive', customerActiveFilter)
+    const [customerResponse, priceListResponse] = await Promise.all([
+      fetch(`/api/v1/customers?${params.toString()}`),
+      fetch('/api/v1/price-lists'),
+    ])
+    const customerBody = await customerResponse.json().catch(() => null)
+    if (!customerResponse.ok) throw new Error(customerBody?.error || 'دریافت فهرست مشتریان ناموفق بود.')
+    const priceListBody = await priceListResponse.json().catch(() => null)
+    if (!priceListResponse.ok) throw new Error(priceListBody?.error || 'دریافت لیست‌های قیمت ناموفق بود.')
+    setCustomers(customerBody.items as Customer[])
+    const lists = priceListBody.items as PriceList[]
+    setPriceLists(lists)
+    setApiConnected(true)
+    const selected = selectedPriceListId && lists.some(l => l.id === Number(selectedPriceListId))
+      ? selectedPriceListId
+      : lists.length > 0 ? String(lists[0].id) : ''
+    setSelectedPriceListId(selected)
+    if (selected) await loadPriceItems(Number(selected))
+    else setPriceItems([])
+  }
+
+  async function loadPriceItems(priceListId: number) {
+    const response = await fetch(`/api/v1/price-lists/${priceListId}/items`)
+    const body = await response.json().catch(() => null)
+    if (!response.ok) throw new Error(body?.error || 'دریافت ردیف‌های قیمت ناموفق بود.')
+    setPriceItems(body as PriceListItem[])
+  }
+
+  function openCreateCustomer() {
+    setEditingCustomerId(null)
+    setCustomerForm(emptyCustomerForm)
+    customerCreateKey.current = null
+    setError('')
+    setCustomerModalOpen(true)
+  }
+
+  function openEditCustomer(customer: Customer) {
+    setEditingCustomerId(customer.id)
+    setCustomerForm({
+      code: customer.code, name: customer.name, type: customer.type,
+      contactName: customer.contactName || '', phone: customer.phone || '',
+      city: customer.city || '', address: customer.address || '',
+      taxId: customer.taxId || '', creditLimit: String(customer.creditLimit),
+      paymentTermsDays: String(customer.paymentTermsDays),
+      priceListId: customer.priceListId ? String(customer.priceListId) : '',
+      isActive: customer.isActive,
+    })
+    setError('')
+    setCustomerModalOpen(true)
+  }
+
+  async function saveCustomer(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const creditLimit = Number(customerForm.creditLimit)
+    const paymentTermsDays = Number(customerForm.paymentTermsDays)
+    if (!Number.isFinite(creditLimit) || creditLimit < 0) {
+      setError('سقف اعتبار باید صفر یا بیشتر باشد؛ صفر یعنی فروش نقدی.')
+      return
+    }
+    if (!Number.isInteger(paymentTermsDays) || paymentTermsDays < 0 || paymentTermsDays > 365) {
+      setError('مهلت پرداخت باید عدد صحیح بین ۰ تا ۳۶۵ روز باشد.')
+      return
+    }
+    setCustomerSaving(true)
+    setError('')
+    if (!editingCustomerId && !customerCreateKey.current)
+      customerCreateKey.current = newIdempotencyKey('customer')
+    try {
+      const response = await fetch(
+        editingCustomerId ? `/api/v1/customers/${editingCustomerId}` : '/api/v1/customers',
+        {
+          method: editingCustomerId ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(editingCustomerId ? {} : { 'Idempotency-Key': customerCreateKey.current! }),
+          },
+          body: JSON.stringify({
+            code: customerForm.code, name: customerForm.name, type: customerForm.type,
+            contactName: customerForm.contactName || null, phone: customerForm.phone || null,
+            city: customerForm.city || null, address: customerForm.address || null,
+            taxId: customerForm.taxId || null, creditLimit, paymentTermsDays,
+            priceListId: customerForm.priceListId ? Number(customerForm.priceListId) : null,
+            isActive: customerForm.isActive,
+            idempotencyKey: editingCustomerId ? null : customerCreateKey.current,
+          }),
+        },
+      )
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ذخیره مشتری انجام نشد. اطلاعات را بررسی کنید.')
+      customerCreateKey.current = null
+      setCustomerModalOpen(false)
+      setEditingCustomerId(null)
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ذخیره مشتری')
+    } finally { setCustomerSaving(false) }
+  }
+
+  async function toggleCustomerActive(customer: Customer) {
+    const action = customer.isActive ? 'deactivate' : 'activate'
+    const label = customer.isActive ? 'غیرفعال' : 'فعال'
+    if (!window.confirm(`مشتری «${customer.name}» ${label} شود؟${customer.isActive ? ' مشتری غیرفعال سفارش تازه نمی‌گیرد.' : ''}`)) return
+    setError('')
+    try {
+      const response = await fetch(`/api/v1/customers/${customer.id}/${action}`, { method: 'POST' })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || `${label}‌کردن مشتری انجام نشد.`)
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای تغییر وضعیت مشتری')
+    }
+  }
+
+  async function deleteCustomer(customer: Customer) {
+    if (!window.confirm(`مشتری «${customer.name}» حذف شود؟ مشتری دارای سابقه سفارش/فاکتور حذف نمی‌شود و باید غیرفعال شود.`)) return
+    setError('')
+    try {
+      const response = await fetch(`/api/v1/customers/${customer.id}`, { method: 'DELETE' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error || 'حذف مشتری انجام نشد.')
+      }
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای حذف مشتری')
+    }
+  }
+
+  function openCreatePriceList() {
+    setEditingPriceListId(null)
+    setPriceListForm(emptyPriceListForm)
+    priceListCreateKey.current = null
+    setError('')
+    setPriceListModalOpen(true)
+  }
+
+  function openEditPriceList(list: PriceList) {
+    setEditingPriceListId(list.id)
+    setPriceListForm({
+      code: list.code, name: list.name, description: list.description || '',
+      isActive: list.isActive, isDefault: list.isDefault,
+    })
+    setError('')
+    setPriceListModalOpen(true)
+  }
+
+  async function savePriceList(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPriceListSaving(true)
+    setError('')
+    if (!editingPriceListId && !priceListCreateKey.current)
+      priceListCreateKey.current = newIdempotencyKey('price-list')
+    try {
+      const response = await fetch(
+        editingPriceListId ? `/api/v1/price-lists/${editingPriceListId}` : '/api/v1/price-lists',
+        {
+          method: editingPriceListId ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(editingPriceListId ? {} : { 'Idempotency-Key': priceListCreateKey.current! }),
+          },
+          body: JSON.stringify({
+            code: priceListForm.code, name: priceListForm.name,
+            description: priceListForm.description || null,
+            isActive: priceListForm.isActive, isDefault: priceListForm.isDefault,
+            idempotencyKey: editingPriceListId ? null : priceListCreateKey.current,
+          }),
+        },
+      )
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ذخیره لیست قیمت انجام نشد.')
+      priceListCreateKey.current = null
+      setPriceListModalOpen(false)
+      setEditingPriceListId(null)
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ذخیره لیست قیمت')
+    } finally { setPriceListSaving(false) }
+  }
+
+  async function deletePriceList(list: PriceList) {
+    if (!window.confirm(`لیست قیمت «${list.name}» و ردیف‌هایش حذف شود؟ لیست منتسب به مشتری حذف نمی‌شود و باید غیرفعال شود.`)) return
+    setError('')
+    try {
+      const response = await fetch(`/api/v1/price-lists/${list.id}`, { method: 'DELETE' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error || 'حذف لیست قیمت انجام نشد.')
+      }
+      if (selectedPriceListId === String(list.id)) setSelectedPriceListId('')
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای حذف لیست قیمت')
+    }
+  }
+
+  async function savePriceItem(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const unitPrice = Number(priceItemUnitPrice)
+    if (!selectedPriceListId || !priceItemProductId || !Number.isFinite(unitPrice) || unitPrice < 0) {
+      setError('لیست قیمت، کالا و قیمت واحد صفر یا بیشتر را وارد کنید.')
+      return
+    }
+    setPriceItemSaving(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/v1/price-lists/${selectedPriceListId}/items`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: Number(priceItemProductId), unitPrice,
+          effectiveFrom: priceItemFrom || null, effectiveTo: priceItemTo || null,
+        }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ثبت ردیف قیمت انجام نشد.')
+      setPriceItemUnitPrice('')
+      setPriceItemFrom('')
+      setPriceItemTo('')
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ثبت ردیف قیمت')
+    } finally { setPriceItemSaving(false) }
+  }
+
+  async function deletePriceItem(item: PriceListItem) {
+    if (!window.confirm(`ردیف قیمت «${item.productName || item.productCode}» از این لیست حذف شود؟ قیمت سفارش‌های قبلی عکس‌برداری شده و عوض نمی‌شود.`)) return
+    setError('')
+    try {
+      const response = await fetch(`/api/v1/price-lists/${item.priceListId}/items/${item.id}`, { method: 'DELETE' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error || 'حذف ردیف قیمت انجام نشد.')
+      }
+      await loadCustomers()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای حذف ردیف قیمت')
+    }
+  }
+
+  const selectedPriceList = priceLists.find(l => l.id === Number(selectedPriceListId))
+  const activeCustomersCount = customers.filter(c => c.isActive).length
+  const totalCreditLimit = customers.reduce((sum, c) => sum + c.creditLimit, 0)
+
   return (
     <div className="app-shell" dir="rtl">
       <aside className="sidebar">
@@ -999,7 +1305,7 @@ export default function App() {
           <div className="nav-item"><span>↗</span> فروش و سفارش‌ها</div>
           <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>
           <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>
-          <div className="nav-item"><span>♧</span> مشتریان</div>
+          <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([loadProducts(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>
           <div className="nav-item"><span>⇄</span> تأمین‌کنندگان</div>
           <div className="nav-item"><span>◫</span> گزارش‌ها</div>
         </nav>
@@ -1016,7 +1322,7 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">مدیریت کالاها <span>/</span> فهرست کالاها</div>
+          <div className="breadcrumb">{activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
@@ -1125,6 +1431,217 @@ export default function App() {
             <div className="table-footer">
               <span>نمایش {money(filteredProducts.length)} از {money(products.length)} کالا</span>
               <span className={apiConnected ? "connected" : "connection-error"}><i /> {apiConnected === null ? "در حال بررسی اتصال" : apiConnected ? "اتصال به سامانه برقرار است" : "اتصال به سامانه برقرار نیست"}</span>
+            </div>
+          </section>
+        </section> : activePage === 'customers' ? <section className="page-content">
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">چرخه‌ی مشتری و سفارش</div>
+              <h1>مشتریان و لیست قیمت</h1>
+              <p>مشتری، سقف اعتبار، مهلت پرداخت و قیمت توافقی هر مشتری را مدیریت کنید. قیمت فروش از لیست مشتری، بعد لیست پیش‌فرض و در پایان قیمت پایه‌ی کالا می‌آید.</p>
+            </div>
+            <button className="primary-button" onClick={openCreateCustomer}>
+              <span>＋</span> افزودن مشتری جدید
+            </button>
+          </div>
+
+          <section className="stats-grid">
+            <article className="stat-card">
+              <div className="stat-icon violet">♧</div>
+              <div><span>تعداد مشتریان</span><strong>{money(customers.length)}</strong></div>
+            </article>
+            <article className="stat-card">
+              <div className="stat-icon green">✓</div>
+              <div><span>مشتریان فعال</span><strong>{money(activeCustomersCount)}</strong></div>
+            </article>
+            <article className="stat-card">
+              <div className="stat-icon orange">◫</div>
+              <div><span>مجموع سقف اعتبار (تومان)</span><strong>{money(totalCreditLimit)}</strong></div>
+            </article>
+          </section>
+
+          {error && !customerModalOpen && !priceListModalOpen && <div className="alert">{error}</div>}
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>فهرست مشتریان</h2>
+                <span>{money(customers.length)} مشتری در فهرست؛ مانده از فاکتور و دریافت محاسبه می‌شود و تا صدور اولین فاکتور صفر است.</span>
+              </div>
+              <div className="table-actions">
+                <div className="search-box">
+                  <span>⌕</span>
+                  <input value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="جست‌وجوی کد، نام، تلفن یا شهر..." />
+                </div>
+                <select aria-label="فیلتر وضعیت مشتری" value={customerActiveFilter} onChange={(e) => setCustomerActiveFilter(e.target.value)}>
+                  <option value="">همه وضعیت‌ها</option>
+                  <option value="true">فقط فعال</option>
+                  <option value="false">فقط غیرفعال</option>
+                </select>
+                <button className="refresh-button" title="جست‌وجو و به‌روزرسانی" onClick={() => { setLoading(true); loadCustomers().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}>↻</button>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>کد مشتری</th><th>نام مشتری</th><th>نوع</th><th>تماس / شهر</th>
+                    <th>سقف اعتبار</th><th>مهلت پرداخت</th><th>لیست قیمت</th>
+                    <th>مانده / اعتبار قابل استفاده</th><th>وضعیت</th><th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr><td colSpan={10} className="empty-state">در حال دریافت اطلاعات...</td></tr>
+                  ) : customers.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="empty-state">
+                        <div className="empty-icon">♧</div>
+                        <strong>{customerSearch || customerActiveFilter ? 'نتیجه‌ای پیدا نشد' : 'هنوز مشتری‌ای ثبت نشده است'}</strong>
+                        <span>{customerSearch || customerActiveFilter ? 'عبارت جست‌وجو یا فیلتر را تغییر دهید و ↻ را بزنید.' : 'برای شروع چرخه‌ی سفارش، اولین مشتری را ثبت کنید.'}</span>
+                        {!customerSearch && !customerActiveFilter && <button className="text-button" onClick={openCreateCustomer}>افزودن اولین مشتری</button>}
+                      </td>
+                    </tr>
+                  ) : customers.map((customer) => (
+                    <tr key={customer.id}>
+                      <td><span className="product-code">{customer.code}</span></td>
+                      <td className="product-name">{customer.name}{customer.contactName ? <><br /><small>{customer.contactName}</small></> : null}</td>
+                      <td>{customer.typeLabel || customerTypeLabels[customer.type] || customer.type}</td>
+                      <td>{customer.phone || '—'}{customer.city ? <><br /><small>{customer.city}</small></> : null}</td>
+                      <td className="price-cell">{customer.creditLimit > 0 ? <>{money(customer.creditLimit)} <small>تومان</small></> : 'نقدی'}</td>
+                      <td>{money(customer.paymentTermsDays)} روز</td>
+                      <td>{customer.priceListName || 'پیش‌فرض / قیمت پایه'}</td>
+                      <td className="price-cell">{money(customer.balance)} / {money(customer.availableCredit)} <small>تومان</small></td>
+                      <td>
+                        <span className={`status ${customer.isActive ? 'status-active' : 'status-inactive'}`}>
+                          <i /> {customer.isActive ? 'فعال' : 'غیرفعال'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <button title="ویرایش" onClick={() => openEditCustomer(customer)}>✎</button>
+                          <button title={customer.isActive ? 'غیرفعال‌کردن' : 'فعال‌کردن'} onClick={() => toggleCustomerActive(customer)}>{customer.isActive ? '⊘' : '✓'}</button>
+                          <button title="حذف" className="delete-action" onClick={() => deleteCustomer(customer)}>⌫</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-footer">
+              <span>نمایش {money(customers.length)} مشتری</span>
+              <span className={apiConnected ? "connected" : "connection-error"}><i /> {apiConnected === null ? "در حال بررسی اتصال" : apiConnected ? "اتصال به سامانه برقرار است" : "اتصال به سامانه برقرار نیست"}</span>
+            </div>
+          </section>
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>لیست‌های قیمت</h2>
+                <span>حداکثر یک لیست پیش‌فرض فعال وجود دارد؛ لیست منتسب به مشتری حذف نمی‌شود، فقط غیرفعال می‌شود.</span>
+              </div>
+              <div className="table-actions">
+                <button className="primary-button" onClick={openCreatePriceList}><span>＋</span> لیست قیمت جدید</button>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>کد</th><th>نام لیست</th><th>توضیح</th><th>ردیف قیمت</th><th>مشتری منتسب</th><th>وضعیت</th><th>عملیات</th></tr>
+                </thead>
+                <tbody>
+                  {priceLists.length === 0 ? (
+                    <tr><td colSpan={7} className="empty-state">هنوز لیست قیمتی ثبت نشده است؛ قیمت فروش فعلاً از قیمت پایه‌ی کالا می‌آید.</td></tr>
+                  ) : priceLists.map((list) => (
+                    <tr key={list.id} className={selectedPriceListId === String(list.id) ? 'row-highlight' : ''}>
+                      <td><span className="product-code">{list.code}</span></td>
+                      <td className="product-name">{list.name}{list.isDefault ? <> <span className="severity-badge severity-info">پیش‌فرض</span></> : null}</td>
+                      <td>{list.description || '—'}</td>
+                      <td>{money(list.itemCount)}</td>
+                      <td>{money(list.customerCount)}</td>
+                      <td>
+                        <span className={`status ${list.isActive ? 'status-active' : 'status-inactive'}`}>
+                          <i /> {list.isActive ? 'فعال' : 'غیرفعال'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <button title="ردیف‌های قیمت" onClick={() => { setSelectedPriceListId(String(list.id)); loadPriceItems(list.id).catch((err: Error) => setError(err.message)) }}>▤</button>
+                          <button title="ویرایش" onClick={() => openEditPriceList(list)}>✎</button>
+                          <button title="حذف" className="delete-action" onClick={() => deletePriceList(list)}>⌫</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>ردیف‌های قیمت{selectedPriceList ? ` — ${selectedPriceList.name}` : ''}</h2>
+                <span>قیمت هر واحد پایه‌ی کالا؛ بازه‌ی اثر اختیاری است و بازه‌های هم‌پوشان یک کالا در یک لیست پذیرفته نمی‌شود.</span>
+              </div>
+              <div className="table-actions">
+                <select aria-label="انتخاب لیست قیمت" value={selectedPriceListId} onChange={(e) => { setSelectedPriceListId(e.target.value); if (e.target.value) loadPriceItems(Number(e.target.value)).catch((err: Error) => setError(err.message)); else setPriceItems([]) }}>
+                  <option value="">انتخاب لیست قیمت</option>
+                  {priceLists.map((list) => <option key={list.id} value={list.id}>{list.name}{list.isDefault ? ' (پیش‌فرض)' : ''}{list.isActive ? '' : ' (غیرفعال)'}</option>)}
+                </select>
+              </div>
+            </div>
+            <form className="inventory-form" onSubmit={savePriceItem}>
+              <label>کالا
+                <select required value={priceItemProductId} onChange={(e) => setPriceItemProductId(e.target.value)}>
+                  <option value="">انتخاب کالا</option>
+                  {products.filter((product) => product.isActive).map((product) => (
+                    <option key={product.id} value={product.id}>{product.code} — {product.name} (قیمت پایه {money(product.price)} تومان)</option>
+                  ))}
+                </select>
+              </label>
+              <label>قیمت واحد (تومان)
+                <input required type="number" min="0" step="0.01" value={priceItemUnitPrice} onChange={(e) => setPriceItemUnitPrice(e.target.value)} placeholder="مثلاً ۸۵۰۰۰" />
+              </label>
+              <label>شروع اثر (اختیاری)
+                <input type="date" value={priceItemFrom} onChange={(e) => setPriceItemFrom(e.target.value)} />
+              </label>
+              <label>پایان اثر (اختیاری)
+                <input type="date" value={priceItemTo} onChange={(e) => setPriceItemTo(e.target.value)} />
+              </label>
+              <button type="submit" className="primary-button" disabled={priceItemSaving || !selectedPriceListId}>
+                {priceItemSaving ? 'در حال ثبت...' : 'ثبت ردیف قیمت'}
+              </button>
+            </form>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>کد کالا</th><th>کالا</th><th>قیمت پایه</th><th>قیمت این لیست</th><th>بازه‌ی اثر</th><th>عملیات</th></tr>
+                </thead>
+                <tbody>
+                  {!selectedPriceListId ? (
+                    <tr><td colSpan={6} className="empty-state">برای دیدن و ثبت ردیف قیمت، یک لیست قیمت انتخاب کنید.</td></tr>
+                  ) : priceItems.length === 0 ? (
+                    <tr><td colSpan={6} className="empty-state">در این لیست هنوز ردیف قیمتی نیست؛ کالاهای بدون ردیف با قیمت پایه فروخته می‌شوند.</td></tr>
+                  ) : priceItems.map((item) => (
+                    <tr key={item.id}>
+                      <td><span className="product-code">{item.productCode}</span></td>
+                      <td className="product-name">{item.productName}{item.unit ? <><br /><small>واحد پایه: {item.unit}</small></> : null}</td>
+                      <td className="price-cell">{money(item.basePrice ?? 0)} <small>تومان</small></td>
+                      <td className="price-cell">{money(item.unitPrice)} <small>تومان</small></td>
+                      <td>{item.effectiveFrom || item.effectiveTo
+                        ? `${item.effectiveFrom ? new Date(item.effectiveFrom).toLocaleDateString('fa-IR') : 'از ابتدا'} تا ${item.effectiveTo ? new Date(item.effectiveTo).toLocaleDateString('fa-IR') : 'بی‌پایان'}`
+                        : 'همیشه'}</td>
+                      <td>
+                        <div className="row-actions">
+                          <button title="حذف ردیف" className="delete-action" onClick={() => deletePriceItem(item)}>⌫</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </section>
         </section> : <section className="page-content">
@@ -1245,6 +1762,121 @@ export default function App() {
         <section className="table-card"><div className="table-heading"><div><h2>آخرین گردش‌های انبار</h2><span>{money(visibleMovements.length)} رویداد</span></div><select aria-label="فیلتر نوع گردش" value={movementFilter} onChange={e=>setMovementFilter(e.target.value as 'all'|'in'|'out')}><option value="all">همه گردش‌ها</option><option value="in">ورودها</option><option value="out">خروج‌ها</option></select></div><div className="table-wrap"><table><thead><tr><th>زمان</th><th>کد کالا</th><th>کالا</th><th>انبار / بچ</th><th>نوع</th><th>مقدار</th><th>مانده</th><th>شرح</th></tr></thead><tbody>{visibleMovements.length === 0 ? <tr><td colSpan={8} className="empty-state">گردشی برای نمایش وجود ندارد.</td></tr> : visibleMovements.map(m=><tr key={m.id}><td>{new Date(m.createdAt).toLocaleString('fa-IR')}</td><td>{m.productCode}</td><td>{m.productName}</td><td>{m.warehouseName || '—'}{m.batchCode ? ` / ${m.batchCode}` : ''}</td><td>{movementTypeLabel(m.movementType)} ({m.type==='in'?'ورود':'خروج'})</td><td>{money(m.quantity)} {m.unit}</td><td>{money(m.balanceAfter)} {m.unit}</td><td>{m.description||'—'}</td></tr>)}</tbody></table></div></section>
       </section>}
       </main>
+
+      {customerModalOpen && (
+        <div className="modal-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setCustomerModalOpen(false)
+        }}>
+          <section className="product-modal">
+            <div className="modal-heading">
+              <div>
+                <h2>{editingCustomerId ? 'ویرایش مشتری' : 'ثبت مشتری جدید'}</h2>
+                <p>سقف اعتبار صفر یعنی فروش نقدی؛ مهلت پرداخت، موعد فاکتورهای مشتری را می‌سازد.</p>
+              </div>
+              <button className="close-button" onClick={() => setCustomerModalOpen(false)}>×</button>
+            </div>
+            <form onSubmit={saveCustomer}>
+              <div className="form-grid">
+                <label>کد مشتری <b>*</b>
+                  <input required maxLength={50} value={customerForm.code} onChange={(e) => setCustomerForm({ ...customerForm, code: e.target.value })} placeholder="مثلاً C-001" />
+                </label>
+                <label>نام مشتری <b>*</b>
+                  <input required maxLength={200} value={customerForm.name} onChange={(e) => setCustomerForm({ ...customerForm, name: e.target.value })} placeholder="نام فروشگاه یا شرکت" />
+                </label>
+                <label>نوع مشتری
+                  <select value={customerForm.type} onChange={(e) => setCustomerForm({ ...customerForm, type: e.target.value })}>
+                    {Object.entries(customerTypeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                <label>نام رابط
+                  <input maxLength={200} value={customerForm.contactName} onChange={(e) => setCustomerForm({ ...customerForm, contactName: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label>تلفن تماس
+                  <input maxLength={30} dir="ltr" value={customerForm.phone} onChange={(e) => setCustomerForm({ ...customerForm, phone: e.target.value })} placeholder="09..." />
+                </label>
+                <label>شهر
+                  <input maxLength={100} value={customerForm.city} onChange={(e) => setCustomerForm({ ...customerForm, city: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label className="full-field">نشانی
+                  <input maxLength={500} value={customerForm.address} onChange={(e) => setCustomerForm({ ...customerForm, address: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label>شناسه‌ی مالیاتی/اقتصادی
+                  <input maxLength={50} value={customerForm.taxId} onChange={(e) => setCustomerForm({ ...customerForm, taxId: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label>سقف اعتبار (تومان)
+                  <input type="number" min="0" step="0.01" value={customerForm.creditLimit} onChange={(e) => setCustomerForm({ ...customerForm, creditLimit: e.target.value })} />
+                </label>
+                <label>مهلت پرداخت (روز)
+                  <input type="number" min="0" max="365" step="1" value={customerForm.paymentTermsDays} onChange={(e) => setCustomerForm({ ...customerForm, paymentTermsDays: e.target.value })} />
+                </label>
+                <label>لیست قیمت
+                  <select value={customerForm.priceListId} onChange={(e) => setCustomerForm({ ...customerForm, priceListId: e.target.value })}>
+                    <option value="">بدون لیست (پیش‌فرض / قیمت پایه)</option>
+                    {priceLists.filter((list) => list.isActive || String(list.id) === customerForm.priceListId).map((list) => (
+                      <option key={list.id} value={list.id}>{list.name}{list.isDefault ? ' (پیش‌فرض)' : ''}{list.isActive ? '' : ' (غیرفعال)'}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="active-toggle">
+                <input type="checkbox" checked={customerForm.isActive} onChange={(e) => setCustomerForm({ ...customerForm, isActive: e.target.checked })} />
+                مشتری فعال باشد (مشتری غیرفعال سفارش تازه نمی‌گیرد)
+              </label>
+              {error && <div className="alert">{error}</div>}
+              <div className="modal-actions">
+                <button type="button" className="secondary-button" onClick={() => setCustomerModalOpen(false)}>انصراف</button>
+                <button type="submit" className="primary-button" disabled={customerSaving}>
+                  {customerSaving ? 'در حال ذخیره...' : editingCustomerId ? 'ذخیره تغییرات' : 'ثبت مشتری'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {priceListModalOpen && (
+        <div className="modal-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setPriceListModalOpen(false)
+        }}>
+          <section className="product-modal">
+            <div className="modal-heading">
+              <div>
+                <h2>{editingPriceListId ? 'ویرایش لیست قیمت' : 'ثبت لیست قیمت جدید'}</h2>
+                <p>لیست پیش‌فرض برای مشتری بدون لیست منتسب به کار می‌رود؛ حداکثر یک لیست پیش‌فرض فعال وجود دارد.</p>
+              </div>
+              <button className="close-button" onClick={() => setPriceListModalOpen(false)}>×</button>
+            </div>
+            <form onSubmit={savePriceList}>
+              <div className="form-grid">
+                <label>کد لیست قیمت <b>*</b>
+                  <input required maxLength={50} value={priceListForm.code} onChange={(e) => setPriceListForm({ ...priceListForm, code: e.target.value })} placeholder="مثلاً PL-WHOLESALE" />
+                </label>
+                <label>نام لیست قیمت <b>*</b>
+                  <input required maxLength={200} value={priceListForm.name} onChange={(e) => setPriceListForm({ ...priceListForm, name: e.target.value })} placeholder="مثلاً قیمت عمده‌فروشی" />
+                </label>
+                <label className="full-field">توضیح
+                  <input maxLength={500} value={priceListForm.description} onChange={(e) => setPriceListForm({ ...priceListForm, description: e.target.value })} placeholder="اختیاری" />
+                </label>
+              </div>
+              <label className="active-toggle">
+                <input type="checkbox" checked={priceListForm.isActive} onChange={(e) => setPriceListForm({ ...priceListForm, isActive: e.target.checked })} />
+                لیست قیمت فعال باشد
+              </label>
+              <label className="active-toggle">
+                <input type="checkbox" checked={priceListForm.isDefault} onChange={(e) => setPriceListForm({ ...priceListForm, isDefault: e.target.checked })} />
+                لیست پیش‌فرض باشد (پیش‌فرض قبلی کنار می‌رود)
+              </label>
+              {error && <div className="alert">{error}</div>}
+              <div className="modal-actions">
+                <button type="button" className="secondary-button" onClick={() => setPriceListModalOpen(false)}>انصراف</button>
+                <button type="submit" className="primary-button" disabled={priceListSaving}>
+                  {priceListSaving ? 'در حال ذخیره...' : editingPriceListId ? 'ذخیره تغییرات' : 'ثبت لیست قیمت'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
 
       {modalOpen && (
         <div className="modal-backdrop" onMouseDown={(event) => {
