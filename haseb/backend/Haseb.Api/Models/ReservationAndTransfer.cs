@@ -1,6 +1,6 @@
 namespace Haseb.Api.Models;
 
-// ساختار رزرو و انتقال در فاز ۱ ساخته می‌شود؛ منطق عملیاتی آن‌ها فاز ۳ و ۴ است.
+// ساختار رزرو و انتقال در فاز ۱ ساخته شد؛ منطق رزرو در فاز ۳ و انتقال در فاز ۴ است.
 public static class ReservationStatuses
 {
     public const string Active = "Active";
@@ -38,6 +38,21 @@ public class ReservationAllocation
     public StockReservation? StockReservation { get; set; }
     public Product? Product { get; set; }
     public StockBatch? StockBatch { get; set; }
+}
+
+// ثبت عملیات مصرف/آزادسازی رزرو برای ضد تکرار: تکرار درخواست با همان کلید،
+// عملیات قبلی را برمی‌گرداند و موجودی را دوباره تغییر نمی‌دهد (سند طراحی، بخش ۴).
+public class ReservationOperation
+{
+    public int Id { get; set; }
+    public int StockReservationId { get; set; }
+    // Consume | Release
+    public string OperationType { get; set; } = "";
+    public int? ProductId { get; set; }
+    public decimal Quantity { get; set; }
+    public string IdempotencyKey { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public StockReservation? StockReservation { get; set; }
 }
 
 public static class TransferStatuses

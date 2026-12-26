@@ -18,6 +18,7 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<ProductUnitConversion> ProductUnitConversions => Set<ProductUnitConversion>();
     public DbSet<StockReservation> StockReservations => Set<StockReservation>();
     public DbSet<ReservationAllocation> ReservationAllocations => Set<ReservationAllocation>();
+    public DbSet<ReservationOperation> ReservationOperations => Set<ReservationOperation>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferLine> StockTransferLines => Set<StockTransferLine>();
 
@@ -184,6 +185,18 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(a => a.StockBatch).WithMany()
                 .HasForeignKey(a => a.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ReservationOperation>(entity =>
+        {
+            entity.Property(o => o.OperationType).HasMaxLength(20).IsRequired();
+            entity.Property(o => o.Quantity).HasPrecision(18, 3);
+            entity.Property(o => o.IdempotencyKey).HasMaxLength(100).IsRequired();
+            // هر کلید عملیات فقط یک بار ثبت می‌شود.
+            entity.HasIndex(o => o.IdempotencyKey).IsUnique();
+            entity.HasOne(o => o.StockReservation).WithMany()
+                .HasForeignKey(o => o.StockReservationId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

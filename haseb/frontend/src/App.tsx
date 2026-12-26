@@ -18,7 +18,9 @@ type Product = {
 type Warehouse = { id: number; code: string; name: string; type: string; isActive: boolean }
 type Balance = { id: number; warehouseId: number; warehouseName: string; productId: number; productCode: string; productName: string; unit: string; stockBatchId: number; batchCode: string; productionDate?: string | null; expiryDate?: string | null; isLegacyBatch: boolean; quantity: number; reservedQuantity: number; availableQuantity: number }
 
-type InventoryRow = { productId: number; code: string; name: string; category: string; unit: string; quantity: number; minimumQuantity: number; isLowStock: boolean }
+type InventoryRow = { productId: number; code: string; name: string; category: string; unit: string; quantity: number; reservedQuantity: number; availableQuantity: number; minimumQuantity: number; isLowStock: boolean }
+type ReservationAllocation = { id: number; productId: number; productCode?: string; productName?: string; unit?: string; stockBatchId: number; batchCode?: string; expiryDate?: string | null; quantity: number; consumedQuantity: number; releasedQuantity: number; remainingQuantity: number }
+type Reservation = { id: number; warehouseId: number; warehouseName?: string; referenceType?: string | null; referenceId?: number | null; status: string; statusLabel: string; expiresAt: string; createdAt: string; allocations: ReservationAllocation[] }
 type Movement = { id: number; productId: number; productName: string; productCode: string; type: string; movementType?: string; warehouseName?: string; batchCode?: string; expiryDate?: string | null; quantity: number; balanceAfter: number; originalQuantity?: number | null; originalUnit?: string | null; description?: string; createdAt: string; unit: string }
 
 type ProductForm = {
@@ -77,6 +79,16 @@ export default function App() {
   const [receiptDescription, setReceiptDescription] = useState('')
   const [receiptSaving, setReceiptSaving] = useState(false)
   const receiptIdempotencyKey = useRef<string | null>(null)
+  const [reservations, setReservations] = useState<Reservation[]>([])
+  const [reservationProductId, setReservationProductId] = useState('')
+  const [reservationWarehouseId, setReservationWarehouseId] = useState('')
+  const [reservationQuantity, setReservationQuantity] = useState('')
+  const [reservationUnit, setReservationUnit] = useState('')
+  const [reservationReference, setReservationReference] = useState('')
+  const [reservationSaving, setReservationSaving] = useState(false)
+  const [reservationActionId, setReservationActionId] = useState<number | null>(null)
+  const reservationIdempotencyKey = useRef<string | null>(null)
+  const reservationActionKeys = useRef<Record<string, string>>({})
   // کلید Idempotency یک تلاش ثبت گردش؛ در تلاش دوباره با همان ورودی‌ها ثابت می‌ماند
   // تا ثبت دوباره موجودی را دوبار تغییر ندهد و با تغییر ورودی یا موفقیت، تازه می‌شود.
   const movementIdempotencyKey = useRef<string | null>(null)
@@ -111,15 +123,17 @@ export default function App() {
   }
 
   async function loadInventory() {
-    const [stockResponse, movementResponse, warehouseResponse, balanceResponse] = await Promise.all([
+    const [stockResponse, movementResponse, warehouseResponse, balanceResponse, reservationResponse] = await Promise.all([
       fetch('/api/v1/inventory'), fetch('/api/v1/inventory/movements'),
       fetch('/api/v1/warehouses'), fetch('/api/v1/inventory/balances'),
+      fetch('/api/v1/inventory/reservations'),
     ])
     if (!stockResponse.ok || !movementResponse.ok) throw new Error('دریافت اطلاعات انبار ناموفق بود.')
     setInventory(await stockResponse.json())
     setMovements(await movementResponse.json())
     if (warehouseResponse.ok) setWarehouses(await warehouseResponse.json())
     if (balanceResponse.ok) setBalances(await balanceResponse.json())
+    if (reservationResponse.ok) setReservations(await reservationResponse.json())
   }
 
   async function saveMinimum(productId: number, current: number) {
@@ -234,6 +248,83 @@ export default function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطای ثبت رسید')
     } finally { setReceiptSaving(false) }
+  }
+
+  useEffect(() => {
+    reservationIdempotencyKey.current = null
+  }, [reservationProductId, reservationWarehouseId, reservationQuantity, reservationUnit, reservationReference])
+
+  const reservationProduct = products.find(p => p.id === Number(reservationProductId))
+  const newIdempotencyKey = (prefix: string) =>
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+  async function saveReservation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const quantity = Number(reservationQuantity)
+    if (!reservationProductId || !Number.isFinite(quantity) || quantity <= 0) {
+      setError('کالا و مقدار مثبت رزرو را وارد کنید.')
+      return
+    }
+    setReservationSaving(true)
+    setError('')
+    if (!reservationIdempotencyKey.current)
+      reservationIdempotencyKey.current = newIdempotencyKey('reservation')
+    try {
+      const referenceId = reservationReference.trim() ? Number(reservationReference) : null
+      const response = await fetch('/api/v1/inventory/reservations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': reservationIdempotencyKey.current },
+        body: JSON.stringify({
+          warehouseId: reservationWarehouseId ? Number(reservationWarehouseId) : null,
+          referenceType: referenceId !== null && Number.isFinite(referenceId) ? 'Order' : null,
+          referenceId: referenceId !== null && Number.isFinite(referenceId) ? referenceId : null,
+          items: [{ productId: Number(reservationProductId), quantity, unit: reservationUnit || null }],
+          idempotencyKey: reservationIdempotencyKey.current,
+        }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ثبت رزرو ناموفق بود.')
+      reservationIdempotencyKey.current = null
+      setReservationQuantity('')
+      setReservationReference('')
+      await loadInventory()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ثبت رزرو')
+    } finally { setReservationSaving(false) }
+  }
+
+  async function reservationAction(reservation: Reservation, action: 'release' | 'consume') {
+    const label = action === 'release' ? 'آزادسازی کامل رزرو' : 'مصرف کامل رزرو و ثبت خروج فروش'
+    if (!window.confirm(`${label} شماره ${reservation.id} انجام شود؟`)) return
+    setReservationActionId(reservation.id)
+    setError('')
+    const mapKey = `${reservation.id}-${action}`
+    if (!reservationActionKeys.current[mapKey])
+      reservationActionKeys.current[mapKey] = newIdempotencyKey(action)
+    try {
+      const response = await fetch(`/api/v1/inventory/reservations/${reservation.id}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': reservationActionKeys.current[mapKey] },
+        body: JSON.stringify({ idempotencyKey: reservationActionKeys.current[mapKey] }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'عملیات رزرو ناموفق بود.')
+      delete reservationActionKeys.current[mapKey]
+      await loadInventory()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای عملیات رزرو')
+    } finally { setReservationActionId(null) }
+  }
+
+  const reservationExpiryLabel = (reservation: Reservation) => {
+    if (reservation.status !== 'Active' && reservation.status !== 'PartiallyConsumed')
+      return '—'
+    const hours = Math.round((new Date(reservation.expiresAt).getTime() - Date.now()) / 3600000)
+    if (hours <= 0) return 'مهلت تمام شده'
+    if (hours < 24) return `${money(hours)} ساعت مانده`
+    return `${money(Math.round(hours / 24))} روز مانده`
   }
 
   useEffect(() => {
@@ -525,10 +616,21 @@ export default function App() {
           </form>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>وضعیت موجودی</h2><span>{money(visibleInventory.length)} قلم نمایش داده می‌شود</span></div><div className="table-actions"><input aria-label="جست‌وجوی موجودی" placeholder="جست‌وجوی کد یا نام کالا" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)}/><label className="low-stock-filter"><input type="checkbox" checked={onlyLowStock} onChange={e=>setOnlyLowStock(e.target.checked)}/> فقط کمبودها</label><select aria-label="مرتب‌سازی موجودی" value={inventorySort} onChange={e=>setInventorySort(e.target.value as 'name'|'quantity')}><option value="name">مرتب‌سازی نام</option><option value="quantity">کمترین موجودی</option></select><button className="refresh-button" onClick={()=>{setLoading(true);loadInventory().catch((err:Error)=>setError(err.message)).finally(()=>setLoading(false))}}>↻</button></div></div>
-          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={8} className="empty-state">در حال دریافت…</td></tr> : visibleInventory.length === 0 ? <tr><td colSpan={8} className="empty-state">موردی با این فیلتر پیدا نشد.</td></tr> : visibleInventory.map(row=><tr key={row.productId}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/><button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button></div></td></tr>)}</tbody></table></div>
+          <div className="table-wrap"><table><thead><tr><th>کد</th><th>کالا</th><th>گروه</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>حداقل</th><th>واحد</th><th>وضعیت</th><th>تنظیم حداقل</th></tr></thead><tbody>{loading ? <tr><td colSpan={10} className="empty-state">در حال دریافت…</td></tr> : visibleInventory.length === 0 ? <tr><td colSpan={10} className="empty-state">موردی با این فیلتر پیدا نشد.</td></tr> : visibleInventory.map(row=><tr key={row.productId}><td>{row.code}</td><td className="product-name">{row.name}</td><td>{row.category||'—'}</td><td>{money(row.quantity)}</td><td>{money(row.reservedQuantity)}</td><td>{money(row.availableQuantity)}</td><td>{money(row.minimumQuantity)}</td><td>{row.unit}</td><td><span className={`status ${row.isLowStock?'status-inactive':'status-active'}`}><i/>{row.isLowStock?'کمبود':'مناسب'}</span></td><td><div className="minimum-editor"><input aria-label={`حداقل موجودی ${row.name}`} type="number" min="0" step="0.001" value={minimumDrafts[row.productId] ?? String(row.minimumQuantity)} onChange={e=>setMinimumDrafts(previous=>({...previous,[row.productId]:e.target.value}))}/><button className="text-button" onClick={()=>saveMinimum(row.productId,row.minimumQuantity)}>ذخیره</button></div></td></tr>)}</tbody></table></div>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>موجودی به تفکیک بچ</h2><span>مانده هر بچ در هر انبار؛ بچ نزدیک انقضا با هشدار و بچ منقضی غیرقابل فروش است.</span></div><select aria-label="فیلتر انبار" value={warehouseFilter} onChange={e=>setWarehouseFilter(e.target.value)}><option value="">همه انبارها</option>{warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
           <div className="table-wrap"><table><thead><tr><th>انبار</th><th>کالا</th><th>کد بچ</th><th>تاریخ انقضا</th><th>موجودی فیزیکی</th><th>رزروشده</th><th>قابل فروش</th><th>وضعیت</th></tr></thead><tbody>{balances.filter(b=>!warehouseFilter || b.warehouseId===Number(warehouseFilter)).length===0 ? <tr><td colSpan={8} className="empty-state">مانده‌ای برای نمایش وجود ندارد.</td></tr> : balances.filter(b=>!warehouseFilter || b.warehouseId===Number(warehouseFilter)).map(b=>{ const days = b.expiryDate ? Math.ceil((new Date(b.expiryDate).getTime() - Date.now()) / 86400000) : null; const expired = days !== null && days < 0; const near = days !== null && days >= 0 && days <= 30; return <tr key={b.id}><td>{b.warehouseName}</td><td className="product-name">{b.productCode} — {b.productName}</td><td>{b.isLegacyBatch ? 'قدیمی' : b.batchCode}</td><td>{b.expiryDate ? new Date(b.expiryDate).toLocaleDateString('fa-IR') : '—'}</td><td>{money(b.quantity)} {b.unit}</td><td>{money(b.reservedQuantity)}</td><td>{money(expired ? 0 : b.availableQuantity)} {b.unit}</td><td><span className={`status ${expired || near ? 'status-inactive' : 'status-active'}`}><i/>{expired ? 'منقضی' : near ? `نزدیک انقضا (${money(days ?? 0)} روز)` : 'سالم'}</span></td></tr> })}</tbody></table></div>
+        </section>
+        <section className="table-card"><div className="table-heading"><div><h2>رزرو موجودی</h2><span>کنارگذاشتن کالا برای سفارش با تخصیص FEFO؛ مهلت پیش‌فرض رزرو ۴۸ ساعت است و پس از آن موجودی خودکار آزاد می‌شود.</span></div></div>
+          <form className="inventory-form" onSubmit={saveReservation}>
+            <label>کالا<select required value={reservationProductId} onChange={e => { setReservationProductId(e.target.value); setReservationUnit('') }}><option value="">انتخاب کالا</option>{products.filter(p=>p.isActive).map(p=><option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}</select></label>
+            <label>انبار<select value={reservationWarehouseId} onChange={e=>setReservationWarehouseId(e.target.value)}><option value="">انبار اصلی (پیش‌فرض)</option>{warehouses.filter(w=>w.isActive && w.type === 'Main').map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+            <label>مقدار<input required type="number" min="0.001" step="0.001" value={reservationQuantity} onChange={e=>setReservationQuantity(e.target.value)} /></label>
+            <label>واحد<select value={reservationUnit} onChange={e=>setReservationUnit(e.target.value)}><option value="">{reservationProduct ? reservationProduct.unit : 'واحد پایه'}</option>{(reservationProduct?.unitConversions ?? []).map(c=><option key={c.unitName} value={c.unitName}>{c.unitName} (هر واحد {money(c.factorToBase)} {reservationProduct?.unit})</option>)}</select></label>
+            <label>شماره سفارش (اختیاری)<input type="number" min="1" step="1" value={reservationReference} onChange={e=>setReservationReference(e.target.value)} placeholder="جای‌نگهدارنده تا ساخت ماژول سفارش" /></label>
+            <button className="primary-button" disabled={reservationSaving || products.filter(p=>p.isActive).length===0}>{reservationSaving ? 'در حال ثبت…' : 'ثبت رزرو'}</button>
+          </form>
+          <div className="table-wrap"><table><thead><tr><th>شماره</th><th>انبار</th><th>سند مرجع</th><th>وضعیت</th><th>مهلت</th><th>تخصیص بچ‌ها</th><th>عملیات</th></tr></thead><tbody>{reservations.length===0 ? <tr><td colSpan={7} className="empty-state">رزروی ثبت نشده است.</td></tr> : reservations.map(r=><tr key={r.id}><td>{money(r.id)}</td><td>{r.warehouseName || '—'}</td><td>{r.referenceId ? `${r.referenceType || 'سند'} ${money(r.referenceId)}` : '—'}</td><td><span className={`status ${r.status==='Active' || r.status==='PartiallyConsumed' ? 'status-active' : 'status-inactive'}`}><i/>{r.statusLabel}</span></td><td>{reservationExpiryLabel(r)}<br/><small>{new Date(r.expiresAt).toLocaleString('fa-IR')}</small></td><td>{r.allocations.map(a=><div key={a.id}>{a.productCode} — {a.productName} / بچ {a.batchCode || '—'}{a.expiryDate ? ` (انقضا ${new Date(a.expiryDate).toLocaleDateString('fa-IR')})` : ''}: باقی‌مانده {money(a.remainingQuantity)} از {money(a.quantity)} {a.unit || ''}</div>)}</td><td>{(r.status==='Active' || r.status==='PartiallyConsumed') ? <div className="minimum-editor"><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'consume')}>مصرف و خروج</button><button className="text-button" disabled={reservationActionId===r.id} onClick={()=>reservationAction(r,'release')}>آزادسازی</button></div> : '—'}</td></tr>)}</tbody></table></div>
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>آخرین گردش‌های انبار</h2><span>{money(visibleMovements.length)} رویداد</span></div><select aria-label="فیلتر نوع گردش" value={movementFilter} onChange={e=>setMovementFilter(e.target.value as 'all'|'in'|'out')}><option value="all">همه گردش‌ها</option><option value="in">ورودها</option><option value="out">خروج‌ها</option></select></div><div className="table-wrap"><table><thead><tr><th>زمان</th><th>کد کالا</th><th>کالا</th><th>انبار / بچ</th><th>نوع</th><th>مقدار</th><th>مانده</th><th>شرح</th></tr></thead><tbody>{visibleMovements.length === 0 ? <tr><td colSpan={8} className="empty-state">گردشی برای نمایش وجود ندارد.</td></tr> : visibleMovements.map(m=><tr key={m.id}><td>{new Date(m.createdAt).toLocaleString('fa-IR')}</td><td>{m.productCode}</td><td>{m.productName}</td><td>{m.warehouseName || '—'}{m.batchCode ? ` / ${m.batchCode}` : ''}</td><td>{m.type==='in'?'ورود':'خروج'}</td><td>{money(m.quantity)} {m.unit}</td><td>{money(m.balanceAfter)} {m.unit}</td><td>{m.description||'—'}</td></tr>)}</tbody></table></div></section>
       </section>}

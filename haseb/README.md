@@ -161,6 +161,48 @@ carried every field):
   (testhost connection timeout), so CI remains the place to confirm the
   official test run once the workflow file is applied.
 
-Remaining: Phase 3 reservations, Phase 4 transfers/quarantine returns,
-Phase 5 alerts/UI completion, warehouse management endpoints, and removing
-the legacy `Inventories` table after reconciliation is trusted.
+## Phase 3: stock reservations
+
+- `POST /api/v1/inventory/reservations` reserves stock with FEFO allocation
+  across batches (nearest expiry first, no-expiry LEGACY last; expired
+  batches and already-reserved quantity excluded). Items may span multiple
+  products; unit conversion applies. Insufficient available stock rejects
+  the whole reservation with the available quantity (no silent partial
+  reservation). Only the main warehouse is reservable; quarantine and
+  in-transit stock is not sellable. Reference type/id is an order
+  placeholder until the sales module exists.
+- Reservation lifetime defaults to 48 hours, configurable via
+  `Inventory:ReservationLifetimeHours`. Overdue reservations are released
+  by a background sweep (`Inventory:ReservationExpirySweepMinutes`, default
+  5) and lazily on reads, allocation and manual stock-out, so available
+  stock is always correct.
+- `POST /api/v1/inventory/reservations/{id}/release` releases fully or
+  partially (partial release takes from the latest-expiry lines first,
+  keeping the FEFO allocation). `.../consume` converts the reservation to
+  `SalesIssue` movements per allocation line, supports partial consumption
+  (remainder stays active), and links movements to the allocation and
+  reference document. `GET` list/detail with status/product/warehouse
+  filters. Statuses: Active, PartiallyConsumed, Consumed, Released,
+  Expired.
+- Available stock (physical − reserved, non-expired batches) is exposed on
+  `GET /api/v1/inventory` and balances; low-stock warnings use available
+  quantity. Manual stock-out cannot take reserved stock.
+- Idempotency keys are honored on create, consume and release (operation
+  keys stored in `ReservationOperations`, added by migration
+  `ReservationOperationsPhase3`); concurrency uses the warehouse+product
+  advisory lock, locks taken in product-id order for multi-item documents.
+- Frontend (Persian RTL): reservation form (warehouse/product/quantity/
+  unit/order reference), reservation list with status, expiry countdown and
+  allocation lines, consume/release actions with confirmation, and
+  physical/reserved/available columns in the inventory table.
+- Verified against real PostgreSQL from a post-Phase-2 database: 25/25
+  checks passed, including FEFO reservation split (EARLY 24 + LATE 6),
+  over-reservation and manual-out rejection with available=9, partial
+  consume/release with idempotent replays, expiry freeing stock, and 10
+  concurrent reservations against available 6 yielding exactly 6 successes.
+  Backend, test project and frontend build; `dotnet test` execution still
+  cannot complete in the preparation environment (testhost timeout).
+
+Remaining: Phase 4 transfers/quarantine returns, Phase 5 alerts/UI
+completion, warehouse management endpoints, and removing the legacy
+`Inventories` table after reconciliation is trusted.
