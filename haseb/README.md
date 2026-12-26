@@ -1005,6 +1005,86 @@ What exists now:
   untouched. Deleting a supplier or product with receipt/invoice history
   now also returns 409.
 
-Not yet built (do not treat as done): returns to supplier, supplier
-payments and allocation, supplier statement, and unreceived-order alerts.
-Those are Phase C in the design doc.
+## Purchasing + suppliers — Phase C (payments, returns, statement, reorder)
+
+- Supplier payments (`/api/v1/supplier-payments`, number `SPAY-000001`):
+  amount, method (cash/card/cheque/transfer/other), date and reference,
+  allocated to one or many finalized supplier invoices of the same supplier;
+  partial payments are supported and the unallocated remainder is a
+  prepayment balance. Allocation never exceeds an invoice's remaining
+  amount (allocations + applied credit), reversed/credit-note invoices
+  cannot be paid (409), and paying a `Variance` invoice additionally needs
+  the `purchase-invoices.match.approve` permission (purchasing/finance
+  manager) plus a reason, audited as `supplier-payments.variance.approve`.
+  Invoice payment status (`Unpaid` / `PartiallyPaid` / `Paid`, plus overdue
+  flag and remaining amount) is computed and returned on invoice reads.
+  Prepayment and approved return credit are applied automatically to new
+  invoices and, on return approval, to open invoices (oldest due date
+  first) — except `Variance` invoices, which only take credit through the
+  manual `POST /api/v1/suppliers/{id}/apply-credit` with the same approval
+  and reason. Payment correction is only by reversal with a reason
+  (`POST /api/v1/supplier-payments/{id}/reverse`, idempotent); a reversed
+  payment and credit applied from it drop out of every balance and invoice
+  status. An invoice with payments/credit applied can no longer be
+  reversed (409) until the payment is reversed. Paying an existing debt of
+  a deactivated supplier stays allowed; deactivation only blocks new
+  purchase commitments. Create/reverse are idempotent and serialized per
+  supplier by an advisory lock, so parallel payments cannot over-allocate.
+- Returns to supplier (`/api/v1/purchase-returns`, number `PRT-000001`):
+  linked to receipt lines and the original batch (order/invoice line kept
+  when known), mandatory reason, stock out from main or quarantine through
+  the immutable movement ledger (`PurchaseReturn` movements referencing the
+  return document). Both the accepted quantity and the rejected-quarantine
+  quantity of a receipt line are returnable; the returned total per receipt
+  line and source never exceeds what was received there, and never exceeds
+  the batch's available (physical − reserved) quantity in the source
+  warehouse, so stock never goes negative. Line credit is snapshotted from
+  the receipt base unit cost plus the invoice/order/product tax rate. The
+  financial effect lands only on approval
+  (`POST /api/v1/purchase-returns/{id}/approve`): before that the balance
+  is unchanged, and a rejected credit
+  (`POST /api/v1/purchase-returns/{id}/reject`, reason required) never
+  touches the balance while the stock-out stands. Create/decide are
+  idempotent; parallel returns cannot over-return.
+- Supplier payable and statement (`GET /api/v1/suppliers/{id}/payable`,
+  `GET /api/v1/suppliers/{id}/statement`, `suppliers.balance.view`): the
+  balance is always computed — finalized invoices − invoice credit notes −
+  approved return credits − non-reversed payments — with total payments,
+  total return credits, unapplied prepayment/credit, and open/overdue
+  remaining amounts. The statement lists invoices, credit notes, payments,
+  payment reversals and returns (pending/rejected shown with zero financial
+  effect) with a running balance that reconciles exactly:
+  balance = open-invoice remaining − unapplied credit.
+- Reorder suggestions (`GET /api/v1/purchase-orders/reorder-suggestions`,
+  `purchase-orders.view`, read-only): products whose available stock
+  (physical − reserved, non-expired batches, main warehouses) is at or
+  below the configured minimum, with shortage, a suggested quantity up to
+  `coverFactor` × minimum (query parameter, default 2, range 1–10), and
+  the last supplier and base unit cost from the latest receipt (falling
+  back to the latest purchase order). No purchase order is created
+  automatically.
+- Permissions: 6 new codes (`purchase-returns.view/create/approve`,
+  `supplier-payments.view/create/reverse`) appended to the catalog
+  (now 81). Finance creates/reverses payments and approves return credit
+  with the purchasing manager; warehouse and the purchasing specialist
+  record returns but cannot approve credit or pay. Payment create/reverse,
+  variance payment approval, credit application and return
+  create/approve/reject are written to the hash-chained audit log.
+- Frontend: payments tab with multi-invoice allocation form (prepayment
+  remainder and variance-approval reason shown live), returns tab with
+  per-receipt-line returnable quantities and approve/reject actions,
+  supplier statement tab with summary, running balance and manual credit
+  application, and a reorder-suggestions tab
+  (`frontend/src/PurchasingPhaseC.tsx`), all Persian RTL with permission
+  visibility, server error messages, confirmations and stable idempotency
+  keys. Invoice lists/details show payment status and remaining amount.
+- Migration `PurchasingPhaseC` creates `SupplierPayments`,
+  `SupplierPaymentAllocations`, `SupplierCreditApplications`,
+  `PurchaseReturns` and `PurchaseReturnLines` and seeds the new
+  permissions and matrix rows; existing business data is untouched.
+  Deleting a supplier or product with payment/return history also returns
+  409.
+
+Purchasing Phases A–C are complete. Not yet built (do not treat as done):
+unreceived/late-delivery order alerts and a supplier price list; see the
+open decisions in the design doc.

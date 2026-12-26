@@ -4,6 +4,9 @@ import {
   InvoicesTab, ReceiptForm, ReceiptsTab, SupplierPayableView,
   ThreeWayMatchView,
 } from './PurchasingDocuments'
+import {
+  PaymentsTab, ReorderTab, ReturnsTab, StatementTab,
+} from './PurchasingPhaseC'
 
 // خرید و تأمین‌کنندگان (فازهای A و B؛ سند طراحی
 // docs/design/purchasing-suppliers-fa.md). این صفحه فقط وقتی دیده می‌شود
@@ -112,11 +115,17 @@ export default function PurchasingPage() {
   const canOrders = hasPermission('purchase-orders.view')
   const canReceipts = hasPermission('purchase-receipts.view')
   const canInvoices = hasPermission('purchase-invoices.view')
+  const canPayments = hasPermission('supplier-payments.view')
+  const canReturns = hasPermission('purchase-returns.view')
+  const canStatement = hasPermission('suppliers.balance.view')
   const [tab, setTab] = useState<
-    'suppliers' | 'orders' | 'receipts' | 'invoices'>(
+    'suppliers' | 'orders' | 'receipts' | 'invoices' | 'payments'
+    | 'returns' | 'statement' | 'reorder'>(
     canOrders ? 'orders'
       : canReceipts ? 'receipts'
-        : canInvoices ? 'invoices' : 'suppliers')
+        : canInvoices ? 'invoices'
+          : canPayments ? 'payments'
+            : canReturns ? 'returns' : 'suppliers')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(false)
@@ -567,9 +576,9 @@ export default function PurchasingPage() {
         <div>
           <div className="eyebrow">مدیریت خرید</div>
           <h1>خرید و تأمین‌کنندگان</h1>
-          <p>تأمین‌کنندگان، سفارش‌های خرید، رسیدها و فاکتورهای خرید را مدیریت
-            کنید. سفارش خرید به‌تنهایی موجودی انبار را زیاد نمی‌کند؛ ورود کالا
-            فقط با رسید خرید انجام می‌شود.</p>
+          <p>تأمین‌کنندگان، سفارش‌های خرید، رسیدها، فاکتورها، پرداخت‌ها و
+            برگشت کالا را مدیریت کنید. سفارش خرید به‌تنهایی موجودی انبار را
+            زیاد نمی‌کند؛ ورود کالا فقط با رسید خرید انجام می‌شود.</p>
         </div>
         {tab === 'suppliers' && hasPermission('suppliers.create') && (
           <button className="primary-button" onClick={openCreateSupplier}>
@@ -599,6 +608,22 @@ export default function PurchasingPage() {
         {canInvoices && (
           <button className={tab === 'invoices' ? 'selected' : ''}
             onClick={() => setTab('invoices')}>فاکتورهای خرید</button>
+        )}
+        {canPayments && (
+          <button className={tab === 'payments' ? 'selected' : ''}
+            onClick={() => setTab('payments')}>پرداخت‌ها</button>
+        )}
+        {canReturns && (
+          <button className={tab === 'returns' ? 'selected' : ''}
+            onClick={() => setTab('returns')}>برگشت به تأمین‌کننده</button>
+        )}
+        {canStatement && (
+          <button className={tab === 'statement' ? 'selected' : ''}
+            onClick={() => setTab('statement')}>صورت‌حساب تأمین‌کننده</button>
+        )}
+        {canOrders && (
+          <button className={tab === 'reorder' ? 'selected' : ''}
+            onClick={() => setTab('reorder')}>پیشنهاد سفارش مجدد</button>
         )}
       </div>
 
@@ -759,6 +784,10 @@ export default function PurchasingPage() {
 
       {tab === 'receipts' && canReceipts && <ReceiptsTab />}
       {tab === 'invoices' && canInvoices && <InvoicesTab />}
+      {tab === 'payments' && canPayments && <PaymentsTab />}
+      {tab === 'returns' && canReturns && <ReturnsTab />}
+      {tab === 'statement' && canStatement && <StatementTab />}
+      {tab === 'reorder' && canOrders && <ReorderTab />}
 
       {tab === 'orders' && canOrders && (
         <>
