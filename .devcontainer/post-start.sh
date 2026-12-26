@@ -7,6 +7,6 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT/haseb/.env" ] && command -v docker >/dev/null 2>&1; then
   echo "حاسب: روشن‌کردن سرویس‌ها در پس‌زمینه شروع شد؛ پیشرفت در haseb/smoke-report.txt"
-  nohup bash "$ROOT/.devcontainer/setup-background.sh" start >/dev/null 2>&1 &
+  setsid -f bash "$ROOT/.devcontainer/setup-background.sh" start >/dev/null 2>&1 </dev/null
 fi
 exit 0
