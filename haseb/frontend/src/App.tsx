@@ -23,6 +23,7 @@ type Customer = {
   creditLimit: number; paymentTermsDays: number
   priceListId?: number | null; priceListName?: string | null; isActive: boolean
   receivables: number; balance: number; availableCredit: number
+  confirmedOrderExposure?: number; creditExposure?: number
 }
 type PriceList = {
   id: number; code: string; name: string; description?: string | null
@@ -32,6 +33,48 @@ type PriceListItem = {
   id: number; priceListId: number; productId: number
   productCode?: string; productName?: string; unit?: string; basePrice?: number
   unitPrice: number; effectiveFrom?: string | null; effectiveTo?: string | null
+}
+
+// سفارش فروش (فاز B چرخه‌ی مشتری و سفارش)
+type OrderLine = {
+  id: number; productId: number; productCode?: string; productName?: string
+  baseUnit?: string; quantity: number; unit: string; baseQuantity: number
+  unitPrice: number; priceSource: string; priceSourceLabel: string
+  isPriceOverridden: boolean; discountPercent: number; taxRatePercent: number
+  lineSubtotal: number; lineDiscountAmount: number; orderDiscountAllocated: number
+  lineTaxAmount: number; lineTotal: number
+  deliveredQuantity: number; returnedQuantity: number
+}
+type SalesOrder = {
+  id: number; orderNumber: string; customerId: number
+  customerCode?: string; customerName?: string
+  warehouseId: number; warehouseName?: string
+  status: string; statusLabel: string; allowedTransitions: string[]
+  notes?: string | null; orderDiscountPercent: number; orderDiscountAmount: number
+  taxRatePercent: number; subtotal: number; lineDiscountTotal: number
+  orderDiscountTotal: number; discountTotal: number; taxTotal: number
+  grandTotal: number
+  creditApproved: boolean; creditApprovalReason?: string | null
+  discountApproved: boolean; discountApprovalReason?: string | null
+  approvedBy?: string | null
+  reservationId?: number | null; needsReReservation: boolean
+  reservationStatusLabel?: string | null; reservationExpiresAt?: string | null
+  createdAt: string; confirmedAt?: string | null
+  cancelledAt?: string | null; cancelReason?: string | null
+  lines: OrderLine[]
+}
+type OrderLineForm = {
+  productId: string; quantity: string; unit: string
+  unitPrice: string; priceHint: string; discountPercent: string
+}
+const emptyOrderLineForm: OrderLineForm = {
+  productId: '', quantity: '1', unit: '', unitPrice: '', priceHint: '', discountPercent: '0',
+}
+const orderStatusLabels: Record<string, string> = {
+  Draft: 'پیش‌نویس', Confirmed: 'تأییدشده (بدون رزرو)',
+  Reserved: 'رزروشده / آماده‌ی بارگیری', Loaded: 'بارگیری‌شده',
+  PartiallyDelivered: 'تحویل جزئی', Delivered: 'تحویل‌شده',
+  Completed: 'تکمیل‌شده', Cancelled: 'لغوشده',
 }
 type CustomerForm = {
   code: string; name: string; type: string; contactName: string; phone: string
@@ -123,7 +166,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders'>('products')
   const [inventory, setInventory] = useState<InventoryRow[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
   const [movementProductId, setMovementProductId] = useState('')
@@ -246,6 +289,28 @@ export default function App() {
   const [priceItemFrom, setPriceItemFrom] = useState('')
   const [priceItemTo, setPriceItemTo] = useState('')
   const [priceItemSaving, setPriceItemSaving] = useState(false)
+
+
+  // سفارش فروش (فاز B چرخه‌ی مشتری و سفارش)
+  const [orders, setOrders] = useState<SalesOrder[]>([])
+  const [orderSearch, setOrderSearch] = useState('')
+  const [orderStatusFilter, setOrderStatusFilter] = useState('')
+  const [orderNeedsFilter, setOrderNeedsFilter] = useState(false)
+  const [selectedOrder, setSelectedOrder] = useState<SalesOrder | null>(null)
+  const [orderModalOpen, setOrderModalOpen] = useState(false)
+  const [editingOrderId, setEditingOrderId] = useState<number | null>(null)
+  const [orderCustomerId, setOrderCustomerId] = useState('')
+  const [orderWarehouseId, setOrderWarehouseId] = useState('')
+  const [orderLinesForm, setOrderLinesForm] = useState<OrderLineForm[]>([{ ...emptyOrderLineForm }])
+  const [orderDiscountPercent, setOrderDiscountPercent] = useState('0')
+  const [orderDiscountAmount, setOrderDiscountAmount] = useState('0')
+  const [orderNotes, setOrderNotes] = useState('')
+  const [orderSaving, setOrderSaving] = useState(false)
+  const [orderActionId, setOrderActionId] = useState<number | null>(null)
+  const [salesTaxRate, setSalesTaxRate] = useState(10)
+  const [salesMaxDiscount, setSalesMaxDiscount] = useState(10)
+  const orderCreateKey = useRef<string | null>(null)
+  const orderActionKeys = useRef<Record<string, string>>({})
 
   async function loadProducts() {
     try {
@@ -1288,6 +1353,253 @@ export default function App() {
   const activeCustomersCount = customers.filter(c => c.isActive).length
   const totalCreditLimit = customers.reduce((sum, c) => sum + c.creditLimit, 0)
 
+
+  // ---- سفارش فروش (فاز B) ----
+  async function loadOrders() {
+    const params = new URLSearchParams({ pageSize: '500' })
+    if (orderSearch.trim()) params.set('search', orderSearch.trim())
+    if (orderStatusFilter) params.set('status', orderStatusFilter)
+    if (orderNeedsFilter) params.set('needsReReservation', 'true')
+    const [orderResponse, customerResponse, productResponse, warehouseResponse, balanceResponse] = await Promise.all([
+      fetch(`/api/v1/orders?${params.toString()}`),
+      fetch('/api/v1/customers?pageSize=500'),
+      fetch('/api/v1/products'),
+      fetch('/api/v1/warehouses'),
+      fetch('/api/v1/inventory/balances'),
+    ])
+    const orderBody = await orderResponse.json().catch(() => null)
+    if (!orderResponse.ok) throw new Error(orderBody?.error || 'دریافت فهرست سفارش‌ها ناموفق بود.')
+    const list = orderBody.items as SalesOrder[]
+    setOrders(list)
+    if (typeof orderBody.taxRatePercent === 'number') setSalesTaxRate(orderBody.taxRatePercent)
+    if (typeof orderBody.maxDiscountPercent === 'number') setSalesMaxDiscount(orderBody.maxDiscountPercent)
+    if (customerResponse.ok) setCustomers((await customerResponse.json()).items as Customer[])
+    if (productResponse.ok) setProducts(await productResponse.json())
+    if (warehouseResponse.ok) setWarehouses(await warehouseResponse.json())
+    if (balanceResponse.ok) setBalances(await balanceResponse.json())
+    setSelectedOrder(previous => previous
+      ? list.find(o => o.id === previous.id) || previous : previous)
+    setApiConnected(true)
+  }
+
+  const mainWarehouses = warehouses.filter(w => w.type === 'Main' && w.isActive)
+  const orderCustomer = customers.find(c => c.id === Number(orderCustomerId))
+
+  function availableFor(productId: number, warehouseId: number) {
+    return balances
+      .filter(b => b.productId === productId && b.warehouseId === warehouseId)
+      .reduce((sum, b) => sum + Math.max(0, b.availableQuantity), 0)
+  }
+
+  // قیمت خودکار ردیف از تعیین سه‌لایه‌ی سرور (لیست مشتری/پیش‌فرض/قیمت پایه).
+  async function refreshLinePrice(index: number, customerId: string, productId: string) {
+    if (!customerId || !productId) return
+    try {
+      const response = await fetch(`/api/v1/customers/${customerId}/prices/${productId}`)
+      const body = await response.json().catch(() => null)
+      if (!response.ok || !body) return
+      setOrderLinesForm(previous => previous.map((line, i) => i === index
+        ? { ...line, priceHint: `${body.unitPrice}|${body.sourceLabel}` } : line))
+    } catch { /* پیش‌نمایش قیمت اختیاری است؛ سرور هنگام ذخیره عکس‌برداری می‌کند */ }
+  }
+
+  function updateOrderLine(index: number, patch: Partial<OrderLineForm>) {
+    setOrderLinesForm(previous => previous.map((line, i) => i === index ? { ...line, ...patch } : line))
+    if (patch.productId !== undefined) {
+      const product = products.find(p => p.id === Number(patch.productId))
+      setOrderLinesForm(previous => previous.map((line, i) => i === index
+        ? { ...line, unit: product?.unit || '', priceHint: '' } : line))
+      void refreshLinePrice(index, orderCustomerId, patch.productId)
+    }
+  }
+
+  function openCreateOrder() {
+    setEditingOrderId(null)
+    setOrderCustomerId(customers.find(c => c.isActive) ? String(customers.find(c => c.isActive)!.id) : '')
+    setOrderWarehouseId(mainWarehouses.length > 0 ? String(mainWarehouses[0].id) : '')
+    setOrderLinesForm([{ ...emptyOrderLineForm }])
+    setOrderDiscountPercent('0'); setOrderDiscountAmount('0'); setOrderNotes('')
+    orderCreateKey.current = null
+    setError('')
+    setOrderModalOpen(true)
+  }
+
+  function openEditOrder(order: SalesOrder) {
+    setEditingOrderId(order.id)
+    setOrderCustomerId(String(order.customerId))
+    setOrderWarehouseId(String(order.warehouseId))
+    setOrderLinesForm(order.lines.map(l => ({
+      productId: String(l.productId), quantity: String(l.quantity), unit: l.unit,
+      unitPrice: l.isPriceOverridden ? String(l.unitPrice) : '',
+      priceHint: `${l.unitPrice}|${l.priceSourceLabel}`,
+      discountPercent: String(l.discountPercent),
+    })))
+    setOrderDiscountPercent(String(order.orderDiscountPercent))
+    setOrderDiscountAmount(String(order.orderDiscountAmount))
+    setOrderNotes(order.notes || '')
+    setError('')
+    setOrderModalOpen(true)
+  }
+
+  // پیش‌نمایش زنده‌ی جمع‌ها با همان قاعده‌ی سرور؛ عدد نهایی را سرور محاسبه می‌کند.
+  const orderPreview = (() => {
+    let subtotal = 0, lineDiscount = 0
+    for (const line of orderLinesForm) {
+      const product = products.find(p => p.id === Number(line.productId))
+      if (!product) continue
+      const quantity = Number(line.quantity) || 0
+      const factor = !line.unit || line.unit === product.unit ? 1
+        : product.unitConversions?.find(c => c.unitName === line.unit)?.factorToBase || 1
+      const hintPrice = line.priceHint ? Number(line.priceHint.split('|')[0]) : product.price
+      const unitPrice = line.unitPrice === '' ? hintPrice : Number(line.unitPrice) || 0
+      const lineSubtotal = quantity * factor * unitPrice
+      subtotal += lineSubtotal
+      lineDiscount += lineSubtotal * (Number(line.discountPercent) || 0) / 100
+    }
+    const afterLine = subtotal - lineDiscount
+    const orderDiscount = Number(orderDiscountAmount) > 0
+      ? Math.min(Number(orderDiscountAmount), afterLine)
+      : afterLine * (Number(orderDiscountPercent) || 0) / 100
+    const tax = (afterLine - orderDiscount) * salesTaxRate / 100
+    return { subtotal, lineDiscount, orderDiscount, tax, total: afterLine - orderDiscount + tax }
+  })()
+
+  async function saveOrder(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!orderCustomerId) { setError('مشتری سفارش را انتخاب کنید.'); return }
+    const lines = orderLinesForm.filter(l => l.productId)
+    if (lines.length === 0 || lines.some(l => !(Number(l.quantity) > 0))) {
+      setError('دست‌کم یک ردیف با کالا و مقدار مثبت وارد کنید.'); return
+    }
+    setOrderSaving(true); setError('')
+    if (!editingOrderId && !orderCreateKey.current)
+      orderCreateKey.current = newIdempotencyKey('order')
+    try {
+      const response = await fetch(
+        editingOrderId ? `/api/v1/orders/${editingOrderId}` : '/api/v1/orders',
+        {
+          method: editingOrderId ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(editingOrderId ? {} : { 'Idempotency-Key': orderCreateKey.current! }),
+          },
+          body: JSON.stringify({
+            customerId: Number(orderCustomerId),
+            warehouseId: orderWarehouseId ? Number(orderWarehouseId) : null,
+            lines: lines.map(l => ({
+              productId: Number(l.productId), quantity: Number(l.quantity),
+              unit: l.unit || null,
+              unitPrice: l.unitPrice === '' ? null : Number(l.unitPrice),
+              discountPercent: Number(l.discountPercent) || 0,
+            })),
+            orderDiscountPercent: Number(orderDiscountPercent) || 0,
+            orderDiscountAmount: Number(orderDiscountAmount) || 0,
+            notes: orderNotes || null,
+          }),
+        })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ذخیره‌ی سفارش انجام نشد.')
+      setOrderModalOpen(false)
+      setSelectedOrder(body as SalesOrder)
+      await loadOrders()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ذخیره‌ی سفارش')
+    } finally { setOrderSaving(false) }
+  }
+
+  function orderActionKey(orderId: number, action: string) {
+    const mapKey = `${orderId}-${action}`
+    if (!orderActionKeys.current[mapKey])
+      orderActionKeys.current[mapKey] = newIdempotencyKey(action)
+    return orderActionKeys.current[mapKey]
+  }
+
+  async function confirmOrder(order: SalesOrder) {
+    if (!window.confirm(`سفارش ${order.orderNumber} با جمع ${money(order.grandTotal)} تومان تأیید و موجودی آن رزرو شود؟`)) return
+    setOrderActionId(order.id); setError('')
+    const key = orderActionKey(order.id, 'confirm')
+    const send = (extra: Record<string, unknown>) => fetch(`/api/v1/orders/${order.id}/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(extra),
+    })
+    try {
+      let response = await send({})
+      let body = await response.json().catch(() => null)
+      // سرور تأیید مدیر می‌خواهد: دلیل هر مورد گرفته و دوباره ارسال می‌شود.
+      if (!response.ok && (body?.requiresCreditApproval || body?.requiresDiscountApproval)) {
+        const extra: Record<string, unknown> = {}
+        if (body.requiresCreditApproval) {
+          const reason = window.prompt(`${body.error}\nدلیل تأیید مدیر برای عبور از سقف اعتبار:`)
+          if (!reason) { setError(body.error); return }
+          extra.creditApproved = true; extra.creditApprovalReason = reason
+        }
+        if (body.requiresDiscountApproval) {
+          const reason = window.prompt(`تخفیف از سقف ${money(body.maxDiscountPercent ?? salesMaxDiscount)}٪ بیشتر است.\nدلیل تأیید مدیر برای تخفیف:`)
+          if (!reason) { setError(body.error); return }
+          extra.discountApproved = true; extra.discountApprovalReason = reason
+        }
+        extra.approvedBy = window.prompt('نام تأییدکننده (مدیر):') || null
+        response = await send(extra)
+        body = await response.json().catch(() => null)
+      }
+      if (!response.ok) {
+        if (body?.order) setSelectedOrder(body.order as SalesOrder)
+        throw new Error(body?.error || 'تأیید سفارش انجام نشد.')
+      }
+      delete orderActionKeys.current[`${order.id}-confirm`]
+      setSelectedOrder(body as SalesOrder)
+      await loadOrders()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای تأیید سفارش')
+      loadOrders().catch(() => undefined)
+    } finally { setOrderActionId(null) }
+  }
+
+  async function cancelOrder(order: SalesOrder) {
+    const reason = window.prompt(
+      `دلیل لغو سفارش ${order.orderNumber} را وارد کنید${order.status === 'Reserved' ? '؛ رزرو موجودی آن آزاد می‌شود' : ''}:`)
+    if (!reason) return
+    setOrderActionId(order.id); setError('')
+    try {
+      const response = await fetch(`/api/v1/orders/${order.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderActionKey(order.id, 'cancel') },
+        body: JSON.stringify({ reason }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'لغو سفارش انجام نشد.')
+      delete orderActionKeys.current[`${order.id}-cancel`]
+      setSelectedOrder(body as SalesOrder)
+      await loadOrders()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای لغو سفارش')
+    } finally { setOrderActionId(null) }
+  }
+
+  async function reReserveOrder(order: SalesOrder) {
+    if (!window.confirm(`برای سفارش ${order.orderNumber} رزرو موجودی تازه ثبت شود؟`)) return
+    setOrderActionId(order.id); setError('')
+    try {
+      const response = await fetch(`/api/v1/orders/${order.id}/re-reserve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderActionKey(order.id, 're-reserve') },
+        body: JSON.stringify({}),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) {
+        if (body?.order) setSelectedOrder(body.order as SalesOrder)
+        throw new Error(body?.error || 'رزرو مجدد انجام نشد.')
+      }
+      delete orderActionKeys.current[`${order.id}-re-reserve`]
+      setSelectedOrder(body as SalesOrder)
+      await loadOrders()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای رزرو مجدد')
+      loadOrders().catch(() => undefined)
+    } finally { setOrderActionId(null) }
+  }
+
   return (
     <div className="app-shell" dir="rtl">
       <aside className="sidebar">
@@ -1302,7 +1614,7 @@ export default function App() {
         <div className="nav-caption">مدیریت کسب‌وکار</div>
         <nav className="navigation">
           <div className="nav-item"><span>▦</span> نمای کلی</div>
-          <div className="nav-item"><span>↗</span> فروش و سفارش‌ها</div>
+          <button className={`nav-item ${activePage === 'orders' ? 'selected' : ''}`} onClick={() => { setActivePage('orders'); setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>↗</span> فروش و سفارش‌ها</button>
           <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>
           <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>
           <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([loadProducts(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>
@@ -1322,7 +1634,7 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
@@ -1433,6 +1745,178 @@ export default function App() {
               <span className={apiConnected ? "connected" : "connection-error"}><i /> {apiConnected === null ? "در حال بررسی اتصال" : apiConnected ? "اتصال به سامانه برقرار است" : "اتصال به سامانه برقرار نیست"}</span>
             </div>
           </section>
+        </section> : activePage === 'orders' ? <section className="page-content">
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">چرخه‌ی مشتری و سفارش</div>
+              <h1>سفارش‌های فروش</h1>
+              <p>پیش‌نویس با عکس‌برداری قیمت، تأیید با کنترل سقف اعتبار و تخفیف (سقف بدون تأیید مدیر {money(salesMaxDiscount)}٪) و رزرو FEFO موجودی. نرخ مالیات {money(salesTaxRate)}٪ در سفارش عکس‌برداری می‌شود.</p>
+            </div>
+            <button className="primary-button" onClick={openCreateOrder}>
+              <span>＋</span> سفارش جدید
+            </button>
+          </div>
+
+          <section className="stats-grid">
+            <article className="stat-card">
+              <div className="stat-icon violet">↗</div>
+              <div><span>سفارش‌های فهرست</span><strong>{money(orders.length)}</strong></div>
+            </article>
+            <article className="stat-card">
+              <div className="stat-icon green">✓</div>
+              <div><span>رزروشده / آماده‌ی بارگیری</span><strong>{money(orders.filter(o => o.status === 'Reserved').length)}</strong></div>
+            </article>
+            <article className="stat-card">
+              <div className="stat-icon orange">!</div>
+              <div><span>نیازمند رزرو مجدد</span><strong>{money(orders.filter(o => o.status === 'Confirmed' && o.needsReReservation).length)}</strong></div>
+            </article>
+          </section>
+
+          {error && !orderModalOpen && <div className="alert">{error}</div>}
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>فهرست سفارش‌ها</h2>
+                <span>{money(orders.length)} سفارش؛ پیش‌نویس موجودی رزرو نمی‌کند و در اعتبار مشتری اثر ندارد.</span>
+              </div>
+              <div className="table-actions">
+                <div className="search-box">
+                  <span>⌕</span>
+                  <input value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} placeholder="جست‌وجوی شماره سفارش، کد یا نام مشتری..." />
+                </div>
+                <select aria-label="فیلتر وضعیت سفارش" value={orderStatusFilter} onChange={(e) => setOrderStatusFilter(e.target.value)}>
+                  <option value="">همه وضعیت‌ها</option>
+                  {Object.entries(orderStatusLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                <label className="active-toggle">
+                  <input type="checkbox" checked={orderNeedsFilter} onChange={(e) => setOrderNeedsFilter(e.target.checked)} />
+                  فقط نیازمند رزرو مجدد
+                </label>
+                <button className="refresh-button" title="جست‌وجو و به‌روزرسانی" onClick={() => { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}>↻</button>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>شماره سفارش</th><th>مشتری</th><th>انبار</th><th>ردیف</th>
+                    <th>جمع کل</th><th>وضعیت</th><th>رزرو</th><th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr><td colSpan={8} className="empty-state">در حال دریافت اطلاعات...</td></tr>
+                  ) : orders.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="empty-state">
+                        <div className="empty-icon">↗</div>
+                        <strong>{orderSearch || orderStatusFilter || orderNeedsFilter ? 'نتیجه‌ای پیدا نشد' : 'هنوز سفارشی ثبت نشده است'}</strong>
+                        <span>{orderSearch || orderStatusFilter || orderNeedsFilter ? 'عبارت جست‌وجو یا فیلتر را تغییر دهید و ↻ را بزنید.' : 'برای شروع چرخه‌ی فروش، اولین سفارش را ثبت کنید.'}</span>
+                        {!orderSearch && !orderStatusFilter && !orderNeedsFilter && <button className="text-button" onClick={openCreateOrder}>ثبت اولین سفارش</button>}
+                      </td>
+                    </tr>
+                  ) : orders.map((order) => (
+                    <tr key={order.id} className={selectedOrder?.id === order.id ? 'row-highlight' : ''}>
+                      <td><span className="product-code">{order.orderNumber}</span></td>
+                      <td className="product-name">{order.customerName || '—'}{order.customerCode ? <><br /><small>{order.customerCode}</small></> : null}</td>
+                      <td>{order.warehouseName || '—'}</td>
+                      <td>{money(order.lines.length)}</td>
+                      <td className="price-cell">{money(order.grandTotal)} <small>تومان</small></td>
+                      <td>
+                        <span className={`status ${order.status === 'Cancelled' ? 'status-inactive' : 'status-active'}`}>
+                          <i /> {order.statusLabel}
+                        </span>
+                        {order.status === 'Confirmed' && order.needsReReservation
+                          ? <> <span className="severity-badge severity-warning">نیازمند رزرو مجدد</span></> : null}
+                      </td>
+                      <td>{order.reservationId ? <>#{money(order.reservationId)}<br /><small>{order.reservationStatusLabel || ''}</small></> : '—'}</td>
+                      <td>
+                        <div className="row-actions">
+                          <button title="جزئیات" onClick={() => setSelectedOrder(order)}>◫</button>
+                          {order.status === 'Draft' && <button title="ویرایش پیش‌نویس" onClick={() => openEditOrder(order)}>✎</button>}
+                          {order.status === 'Draft' && <button title="تأیید و رزرو" disabled={orderActionId === order.id} onClick={() => confirmOrder(order)}>✓</button>}
+                          {order.status === 'Confirmed' && <button title="رزرو مجدد" disabled={orderActionId === order.id} onClick={() => reReserveOrder(order)}>↻</button>}
+                          {['Draft', 'Confirmed', 'Reserved'].includes(order.status) && <button title="لغو سفارش" className="delete-action" disabled={orderActionId === order.id} onClick={() => cancelOrder(order)}>⌫</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-footer">
+              <span>نمایش {money(orders.length)} سفارش</span>
+              <span className={apiConnected ? "connected" : "connection-error"}><i /> {apiConnected === null ? "در حال بررسی اتصال" : apiConnected ? "اتصال به سامانه برقرار است" : "اتصال به سامانه برقرار نیست"}</span>
+            </div>
+          </section>
+
+          {selectedOrder && (
+            <section className="table-card">
+              <div className="table-heading">
+                <div>
+                  <h2>جزئیات سفارش {selectedOrder.orderNumber}</h2>
+                  <span>
+                    {selectedOrder.customerName} — {selectedOrder.warehouseName} — وضعیت: {selectedOrder.statusLabel}
+                    {selectedOrder.reservationId ? ` — رزرو #${selectedOrder.reservationId} (${selectedOrder.reservationStatusLabel || ''})` : ''}
+                    {selectedOrder.reservationExpiresAt && selectedOrder.status === 'Reserved'
+                      ? ` — مهلت رزرو تا ${new Date(selectedOrder.reservationExpiresAt).toLocaleString('fa-IR')}` : ''}
+                  </span>
+                </div>
+                <div className="table-actions">
+                  {selectedOrder.status === 'Draft' && <button className="secondary-button" onClick={() => openEditOrder(selectedOrder)}>ویرایش پیش‌نویس</button>}
+                  {selectedOrder.status === 'Draft' && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => confirmOrder(selectedOrder)}>تأیید و رزرو موجودی</button>}
+                  {selectedOrder.status === 'Confirmed' && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => reReserveOrder(selectedOrder)}>رزرو مجدد</button>}
+                  {['Draft', 'Confirmed', 'Reserved'].includes(selectedOrder.status) && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => cancelOrder(selectedOrder)}>لغو سفارش</button>}
+                </div>
+              </div>
+              {selectedOrder.status === 'Confirmed' && selectedOrder.needsReReservation && (
+                <div className="alert">این سفارش تأیید شده ولی رزرو موجودی ندارد (کمبود موجودی یا انقضای رزرو)؛ پس از تأمین موجودی «رزرو مجدد» را بزنید. تا آن زمان کالا برای این سفارش کنار گذاشته نشده است.</div>
+              )}
+              {(selectedOrder.creditApproved || selectedOrder.discountApproved) && (
+                <div className="alert">
+                  {selectedOrder.creditApproved ? `تأیید مدیر برای اعتبار: ${selectedOrder.creditApprovalReason || ''} ` : ''}
+                  {selectedOrder.discountApproved ? `تأیید مدیر برای تخفیف: ${selectedOrder.discountApprovalReason || ''} ` : ''}
+                  {selectedOrder.approvedBy ? `— تأییدکننده: ${selectedOrder.approvedBy}` : ''}
+                </div>
+              )}
+              {selectedOrder.status === 'Cancelled' && selectedOrder.cancelReason && (
+                <div className="alert">دلیل لغو: {selectedOrder.cancelReason}</div>
+              )}
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>کالا</th><th>مقدار</th><th>قیمت واحد پایه</th><th>منبع قیمت</th>
+                      <th>تخفیف ردیف</th><th>مالیات</th><th>جمع ردیف</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedOrder.lines.map((line) => (
+                      <tr key={line.id}>
+                        <td className="product-name">{line.productName || '—'}{line.productCode ? <><br /><small>{line.productCode}</small></> : null}</td>
+                        <td>{money(line.quantity)} {line.unit}{line.unit !== line.baseUnit ? <><br /><small>= {money(line.baseQuantity)} {line.baseUnit}</small></> : null}</td>
+                        <td className="price-cell">{money(line.unitPrice)} <small>تومان</small></td>
+                        <td>{line.priceSourceLabel}</td>
+                        <td>{money(line.discountPercent)}٪ ({money(line.lineDiscountAmount)} تومان)</td>
+                        <td>{money(line.taxRatePercent)}٪ ({money(line.lineTaxAmount)} تومان)</td>
+                        <td className="price-cell">{money(line.lineTotal)} <small>تومان</small></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-footer">
+                <span>
+                  جمع خام {money(selectedOrder.subtotal)} — تخفیف ردیف‌ها {money(selectedOrder.lineDiscountTotal)} —
+                  تخفیف کل سفارش {money(selectedOrder.orderDiscountTotal)} — مالیات {money(selectedOrder.taxTotal)} تومان
+                </span>
+                <strong>جمع نهایی: {money(selectedOrder.grandTotal)} تومان</strong>
+              </div>
+            </section>
+          )}
         </section> : activePage === 'customers' ? <section className="page-content">
           <div className="page-heading">
             <div>
@@ -1871,6 +2355,149 @@ export default function App() {
                 <button type="button" className="secondary-button" onClick={() => setPriceListModalOpen(false)}>انصراف</button>
                 <button type="submit" className="primary-button" disabled={priceListSaving}>
                   {priceListSaving ? 'در حال ذخیره...' : editingPriceListId ? 'ذخیره تغییرات' : 'ثبت لیست قیمت'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+
+      {orderModalOpen && (
+        <div className="modal-overlay">
+          <section className="modal">
+            <div className="modal-heading">
+              <div>
+                <h2>{editingOrderId ? 'ویرایش پیش‌نویس سفارش' : 'سفارش جدید'}</h2>
+                <p>قیمت هر ردیف خودکار از لیست قیمت مشتری، لیست پیش‌فرض یا قیمت پایه می‌آید و هنگام ذخیره عکس‌برداری می‌شود؛ قیمت دستی فقط با واردکردن صریح اعمال می‌شود.</p>
+              </div>
+              <button className="close-button" onClick={() => setOrderModalOpen(false)}>×</button>
+            </div>
+            <form onSubmit={saveOrder}>
+              <div className="form-grid">
+                <label>
+                  مشتری
+                  <select required value={orderCustomerId} onChange={(e) => {
+                    setOrderCustomerId(e.target.value)
+                    orderLinesForm.forEach((line, index) => {
+                      if (line.productId) void refreshLinePrice(index, e.target.value, line.productId)
+                    })
+                  }}>
+                    <option value="">انتخاب مشتری...</option>
+                    {customers.map(c => (
+                      <option key={c.id} value={c.id} disabled={!c.isActive}>
+                        {c.code} — {c.name}{c.isActive ? '' : ' (غیرفعال)'} — اعتبار قابل استفاده {money(c.availableCredit)} تومان
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  انبار مبدأ
+                  <select value={orderWarehouseId} onChange={(e) => setOrderWarehouseId(e.target.value)}>
+                    {mainWarehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  </select>
+                </label>
+              </div>
+              {orderCustomer && (
+                <div className="alert">
+                  سقف اعتبار {orderCustomer.creditLimit > 0 ? `${money(orderCustomer.creditLimit)} تومان` : 'صفر (فروش نقدی)'} —
+                  مواجهه‌ی سفارش‌های تأییدشده {money(orderCustomer.confirmedOrderExposure || 0)} تومان —
+                  اعتبار قابل استفاده {money(orderCustomer.availableCredit)} تومان.
+                  عبور از سقف هنگام تأیید، تأیید مدیر با دلیل می‌خواهد.
+                </div>
+              )}
+
+              {orderLinesForm.map((line, index) => {
+                const product = products.find(p => p.id === Number(line.productId))
+                const hint = line.priceHint ? line.priceHint.split('|') : null
+                const available = product && orderWarehouseId
+                  ? availableFor(product.id, Number(orderWarehouseId)) : null
+                return (
+                  <div className="form-grid" key={index}>
+                    <label>
+                      کالا
+                      <select required value={line.productId} onChange={(e) => updateOrderLine(index, { productId: e.target.value })}>
+                        <option value="">انتخاب کالا...</option>
+                        {products.map(p => (
+                          <option key={p.id} value={p.id} disabled={!p.isActive}>
+                            {p.code} — {p.name}{p.isActive ? '' : ' (غیرفعال)'}
+                          </option>
+                        ))}
+                      </select>
+                      {product && available !== null && <small>موجودی قابل فروش انبار: {money(available)} {product.unit}</small>}
+                    </label>
+                    <label>
+                      مقدار
+                      <input type="number" min="0" step="0.001" required value={line.quantity}
+                        onChange={(e) => updateOrderLine(index, { quantity: e.target.value })} />
+                    </label>
+                    <label>
+                      واحد
+                      <select value={line.unit} onChange={(e) => updateOrderLine(index, { unit: e.target.value })}>
+                        {product && <option value={product.unit}>{product.unit} (پایه)</option>}
+                        {product?.unitConversions?.map(c => (
+                          <option key={c.unitName} value={c.unitName}>{c.unitName} (هر واحد {money(c.factorToBase)} {product.unit})</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      قیمت واحد پایه (خالی = خودکار)
+                      <input type="number" min="0" step="0.01" value={line.unitPrice}
+                        placeholder={hint ? hint[0] : product ? String(product.price) : ''}
+                        onChange={(e) => updateOrderLine(index, { unitPrice: e.target.value })} />
+                      {hint && <small>قیمت خودکار: {money(Number(hint[0]))} تومان — {hint[1]}</small>}
+                    </label>
+                    <label>
+                      تخفیف ردیف (٪)
+                      <input type="number" min="0" max="100" step="0.01" value={line.discountPercent}
+                        onChange={(e) => updateOrderLine(index, { discountPercent: e.target.value })} />
+                      {Number(line.discountPercent) > salesMaxDiscount && <small>بالاتر از سقف {money(salesMaxDiscount)}٪؛ هنگام تأیید تأیید مدیر می‌خواهد.</small>}
+                    </label>
+                    <label>
+                      ردیف
+                      <button type="button" className="secondary-button"
+                        disabled={orderLinesForm.length <= 1}
+                        onClick={() => setOrderLinesForm(previous => previous.filter((_, i) => i !== index))}>
+                        حذف ردیف
+                      </button>
+                    </label>
+                  </div>
+                )
+              })}
+              <button type="button" className="text-button"
+                onClick={() => setOrderLinesForm(previous => [...previous, { ...emptyOrderLineForm }])}>
+                ＋ افزودن ردیف
+              </button>
+
+              <div className="form-grid">
+                <label>
+                  تخفیف کل سفارش (٪)
+                  <input type="number" min="0" max="100" step="0.01" value={orderDiscountPercent}
+                    onChange={(e) => setOrderDiscountPercent(e.target.value)} />
+                </label>
+                <label>
+                  یا مبلغ تخفیف کل (تومان)
+                  <input type="number" min="0" step="0.01" value={orderDiscountAmount}
+                    onChange={(e) => setOrderDiscountAmount(e.target.value)} />
+                </label>
+                <label>
+                  یادداشت
+                  <input maxLength={1000} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} placeholder="اختیاری" />
+                </label>
+              </div>
+
+              <div className="alert">
+                پیش‌نمایش: جمع خام {money(Math.round(orderPreview.subtotal))} — تخفیف ردیف‌ها {money(Math.round(orderPreview.lineDiscount))} —
+                تخفیف کل {money(Math.round(orderPreview.orderDiscount))} — مالیات {money(salesTaxRate)}٪ {money(Math.round(orderPreview.tax))} —
+                <strong> جمع نهایی {money(Math.round(orderPreview.total))} تومان</strong> (عدد نهایی را سرور محاسبه می‌کند)
+              </div>
+
+              {error && <div className="alert">{error}</div>}
+
+              <div className="modal-actions">
+                <button type="button" className="secondary-button" onClick={() => setOrderModalOpen(false)}>انصراف</button>
+                <button type="submit" className="primary-button" disabled={orderSaving}>
+                  {orderSaving ? 'در حال ذخیره...' : editingOrderId ? 'ذخیره‌ی پیش‌نویس' : 'ثبت پیش‌نویس سفارش'}
                 </button>
               </div>
             </form>
