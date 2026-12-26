@@ -476,7 +476,7 @@ Still unverified / remaining, honestly:
 - Next: Phase B (sales order + reservation + credit/discount control),
   then Phase C (delivery, invoice, returns to quarantine, receipts).
 
-## Customer + order cycle — Phase B (sales orders + reservation)
+## Customer + order cycle — Phase B (sales orders + reservation, PR #9)
 
 Phase B implemented on top of the Phase A design
 (`docs/design/customer-order-cycle-fa.md` sections 3–6):
