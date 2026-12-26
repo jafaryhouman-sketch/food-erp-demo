@@ -378,7 +378,7 @@ Still unverified / remaining, honestly:
   order → reservation → loading/delivery → receipt), reusing the
   reservation reference placeholder built in Phase 3.
 
-## Customer + order cycle — Phase A (customers and price lists)
+## Customer + order cycle — Phase A (customers and price lists, PR #8)
 
 Design: `docs/design/customer-order-cycle-fa.md` (entities for the whole
 cycle, order status lifecycle Draft → Confirmed → Reserved/ReadyToLoad →
