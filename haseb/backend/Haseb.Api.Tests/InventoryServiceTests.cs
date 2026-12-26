@@ -158,4 +158,59 @@ public class InventoryServiceTests : IDisposable
         Assert.False(await _db.Products.AnyAsync(p => p.Id == product.Id));
         Assert.False(await _db.Inventories.AnyAsync(i => i.ProductId == product.Id));
     }
+
+    [Fact]
+    public async Task Movement_WritesWarehouseBatchAndBalance()
+    {
+        var product = await AddProductAsync();
+
+        var result = await InventoryService.CreateMovementAsync(
+            _db, product.Id, "in", 10, "ورود", null);
+
+        Assert.Equal(MovementStatus.Created, result.Status);
+        var warehouse = await _db.Warehouses.SingleAsync(w => w.Code == "MAIN");
+        Assert.Equal(warehouse.Id, result.Movement!.WarehouseId);
+        Assert.Equal(MovementTypes.AdjustmentIn, result.Movement.MovementType);
+        var batch = await _db.StockBatches.SingleAsync(b => b.Id == result.Movement.StockBatchId);
+        Assert.Equal(product.Id, batch.ProductId);
+        Assert.True(batch.IsLegacy);
+        var balance = await _db.InventoryBalances.SingleAsync(b => b.ProductId == product.Id);
+        Assert.Equal(10, balance.Quantity);
+        Assert.Equal(0, balance.ReservedQuantity);
+        Assert.Equal(10, balance.AvailableQuantity);
+        // آشتی: مجموع مانده‌ها با موجودی دوره گذار برابر است.
+        Assert.Equal(await QuantityAsync(product.Id),
+            await _db.InventoryBalances.Where(b => b.ProductId == product.Id).SumAsync(b => b.Quantity));
+        // سه انبار پیش‌فرض ساخته شده‌اند.
+        Assert.Equal(3, await _db.Warehouses.CountAsync());
+    }
+
+    [Fact]
+    public async Task StockOut_UpdatesBalanceAndNeverGoesNegative()
+    {
+        var product = await AddProductAsync();
+        await InventoryService.CreateMovementAsync(_db, product.Id, "in", 6, null, null);
+
+        var ok = await InventoryService.CreateMovementAsync(_db, product.Id, "out", 6, null, null);
+        var rejected = await InventoryService.CreateMovementAsync(_db, product.Id, "out", 1, null, null);
+
+        Assert.Equal(MovementStatus.Created, ok.Status);
+        Assert.Equal(MovementStatus.BadRequest, rejected.Status);
+        Assert.Equal(0, (await _db.InventoryBalances.SingleAsync(b => b.ProductId == product.Id)).Quantity);
+    }
+
+    [Fact]
+    public async Task NonBatchProduct_UsesSystemBatch()
+    {
+        var product = await AddProductAsync();
+        product.TrackBatch = false;
+        product.TrackExpiry = false;
+        await _db.SaveChangesAsync();
+
+        var result = await InventoryService.CreateMovementAsync(_db, product.Id, "in", 5, null, null);
+
+        var batch = await _db.StockBatches.SingleAsync(b => b.Id == result.Movement!.StockBatchId);
+        Assert.Equal("SYSTEM", batch.BatchCode);
+        Assert.False(batch.IsLegacy);
+    }
 }
