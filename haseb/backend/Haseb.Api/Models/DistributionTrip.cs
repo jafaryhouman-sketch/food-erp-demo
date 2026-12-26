@@ -17,11 +17,14 @@ public static class TripStatuses
     public const string Departed = "Departed";
     public const string InProgress = "InProgress";
     public const string Completed = "Completed";
+    // بسته‌شده از نظر مالی/موجودی (فاز C): موجودی خودرو و وصول راننده
+    // با سند تعیین‌تکلیف شده‌اند؛ فقط از مسیر بستن سفر می‌آید.
+    public const string Closed = "Closed";
     public const string Cancelled = "Cancelled";
 
     public static bool IsValid(string? status) => status is Planned
         or Loading or Loaded or Departed or InProgress or Completed
-        or Cancelled;
+        or Closed or Cancelled;
 
     public static string Label(string status) => status switch
     {
@@ -30,7 +33,8 @@ public static class TripStatuses
         Loaded => "بارگیری‌شده (آماده‌ی حرکت)",
         Departed => "حرکت‌کرده",
         InProgress => "در مسیر تحویل",
-        Completed => "تکمیل‌شده",
+        Completed => "تکمیل‌شده (در انتظار تسویه)",
+        Closed => "بسته‌شده (تسویه‌شده)",
         Cancelled => "لغوشده",
         _ => status
     };
@@ -45,6 +49,8 @@ public static class TripStatuses
         Loaded => new[] { Loading, Departed },
         Departed => new[] { InProgress },
         InProgress => new[] { Completed },
+        // بستن فقط با چک‌لیست تسویه‌ی فاز C انجام می‌شود، نه گذار دستی.
+        Completed => new[] { Closed },
         _ => Array.Empty<string>()
     };
 
@@ -115,6 +121,14 @@ public class DistributionTrip
 
     public DateTime? DepartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
+    // بستن مالی سفر (فاز C): زمان/بستن‌کننده، کیلومتر دستی سفر و سند
+    // هزینه‌ی سوخت پیوست (دسته‌ی «سوخت و حمل» خزانه).
+    public DateTime? ClosedAt { get; set; }
+    public int? ClosedByUserId { get; set; }
+    public decimal? DistanceKm { get; set; }
+    public int? FuelExpenseDocumentId { get; set; }
+    public string? ClosingNotes { get; set; }
+    public string? CloseIdempotencyKey { get; set; }
     public DateTime? CancelledAt { get; set; }
     public string? CancelReason { get; set; }
     // تأیید عبور از ظرفیت/زنجیره‌ی سرد در حالت Block (دسترسی جدا)؛
