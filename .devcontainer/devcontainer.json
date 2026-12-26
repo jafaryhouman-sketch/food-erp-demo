@@ -1,24 +1,19 @@
 {
-  // حاسب — اجرای خودکار در GitHub Codespaces
-  // با ساخت Codespace روی شاخه‌ی implementation-v0.1، بدون هیچ دستور دستی:
-  // فایل haseb/.env با رمزهای تصادفی ساخته می‌شود (اگر نباشد)، هر سه
-  // سرویس Docker بالا می‌آیند و تست دود سرتاسری اجرا می‌شود.
+  // حاسب — اجرای خودکار و سریع در GitHub Codespaces
+  // با ساخت Codespace روی شاخه‌ی implementation-v0.1، بدون دستور دستی:
+  // ویرایشگر سریع باز می‌شود؛ ساخت فایل تنظیمات فوری است و بالا آوردن
+  // سرویس‌های Docker و تست دود در پس‌زمینه انجام می‌شود.
   // نتیجه در haseb/smoke-report.txt نوشته می‌شود.
+  // نکته: Featureهای سنگین دات‌نت و پایتون حذف شده‌اند تا ساخت کانتینر
+  // روی ماشین ۲ هسته‌ای سریع شود؛ ایمیج پایه پایتون۳ دارد و تست‌های
+  // دات‌نت در CI (GitHub Actions) اجرا می‌شوند.
   "name": "Haseb (حاسب)",
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
   "features": {
-    // Docker داخل Codespace برای docker compose (سرویس‌های db/api/web)
+    // فقط Docker داخل Codespace برای docker compose (سرویس‌های db/api/web)
     "ghcr.io/devcontainers/features/docker-in-docker:2": {
       "version": "latest",
       "dockerDashComposeVersion": "v2"
-    },
-    // SDK دات‌نت برای اجرای تست‌های بک‌اند در خود Codespace
-    "ghcr.io/devcontainers/features/dotnet:2": {
-      "version": "10.0"
-    },
-    // python3 برای اسکریپت تست دود
-    "ghcr.io/devcontainers/features/python:1": {
-      "version": "3.12"
     }
   },
   "forwardPorts": [5173, 8080],
@@ -32,16 +27,8 @@
       "onAutoForward": "silent"
     }
   },
-  // ساخت اولیه: تنظیمات + بالا آوردن سرویس‌ها + تست دود کامل
+  // ساخت اولیه: تنظیمات فوری + راه‌اندازی پس‌زمینه (سریع برمی‌گردد)
   "postCreateCommand": "bash .devcontainer/post-create.sh",
-  // هر بار روشن‌شدن دوباره‌ی Codespace: سرویس‌ها خودکار بالا می‌آیند
-  "postStartCommand": "bash .devcontainer/post-start.sh",
-  "customizations": {
-    "vscode": {
-      "extensions": [
-        "ms-dotnettools.csharp",
-        "ms-azuretools.vscode-docker"
-      ]
-    }
-  }
+  // هر بار روشن‌شدن دوباره‌ی Codespace: سرویس‌ها در پس‌زمینه بالا می‌آیند
+  "postStartCommand": "bash .devcontainer/post-start.sh"
 }

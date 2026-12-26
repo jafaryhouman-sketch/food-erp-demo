@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # حاسب — راه‌اندازی خودکار Codespace (بدون دستور دستی)
 #
-# هنگام ساخته‌شدن Codespace خودکار اجرا می‌شود:
+# هنگام ساخته‌شدن Codespace خودکار اجرا می‌شود و باید سریع برگردد تا
+# صفحه‌ی «Setting up your codespace» قفل نشود:
 #   ۱) اگر haseb/.env نباشد، با رمزهای تصادفی قوی ساخته می‌شود
 #      (اگر .env باشد هرگز دست نمی‌خورد؛ فقط کلیدهای خالی پر می‌شوند).
-#   ۲) هر سه سرویس Docker (db/api/web) ساخته و بالا آورده می‌شوند.
-#   ۳) تست دود سرتاسری (haseb/scripts/smoke-test.sh) اجرا می‌شود.
-#   ۴) گزارش کامل در haseb/smoke-report.txt نوشته می‌شود.
+#   ۲) ساخت سرویس‌های Docker و تست دود با nohup در پس‌زمینه اجرا می‌شود
+#      (.devcontainer/setup-background.sh) و گزارش در
+#      haseb/smoke-report.txt نوشته می‌شود.
 #
 # رمزها در گزارش چاپ نمی‌شوند؛ رمز مدیر در خود haseb/.env است.
 set -uo pipefail
@@ -17,7 +18,7 @@ ENV_FILE="$HASEB_DIR/.env"
 REPORT="$HASEB_DIR/smoke-report.txt"
 
 # همه‌ی خروجی هم در ترمینال دیده می‌شود هم در گزارش ذخیره می‌شود.
-exec > >(tee "$REPORT") 2>&1
+exec >> "$REPORT" 2>&1
 
 echo "=================================================="
 echo "حاسب — راه‌اندازی خودکار Codespace"
@@ -66,7 +67,7 @@ fill_if_empty() {
 if [ ! -f "$ENV_FILE" ]; then
   # اگر volume دیتابیس از قبل هست ولی .env نیست، رمز تازه با دیتابیس
   # موجود نمی‌خواند و داده در خطر است؛ حدس نمی‌زنیم و متوقف می‌شویم.
-  if docker volume ls --format '{{.Name}}' 2>/dev/null | grep -q 'haseb_db'; then
+  if timeout 20 docker volume ls --format '{{.Name}}' 2>/dev/null | grep -q 'haseb_db'; then
     fail_report "volume دیتابیس قبلی وجود دارد ولی haseb/.env نیست. برای حفاظت از داده متوقف شدم: رمز قبلی دیتابیس را در haseb/.env (کلید POSTGRES_PASSWORD) برگردانید و دوباره راه‌اندازی کنید. هرگز volume را حذف نکنید."
   fi
   echo "فایل haseb/.env نیست؛ با رمزهای تصادفی ساخته می‌شود..."
@@ -93,31 +94,11 @@ else
   fill_if_empty HASEB_ADMIN_PASSWORD "Haseb-$(openssl rand -hex 12)9"
 fi
 
-# --- قدم ۲: بالا آوردن سرویس‌ها ---
+# --- قدم ۲: راه‌اندازی در پس‌زمینه و برگشت فوری ---
 echo ""
-echo "ساخت و روشن‌کردن سرویس‌ها (db/api/web)؛ بار اول چند دقیقه طول می‌کشد..."
-cd "$HASEB_DIR" || fail_report "پوشه haseb پیدا نشد."
-if ! docker compose up -d --build; then
-  docker compose ps || true
-  docker compose logs --tail=50 api || true
-  fail_report "docker compose up ناموفق بود؛ لاگ بالا را ببینید."
-fi
-docker compose ps || true
-
-# --- قدم ۳: تست دود سرتاسری ---
-echo ""
-echo "اجرای تست دود سرتاسری..."
-chmod +x scripts/smoke-test.sh scripts/backup.sh 2>/dev/null || true
-if bash scripts/smoke-test.sh; then
-  echo ""
-  echo "=================================================="
-  echo "نتیجه: PASS ✅ — حاسب آماده است."
-  echo "سایت: تب PORTS ← پورت 5173 ← آیکون کره‌ی زمین"
-  echo "ورود: نام کاربری admin — رمز در فایل haseb/.env"
-  echo "گزارش: haseb/smoke-report.txt"
-  echo "=================================================="
-else
-  docker compose ps || true
-  docker compose logs --tail=50 api || true
-  fail_report "تست دود ناموفق بود؛ قدم ناموفق و لاگ API بالا مشخص است."
-fi
+echo "تنظیمات آماده است. ساخت سرویس‌ها و تست دود در پس‌زمینه ادامه پیدا می‌کند؛"
+echo "ویرایشگر همین حالا باز می‌شود. پیشرفت: haseb/smoke-report.txt"
+echo "وقتی در گزارش PASS آمد، سایت از تب PORTS پورت 5173 باز می‌شود."
+nohup bash "$ROOT/.devcontainer/setup-background.sh" create >/dev/null 2>&1 &
+echo "راه‌اندازی پس‌زمینه شروع شد (PID $!)."
+exit 0
