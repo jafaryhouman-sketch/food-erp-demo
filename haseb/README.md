@@ -1147,8 +1147,56 @@ documents. No tax filing is built or implied.
   and seeds the default account, categories, permissions, roles and
   matrix rows; existing business data is untouched.
 
-Finance Phase A is complete. Not yet built (do not treat as done): cheque
-lifecycle, cash-flow/sales/gross-profit/purchase/expense reports, AR/AP
-aging, inventory valuation report (Phase B), and the management
-dashboard, report exports and bank reconciliation (Phase C); see the
-design doc for exact formulas.
+## Finance + reports — Phase B (cheques, receivables/payables, reports)
+
+Design: `docs/design/finance-reports-fa.md` sections 4–5. Double-entry
+accounting and tax filing remain deferred; the tax summary is
+informational only.
+
+- Cheques (`Cheques`): a receipt/payment with method `Cheque` now
+  requires cheque number, bank and due date and creates a cheque
+  document linked to that receipt/payment. The allocation effect is
+  immediate (receivable/payable drops) but **no ledger entry is posted
+  until the cheque clears**: received → deposited → cleared (positive
+  entry on the bank account) or bounced (no entry; the linked receipt
+  is reversed with the bounce reason, so allocations and the receivable
+  come back). Issued cheques clear with a negative entry under the
+  account's negative-balance rule, or bounce and restore the payable.
+  Directly reversing an uncleared cheque receipt/payment is rejected —
+  bounce the cheque instead; reversing a cleared cheque's document
+  posts the opposite entry and marks the cheque reversed. Duplicate
+  active cheque numbers (same customer+bank for received, same bank for
+  issued) are rejected. Endorsing a received cheque to a supplier is
+  not built. Pre-Phase-B cheque receipts/payments keep their Phase A
+  behaviour (immediate entry, no cheque document).
+- Reports (server-computed totals, Gregorian API dates, Jalali UI
+  filters, Persian CSV export and print view): AR/AP aging buckets
+  (current, 1–30, 31–60, 61–90, 90+ by due date) with unapplied
+  prepayments shown separately and party balances; overdue/due-soon
+  invoice lists; sales report (day/product/customer: gross, discount,
+  tax, returns, net) with gross-margin estimate from delivered batch
+  unit cost, labelled incomplete when a batch has no cost; purchase
+  report (supplier/product/day) plus expense/other-income by category;
+  cash flow (inflow/outflow excluding transfers and openings, opening
+  and closing balance); inventory valuation at batch unit cost,
+  labelled as such while the valuation method (FIFO vs weighted
+  average) is still open, with unknown-cost quantity separate; stock
+  movement summary; informational tax summary (collected/paid/net).
+- Permissions: 3 new codes (`finance.cheques.view/manage`,
+  `finance.reports.view`) appended to the catalog (now 90). Finance
+  manager has all; finance operator runs the cheque lifecycle but does
+  not see Phase B reports (cash flow stays visible via the entry
+  ledger); finance viewer sees cheques and reports read-only. Cheque
+  create/deposit/clear/bounce are hash-chain audited.
+- Frontend: cheque list and actions inside the treasury page, cheque
+  fields (Jalali due date) in the customer receipt and supplier payment
+  forms, and a Persian reports page (`frontend/src/ReportsPage.tsx`)
+  with Jalali date filters, tables, totals, CSV download and print.
+- Migration `FinancePhaseB` creates `Cheques` and seeds the new
+  permissions and role-matrix rows; existing business data is
+  untouched.
+
+Finance Phase B is complete. Not yet built (do not treat as done): the
+management dashboard and bank reconciliation (Phase C), cheque
+endorsement, double-entry journal and any tax filing; see the design
+doc for exact formulas.

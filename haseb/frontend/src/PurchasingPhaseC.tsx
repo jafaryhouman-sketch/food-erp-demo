@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch, hasPermission } from './api'
 import { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
+import { parseJalaliInput } from './jalali'
 
 // پرداخت به تأمین‌کننده، برگشت کالا، صورت‌حساب و پیشنهاد سفارش مجدد
 // (فاز C خرید و تأمین‌کنندگان؛ سند طراحی
@@ -132,6 +133,10 @@ export function PaymentsTab() {
   const [varianceReason, setVarianceReason] = useState('')
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccount[]>([])
   const [treasuryAccountId, setTreasuryAccountId] = useState('')
+  // مشخصات چک پرداختی (فاز B مالی)؛ سررسید جلالی وارد می‌شود.
+  const [chequeNumber, setChequeNumber] = useState('')
+  const [chequeBank, setChequeBank] = useState('')
+  const [chequeDueJalali, setChequeDueJalali] = useState('')
   const [openInvoices, setOpenInvoices] = useState<OpenInvoice[]>([])
   const [allocations, setAllocations] = useState<Record<number, string>>({})
   const keyRef = useRef(newKey('supplier-payment'))
@@ -186,6 +191,12 @@ export function PaymentsTab() {
       if (!(amountValue > 0)) throw new Error('مبلغ پرداخت باید مثبت باشد.')
       if (prepayment < 0)
         throw new Error('جمع تخصیص‌ها از مبلغ پرداخت بیشتر است.')
+      const chequeDueDate = method === 'Cheque'
+        ? parseJalaliInput(chequeDueJalali) : null
+      if (method === 'Cheque'
+        && (!chequeNumber.trim() || !chequeBank.trim() || !chequeDueDate))
+        throw new Error(
+          'برای روش چک، شماره چک، بانک و سررسید جلالی (مثل ۱۴۰۵/۰۲/۱۵) الزامی است.')
       if (hasVarianceAllocation && !varianceReason.trim())
         throw new Error(
           'پرداخت فاکتور دارای مغایرت دلیل تأیید مدیر خرید/مالی می‌خواهد.')
@@ -206,8 +217,14 @@ export function PaymentsTab() {
               amount: Number(allocations[invoice.id]),
             })),
           varianceApprovalReason: varianceReason.trim() || null,
-          treasuryAccountId: treasuryAccountId
-            ? Number(treasuryAccountId) : null,
+          // پرداخت با چک تا پاس‌شدن حساب خزانه ندارد.
+          treasuryAccountId: method === 'Cheque'
+            ? null
+            : treasuryAccountId ? Number(treasuryAccountId) : null,
+          cheque: method === 'Cheque' ? {
+            chequeNumber: chequeNumber.trim(),
+            bankName: chequeBank.trim(), dueDate: chequeDueDate,
+          } : null,
           idempotencyKey: keyRef.current,
         }),
       })
@@ -306,7 +323,24 @@ export function PaymentsTab() {
               <input type="date" required value={paymentDate}
                 onChange={e => setPaymentDate(e.target.value)} />
             </label>
-            {treasuryAccounts.length > 0 && (
+            {method === 'Cheque' && (
+              <>
+                <label>شماره چک
+                  <input required value={chequeNumber}
+                    onChange={e => setChequeNumber(e.target.value)} />
+                </label>
+                <label>بانک چک
+                  <input required value={chequeBank}
+                    onChange={e => setChequeBank(e.target.value)} />
+                </label>
+                <label>سررسید چک (جلالی)
+                  <input required value={chequeDueJalali}
+                    inputMode="numeric" placeholder="۱۴۰۵/۰۲/۱۵"
+                    onChange={e => setChequeDueJalali(e.target.value)} />
+                </label>
+              </>
+            )}
+            {treasuryAccounts.length > 0 && method !== 'Cheque' && (
               <label>حساب خزانه‌ی پرداخت
                 <select value={treasuryAccountId}
                   onChange={e => setTreasuryAccountId(e.target.value)}>

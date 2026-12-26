@@ -26,7 +26,11 @@ public record SupplierPaymentRequest(
     string? VarianceApprovalReason = null,
     string? IdempotencyKey = null,
     // حساب خزانه‌ی پرداخت (فاز A مالی)؛ خالی یعنی حساب پیش‌فرض فعال.
-    int? TreasuryAccountId = null);
+    // برای روش چک حساب تا پاس‌شدن چک خالی می‌ماند.
+    int? TreasuryAccountId = null,
+    // مشخصات چک پرداختی (فاز B مالی)؛ برای روش چک الزامی است و ردیف
+    // دفتر فقط هنگام پاس‌شدن چک ساخته می‌شود.
+    ChequeDetails? Cheque = null);
 
 public record SupplierPaymentResult(
     PurchasingStatus Status,
@@ -378,6 +382,12 @@ public static class SupplierFinanceService
             ?? PaymentMethods.Cash;
         if (!PaymentMethods.IsValid(method))
             return Bad("روش پرداخت معتبر نیست؛ نقد، کارت، چک، حواله یا سایر باشد.");
+        var chequeError = ChequeService.ValidateDetails(method, input.Cheque);
+        if (chequeError is not null)
+            return Bad(chequeError);
+        if (method == PaymentMethods.Cheque
+            && input.TreasuryAccountId is not null)
+            return Bad("برای پرداخت با چک حساب خزانه انتخاب نمی‌شود؛ حساب بانکی هنگام پاس‌کردن چک تعیین می‌شود.");
         var reference = PurchasingService.Trimmed(input.Reference);
         var notes = PurchasingService.Trimmed(input.Notes);
         var varianceReason =
@@ -493,16 +503,23 @@ public static class SupplierFinanceService
 
             // حساب خزانه‌ی پرداخت (فاز A مالی): انتخاب صریح یا حساب
             // پیش‌فرض فعال؛ قفل حساب پس از قفل تأمین‌کننده گرفته می‌شود.
-            var (treasuryAccount, accountError) =
-                await FinanceService.ResolveAndLockAccountAsync(
-                    db, input.TreasuryAccountId, ct);
-            if (accountError is not null)
-                return accountError.Status switch
-                {
-                    FinanceStatus.NotFound => NotFound(accountError.Error!),
-                    FinanceStatus.Conflict => Conflict(accountError.Error!),
-                    _ => Bad(accountError.Error!)
-                };
+            // پرداخت با چک (فاز B) تا پاس‌شدن حساب و ردیف دفتر ندارد و
+            // موجودی حساب هم آن لحظه بررسی نمی‌شود.
+            TreasuryAccount? treasuryAccount = null;
+            if (method != PaymentMethods.Cheque)
+            {
+                var (resolved, accountError) =
+                    await FinanceService.ResolveAndLockAccountAsync(
+                        db, input.TreasuryAccountId, ct);
+                if (accountError is not null)
+                    return accountError.Status switch
+                    {
+                        FinanceStatus.NotFound => NotFound(accountError.Error!),
+                        FinanceStatus.Conflict => Conflict(accountError.Error!),
+                        _ => Bad(accountError.Error!)
+                    };
+                treasuryAccount = resolved;
+            }
 
             var payment = new SupplierPayment
             {
@@ -512,7 +529,7 @@ public static class SupplierFinanceService
                 PaymentDate = paymentDate.ToUniversalTime(),
                 Reference = reference,
                 Notes = notes,
-                TreasuryAccountId = treasuryAccount!.Id,
+                TreasuryAccountId = treasuryAccount?.Id,
                 VarianceApprovalReason = hasVarianceInvoice
                     ? varianceReason : null,
                 CreatedByUserId = actor?.UserId,
@@ -529,16 +546,28 @@ public static class SupplierFinanceService
             await db.SaveChangesAsync(ct);
             payment.PaymentNumber = $"SPAY-{payment.Id:D6}";
             await db.SaveChangesAsync(ct);
-            // ردیف دفتر خزانه در همان تراکنش سند؛ موجودی ناکافی حساب
-            // بدون اجازه‌ی مانده‌ی منفی کل پرداخت را برمی‌گرداند.
-            var (_, entryError) = await FinanceService.PostEntryAsync(
-                db, treasuryAccount, FinancialEntryTypes.SupplierPayment,
-                FinancialEntrySourceTypes.SupplierPayment, payment.Id,
-                payment.PaymentNumber, -payment.Amount, payment.PaymentDate,
-                $"پرداخت به تأمین‌کننده {supplier.Name}", ct,
-                supplierId: supplier.Id, actor: actor);
-            if (entryError is not null)
-                return Conflict(entryError);
+            if (method == PaymentMethods.Cheque)
+            {
+                // چک پرداختی صادر می‌شود؛ تخصیص‌ها اثر دارند ولی ردیف
+                // دفتر فقط هنگام پاس‌شدن چک ساخته می‌شود.
+                var createError = await ChequeService.CreateIssuedAsync(
+                    db, payment, supplier, input.Cheque!, actor, ct);
+                if (createError is not null)
+                    return Conflict(createError);
+            }
+            else
+            {
+                // ردیف دفتر خزانه در همان تراکنش سند؛ موجودی ناکافی حساب
+                // بدون اجازه‌ی مانده‌ی منفی کل پرداخت را برمی‌گرداند.
+                var (_, entryError) = await FinanceService.PostEntryAsync(
+                    db, treasuryAccount!, FinancialEntryTypes.SupplierPayment,
+                    FinancialEntrySourceTypes.SupplierPayment, payment.Id,
+                    payment.PaymentNumber, -payment.Amount, payment.PaymentDate,
+                    $"پرداخت به تأمین‌کننده {supplier.Name}", ct,
+                    supplierId: supplier.Id, actor: actor);
+                if (entryError is not null)
+                    return Conflict(entryError);
+            }
             await AuditService.AppendAsync(db, actor,
                 "supplier-payments.create", "SupplierPayment",
                 payment.Id.ToString(),
@@ -628,6 +657,21 @@ public static class SupplierFinanceService
             return Conflict(
                 $"پرداخت {payment.PaymentNumber} قبلاً برگشت خورده است و برگشت دوباره‌ی آن ممکن نیست.");
         }
+        // پرداخت با چکِ پاس‌نشده مستقیم برگشت نمی‌خورد؛ برگشت چک همان
+        // کار را با سابقه‌ی چک انجام می‌دهد. چک پاس‌شده با برگشت سند
+        // اصلاح و وضعیتش «برگشت‌خورده» می‌شود.
+        var linkedCheque = await db.Cheques
+            .SingleOrDefaultAsync(c => c.SupplierPaymentId == payment.Id, ct);
+        if (linkedCheque is not null
+            && ChequeStatuses.IsOpen(linkedCheque.Status))
+            return Conflict(
+                $"این پرداخت با چک {linkedCheque.ChequeNumber} ثبت شده و چک هنوز پاس نشده است؛ برای برگرداندن بدهی تأمین‌کننده، برگشت چک را در بخش چک‌ها ثبت کنید.");
+        if (linkedCheque is not null
+            && linkedCheque.Status == ChequeStatuses.Cleared)
+        {
+            linkedCheque.Status = ChequeStatuses.Reversed;
+            linkedCheque.UpdatedAt = DateTime.UtcNow;
+        }
         payment.IsReversed = true;
         payment.ReversedAt = DateTime.UtcNow;
         payment.ReversedByUserId = actor?.UserId;
@@ -646,6 +690,10 @@ public static class SupplierFinanceService
                     && e.SourceId == payment.Id
                     && e.EntryType == FinancialEntryTypes.SupplierPayment)
                 .Select(e => (int?)e.Id).FirstOrDefaultAsync(ct);
+            // بدون ردیف اصلی (پرداخت پیش از خزانه‌داری یا چک پاس‌نشده)
+            // ردیف معکوس هم ساخته نمی‌شود.
+            if (originalEntryId is not null)
+            {
             var (_, entryError) = await FinanceService.PostEntryAsync(
                 db, account, FinancialEntryTypes.SupplierPaymentReversal,
                 FinancialEntrySourceTypes.SupplierPayment, payment.Id,
@@ -656,6 +704,7 @@ public static class SupplierFinanceService
                 allowNegativeOverride: true);
             if (entryError is not null)
                 return Conflict(entryError);
+            }
         }
         await AuditService.AppendAsync(db, actor,
             "supplier-payments.reverse", "SupplierPayment",

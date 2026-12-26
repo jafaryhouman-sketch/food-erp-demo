@@ -174,3 +174,19 @@ tbody tr:last-child td { border-bottom: 0; }
 .secondary-button { border: 1px solid #dfe2ee; background: #fff; border-radius: 9px; padding: 9px 16px; font: inherit; font-size: 13px; cursor: pointer; }
 .text-button { background: transparent; border: 0; color: #6658d8; font: inherit; font-size: 12px; cursor: pointer; padding: 4px 6px; }
 .alert { background: #fff5e7; color: #7a5a1e; border: 1px solid #f0dfba; border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.9; margin: 12px 0; }
+
+/* گزارش‌های مالی فاز B: پالایه، خلاصه، جمع جدول و چاپ */
+.report-filters { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; padding: 16px 20px; }
+.report-filters label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #555b73; }
+.report-filters input, .report-filters select { border: 1px solid #dfe2ee; border-radius: 9px; padding: 9px 12px; font: inherit; font-size: 13px; background: #fff; min-width: 170px; }
+.report-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.report-summary { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 14px 20px; font-size: 13px; color: #444a63; }
+.report-note { padding: 12px 20px 0; font-size: 12.5px; color: #6b7194; line-height: 1.9; }
+.report-subtitle { padding: 16px 20px 4px; font-size: 14px; }
+.totals-row td { background: #f4f2ff; border-top: 2px solid #d9d3ff; }
+@media print {
+  .no-print, .sidebar, .topbar { display: none !important; }
+  .page-content { padding: 0; max-width: none; }
+  .table-card { border: 0; box-shadow: none; }
+  table { font-size: 11px; }
+}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch, hasPermission } from './api'
+import { formatJalali } from './jalali'
 
 // خزانه‌داری و دفتر اسناد مالی (فاز A مالی؛ سند طراحی
 // docs/design/finance-reports-fa.md). مانده‌ی هر حساب جمع ردیف‌های دفتر
@@ -701,6 +702,217 @@ export default function FinancePage() {
           </table>
         </div>
       </section>
+
+      {hasPermission('finance.cheques.view') && (
+        <ChequesSection accounts={activeAccounts}
+          onChanged={() => loadAll().catch(() => undefined)} />
+      )}
+    </section>
+  )
+}
+
+// چک‌های دریافتی/پرداختی (فاز B مالی؛ سند طراحی بخش ۴): ردیف دفتر
+// فقط هنگام وصول/پاس‌شدن ساخته می‌شود و برگشت چک طلب/بدهی طرف حساب
+// را برمی‌گرداند.
+type Cheque = {
+  id: number; direction: string; directionLabel: string
+  status: string; statusLabel: string; isOpen: boolean
+  chequeNumber: string; bankName: string; dueDate: string
+  amount: number; customerName?: string | null
+  supplierName?: string | null
+  customerPaymentNumber?: string | null
+  supplierPaymentNumber?: string | null
+  treasuryAccountName?: string | null; bounceReason?: string | null
+}
+
+function ChequesSection({ accounts, onChanged }: {
+  accounts: TreasuryAccount[]
+  onChanged: () => void
+}) {
+  const [cheques, setCheques] = useState<Cheque[]>([])
+  const [totals, setTotals] = useState({ received: 0, issued: 0 })
+  const [filter, setFilter] = useState('open')
+  const [accountId, setAccountId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busyId, setBusyId] = useState<number | null>(null)
+  const actionKeysRef = useRef<Record<string, string>>({})
+  const canManageCheques = hasPermission('finance.cheques.manage')
+
+  async function loadCheques(nextFilter = filter) {
+    const params = new URLSearchParams({ pageSize: '200' })
+    if (nextFilter === 'open') params.set('openOnly', 'true')
+    else if (nextFilter !== 'all') params.set('status', nextFilter)
+    const response = await apiFetch(`/api/v1/finance/cheques?${params}`)
+    const body = await readBody(response)
+    if (!response.ok)
+      throw new Error(body?.error || 'دریافت چک‌ها ناموفق بود.')
+    setCheques(body.items as Cheque[])
+    setTotals({
+      received: body.openReceivedTotal, issued: body.openIssuedTotal,
+    })
+  }
+
+  useEffect(() => {
+    loadCheques('open').catch((err: Error) => setError(err.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  async function chequeAction(cheque: Cheque,
+    action: 'deposit' | 'clear' | 'bounce') {
+    setError(''); setNotice('')
+    let reason: string | null = null
+    if (action === 'bounce') {
+      reason = window.prompt(
+        `دلیل برگشت چک ${cheque.chequeNumber} را بنویسید (طلب/بدهی طرف حساب برمی‌گردد):`)
+      if (reason === null) return
+      if (!reason.trim()) {
+        setError('برگشت چک دلیل می‌خواهد.')
+        return
+      }
+    } else if (!window.confirm(action === 'deposit'
+      ? `چک ${cheque.chequeNumber} به مبلغ ${money(cheque.amount)} تومان به بانک واگذار شود؟`
+      : `وصول/پاس‌شدن چک ${cheque.chequeNumber} به مبلغ ${money(cheque.amount)} تومان ثبت و ردیف دفتر ساخته شود؟`)) {
+      return
+    }
+    const keyName = `${cheque.id}-${action}`
+    actionKeysRef.current[keyName] ??= newKey(`cheque-${action}`)
+    setBusyId(cheque.id)
+    try {
+      const response = await apiFetch(
+        `/api/v1/finance/cheques/${cheque.id}/${action}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            treasuryAccountId: accountId ? Number(accountId) : null,
+            reason: reason?.trim() || null,
+            idempotencyKey: actionKeysRef.current[keyName],
+          }),
+        })
+      const body = await readBody(response)
+      if (!response.ok)
+        throw new Error(body?.error || 'عملیات چک انجام نشد.')
+      delete actionKeysRef.current[keyName]
+      setNotice(
+        `چک ${body.chequeNumber} اکنون «${body.statusLabel}» است.`)
+      await loadCheques()
+      onChanged()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <section className="table-card">
+      <div className="table-heading">
+        <h2>چک‌های دریافتی و پرداختی</h2>
+        <span>
+          باز دریافتی: {money(totals.received)} تومان — باز پرداختی:
+          {' '}{money(totals.issued)} تومان
+        </span>
+      </div>
+      {error && <div className="auth-error" role="alert">{error}</div>}
+      {notice && <div className="admin-notice" role="status">{notice}</div>}
+      <div className="report-filters">
+        <label>نمایش
+          <select value={filter} onChange={e => {
+            setFilter(e.target.value)
+            loadCheques(e.target.value)
+              .catch((err: Error) => setError(err.message))
+          }}>
+            <option value="open">چک‌های باز (سررسید نزدیک‌تر اول)</option>
+            <option value="all">همه‌ی چک‌ها</option>
+            <option value="Received">دریافت‌شده</option>
+            <option value="Deposited">واگذار به بانک</option>
+            <option value="Issued">صادرشده</option>
+            <option value="Cleared">وصول/پاس‌شده</option>
+            <option value="Bounced">برگشتی</option>
+          </select>
+        </label>
+        {canManageCheques && (
+          <label>حساب بانکی واگذاری/وصول
+            <select value={accountId}
+              onChange={e => setAccountId(e.target.value)}>
+              <option value="">حساب پیش‌فرض / حساب واگذاری قبلی</option>
+              {accounts.map(account => (
+                <option key={account.id} value={account.id}>
+                  {account.code} — {account.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>جهت</th><th>شماره چک / بانک</th><th>طرف حساب</th>
+              <th>سند پیوست</th><th>سررسید</th><th>مبلغ</th>
+              <th>وضعیت</th><th>عملیات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cheques.length === 0
+              ? <tr><td colSpan={8} className="empty-state">
+                  چکی برای نمایش وجود ندارد. چک با ثبت دریافت/پرداخت با
+                  روش «چک» ساخته می‌شود.
+                </td></tr>
+              : cheques.map(cheque => (
+                <tr key={cheque.id}>
+                  <td>{cheque.directionLabel}</td>
+                  <td className="product-name">
+                    {cheque.chequeNumber}
+                    <br /><small>{cheque.bankName}</small>
+                  </td>
+                  <td>{cheque.customerName || cheque.supplierName || '—'}</td>
+                  <td>{cheque.customerPaymentNumber
+                    || cheque.supplierPaymentNumber || '—'}</td>
+                  <td>{formatJalali(cheque.dueDate)}</td>
+                  <td className="price-cell">{money(cheque.amount)} تومان</td>
+                  <td>
+                    <span className={`status ${cheque.isOpen
+                      ? 'status-active' : 'status-inactive'}`}>
+                      <i />{cheque.statusLabel}
+                    </span>
+                    {cheque.treasuryAccountName && (
+                      <><br /><small>{cheque.treasuryAccountName}</small></>
+                    )}
+                    {cheque.bounceReason && (
+                      <><br /><small>دلیل برگشت: {cheque.bounceReason}</small></>
+                    )}
+                  </td>
+                  <td>
+                    {canManageCheques && cheque.isOpen && (
+                      <div className="row-actions">
+                        {cheque.status === 'Received' && (
+                          <button disabled={busyId === cheque.id}
+                            onClick={() => chequeAction(cheque, 'deposit')}>
+                            واگذار به بانک
+                          </button>
+                        )}
+                        {(cheque.status === 'Deposited'
+                          || cheque.status === 'Issued') && (
+                          <button disabled={busyId === cheque.id}
+                            onClick={() => chequeAction(cheque, 'clear')}>
+                            {cheque.direction === 'Received'
+                              ? 'وصول شد' : 'پاس شد'}
+                          </button>
+                        )}
+                        <button disabled={busyId === cheque.id}
+                          onClick={() => chequeAction(cheque, 'bounce')}>
+                          برگشت چک
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   )
 }

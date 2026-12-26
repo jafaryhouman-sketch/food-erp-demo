@@ -8,6 +8,8 @@ import { ChangePasswordScreen, LoginScreen } from './AuthScreens'
 import AdminPage from './AdminPage'
 import PurchasingPage from './PurchasingPage'
 import FinancePage, { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
+import ReportsPage from './ReportsPage'
+import { parseJalaliInput } from './jalali'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
 type Product = {
@@ -286,7 +288,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'admin'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'admin'>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -458,6 +460,10 @@ export default function App() {
   const [paymentReference, setPaymentReference] = useState('')
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccount[]>([])
   const [paymentTreasuryAccountId, setPaymentTreasuryAccountId] = useState('')
+  // مشخصات چک دریافتی (فاز B مالی)؛ سررسید جلالی وارد می‌شود.
+  const [chequeNumber, setChequeNumber] = useState('')
+  const [chequeBank, setChequeBank] = useState('')
+  const [chequeDueJalali, setChequeDueJalali] = useState('')
   const [paymentAllocations, setPaymentAllocations] = useState<Record<number, string>>({})
   const [paymentSaving, setPaymentSaving] = useState(false)
   const paymentCreateKey = useRef<string | null>(null)
@@ -2045,6 +2051,13 @@ export default function App() {
     if (allocations.reduce((s, a) => s + a.amount, 0) > amount) {
       setError('جمع تخصیص‌ها نمی‌تواند از مبلغ دریافت بیشتر باشد.'); return
     }
+    const chequeDueDate = paymentMethod === 'Cheque'
+      ? parseJalaliInput(chequeDueJalali) : null
+    if (paymentMethod === 'Cheque'
+      && (!chequeNumber.trim() || !chequeBank.trim() || !chequeDueDate)) {
+      setError('برای روش چک، شماره چک، بانک و سررسید جلالی (مثل ۱۴۰۵/۰۲/۱۵) الزامی است.')
+      return
+    }
     const unallocated = amount - allocations.reduce((s, a) => s + a.amount, 0)
     if (!window.confirm(
       `دریافت ${money(amount)} تومان ثبت شود؟${unallocated > 0 ? ` ${money(unallocated)} تومان آن پیش‌دریافت مشتری می‌ماند و روی فاکتورهای بعدی اعمال می‌شود.` : ''}`))
@@ -2065,14 +2078,22 @@ export default function App() {
           paymentDate: paymentDate
             ? new Date(paymentDate).toISOString() : null,
           reference: paymentReference || null, allocations,
-          treasuryAccountId: paymentTreasuryAccountId
-            ? Number(paymentTreasuryAccountId) : null,
+          // دریافت چک تا وصول حساب خزانه ندارد.
+          treasuryAccountId: paymentMethod === 'Cheque'
+            ? null
+            : paymentTreasuryAccountId
+              ? Number(paymentTreasuryAccountId) : null,
+          cheque: paymentMethod === 'Cheque' ? {
+            chequeNumber: chequeNumber.trim(),
+            bankName: chequeBank.trim(), dueDate: chequeDueDate,
+          } : null,
         }),
       })
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error || 'ثبت دریافت انجام نشد.')
       paymentCreateKey.current = null
       setPaymentAmount(''); setPaymentReference(''); setPaymentAllocations({})
+      setChequeNumber(''); setChequeBank(''); setChequeDueJalali('')
       await loadFinance()
       window.alert(`دریافت ${body.paymentNumber} ثبت شد.`)
     } catch (err) {
@@ -2142,7 +2163,8 @@ export default function App() {
           {can('invoices.view') && <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>}
           {can('customers.view') && <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([can('products.view') ? loadProducts() : Promise.resolve(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>}
           {canAny(['suppliers.view', 'purchase-orders.view', 'purchase-receipts.view', 'purchase-invoices.view', 'supplier-payments.view', 'purchase-returns.view']) && <button className={`nav-item ${activePage === 'purchasing' ? 'selected' : ''}`} onClick={() => setActivePage('purchasing')}><span>⇩</span> خرید و تأمین‌کنندگان</button>}
-          {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری و اسناد مالی</button>}
+          {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری، چک و اسناد مالی</button>}
+          {can('finance.reports.view') && <button className={`nav-item ${activePage === 'reports' ? 'selected' : ''}`} onClick={() => setActivePage('reports')}><span>▤</span> گزارش‌های مالی</button>}
           {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
         </nav>
 
@@ -2158,14 +2180,14 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری و اسناد مالی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری، چک و اسناد مالی</> : activePage === 'reports' ? <>مدیریت مالی <span>/</span> گزارش‌های مالی و عملیاتی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>
@@ -2713,7 +2735,7 @@ export default function App() {
                     <option key={value} value={value}>{label}</option>
                   ))}
                 </select>
-                {treasuryAccounts.length > 0 && (
+                {treasuryAccounts.length > 0 && paymentMethod !== 'Cheque' && (
                   <select aria-label="حساب خزانه‌ی دریافت"
                     value={paymentTreasuryAccountId}
                     onChange={(e) => setPaymentTreasuryAccountId(e.target.value)}>
@@ -2724,6 +2746,20 @@ export default function App() {
                       </option>
                     ))}
                   </select>
+                )}
+                {paymentMethod === 'Cheque' && (
+                  <>
+                    <input aria-label="شماره چک" value={chequeNumber}
+                      onChange={(e) => setChequeNumber(e.target.value)}
+                      placeholder="شماره چک" />
+                    <input aria-label="بانک چک" value={chequeBank}
+                      onChange={(e) => setChequeBank(e.target.value)}
+                      placeholder="بانک چک" />
+                    <input aria-label="سررسید چک (جلالی)"
+                      value={chequeDueJalali} inputMode="numeric"
+                      onChange={(e) => setChequeDueJalali(e.target.value)}
+                      placeholder="سررسید جلالی ۱۴۰۵/۰۲/۱۵" />
+                  </>
                 )}
                 <input aria-label="تاریخ دریافت" type="date" value={paymentDate}
                   onChange={(e) => setPaymentDate(e.target.value)} />

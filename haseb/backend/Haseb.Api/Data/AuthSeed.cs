@@ -108,6 +108,11 @@ public static class AuthSeed
         ("finance.documents.view", "مشاهده سندهای مالی", "خزانه‌داری"),
         ("finance.documents.create", "ثبت سند مالی (هزینه/درآمد/انتقال/افتتاحیه)", "خزانه‌داری"),
         ("finance.documents.reverse", "برگشت سند مالی", "خزانه‌داری"),
+        // چک و گزارش‌های فاز B مالی (سند طراحی finance-reports-fa
+        // بخش‌های ۴ و ۵)؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
+        ("finance.cheques.view", "مشاهده چک‌های دریافتی و پرداختی", "چک"),
+        ("finance.cheques.manage", "واگذاری، وصول/پاس‌کردن و برگشت چک", "چک"),
+        ("finance.reports.view", "مشاهده گزارش‌های مالی و عملیاتی", "گزارش‌های مالی"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -231,6 +236,9 @@ public static class AuthSeed
             "finance.accounts.view", "finance.accounts.manage",
             "finance.entries.view", "finance.documents.view",
             "finance.documents.create", "finance.documents.reverse",
+            // چک و گزارش‌های فاز B با مدیر مالی است.
+            "finance.cheques.view", "finance.cheques.manage",
+            "finance.reports.view",
         ],
         ["finance-operator"] =
         [
@@ -241,6 +249,10 @@ public static class AuthSeed
             "supplier-payments.view", "supplier-payments.create",
             "finance.accounts.view", "finance.entries.view",
             "finance.documents.view", "finance.documents.create",
+            // کارشناس مالی چرخه‌ی چک را اجرا می‌کند؛ گزارش‌های فاز B
+            // (سود، سن بدهی/طلب) با مدیر و مشاهده‌گر مالی است و
+            // گردش نقدی از دفتر اسناد برای او قابل مشاهده است.
+            "finance.cheques.view", "finance.cheques.manage",
         ],
         ["finance-viewer"] =
         [
@@ -248,6 +260,7 @@ public static class AuthSeed
             "supplier-payments.view",
             "finance.accounts.view", "finance.entries.view",
             "finance.documents.view",
+            "finance.cheques.view", "finance.reports.view",
         ],
         ["purchasing-manager"] =
         [

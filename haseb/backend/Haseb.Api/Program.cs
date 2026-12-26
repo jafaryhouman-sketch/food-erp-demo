@@ -307,7 +307,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -2344,7 +2344,10 @@ app.MapPost("/api/v1/payments", async (
             input.PaymentDate, input.Reference, input.Notes,
             input.Allocations?.Select(a => new PaymentAllocationRequest(
                 a.InvoiceId, a.Amount)).ToList(), key,
-            input.TreasuryAccountId),
+            input.TreasuryAccountId,
+            input.Cheque is null ? null : new ChequeDetails(
+                input.Cheque.ChequeNumber, input.Cheque.BankName,
+                input.Cheque.DueDate)),
         actor: Actor(context));
     if (IsFulfillmentError(result))
         return FulfillmentError(result);
@@ -3173,7 +3176,10 @@ app.MapPost("/api/v1/supplier-payments", async (
                 new SupplierPaymentAllocationRequest(
                     a.PurchaseInvoiceId, a.Amount)).ToList(),
             input.VarianceApprovalReason, idempotencyKey,
-            input.TreasuryAccountId),
+            input.TreasuryAccountId,
+            input.Cheque is null ? null : new ChequeDetails(
+                input.Cheque.ChequeNumber, input.Cheque.BankName,
+                input.Cheque.DueDate)),
         actor: Actor(context));
     if (result.Payment is null
         || result.Status is not (PurchasingStatus.Created
@@ -3574,6 +3580,269 @@ app.MapGet("/api/v1/finance/entries", async (
     });
 }).RequirePermission("finance.entries.view");
 
+// ---- چک دریافتی/پرداختی (فاز B مالی؛ سند طراحی finance-reports-fa
+// بخش ۴). ردیف دفتر فقط هنگام وصول/پاس‌شدن ساخته می‌شود و برگشت چک
+// طلب/بدهی طرف حساب را برمی‌گرداند.
+
+static object ChequeBody(Cheque c) => new
+{
+    c.Id, c.Direction, directionLabel = ChequeDirections.Label(c.Direction),
+    c.Status, statusLabel = ChequeStatuses.Label(c.Status),
+    isOpen = ChequeStatuses.IsOpen(c.Status),
+    c.ChequeNumber, c.BankName, c.DueDate, c.Amount, c.Notes,
+    c.CustomerId, customerCode = c.Customer?.Code,
+    customerName = c.Customer?.Name,
+    c.SupplierId, supplierCode = c.Supplier?.Code,
+    supplierName = c.Supplier?.Name,
+    c.CustomerPaymentId,
+    customerPaymentNumber = c.CustomerPayment?.PaymentNumber,
+    c.SupplierPaymentId,
+    supplierPaymentNumber = c.SupplierPayment?.PaymentNumber,
+    c.TreasuryAccountId, treasuryAccountName = c.TreasuryAccount?.Name,
+    treasuryAccountCode = c.TreasuryAccount?.Code,
+    c.FinancialEntryId,
+    c.DepositedAt, c.ClearedAt, c.BouncedAt, c.BounceReason,
+    c.CreatedByUserId, c.CreatedAt, c.UpdatedAt
+};
+
+static IResult ChequeError(ChequeResult result) => result.Status switch
+{
+    FinanceStatus.NotFound => Results.NotFound(new { error = result.Error }),
+    FinanceStatus.Conflict => Results.Conflict(new { error = result.Error }),
+    FinanceStatus.Forbidden => Results.Json(
+        new { error = result.Error, code = "forbidden" }, statusCode: 403),
+    _ => Results.BadRequest(new { error = result.Error })
+};
+
+app.MapGet("/api/v1/finance/cheques", async (
+    string? direction, string? status, bool? openOnly, int? customerId,
+    int? supplierId, DateOnly? dueFrom, DateOnly? dueTo,
+    int? page, int? pageSize, HasebDbContext db) =>
+{
+    var query = db.Cheques.AsNoTracking()
+        .Include(c => c.Customer)
+        .Include(c => c.Supplier)
+        .Include(c => c.CustomerPayment)
+        .Include(c => c.SupplierPayment)
+        .Include(c => c.TreasuryAccount)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(direction))
+        query = query.Where(c => c.Direction == direction);
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(c => c.Status == status);
+    if (openOnly == true)
+        query = query.Where(c => c.Status == ChequeStatuses.Received
+            || c.Status == ChequeStatuses.Deposited
+            || c.Status == ChequeStatuses.Issued);
+    if (customerId is not null)
+        query = query.Where(c => c.CustomerId == customerId);
+    if (supplierId is not null)
+        query = query.Where(c => c.SupplierId == supplierId);
+    if (dueFrom is not null)
+        query = query.Where(c => c.DueDate >= dueFrom);
+    if (dueTo is not null)
+        query = query.Where(c => c.DueDate <= dueTo);
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 200, 1, 500);
+    var cheques = await query.OrderBy(c => c.DueDate).ThenBy(c => c.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    // جمع چک‌های باز پالایش‌شده برای پیگیری سررسیدها.
+    var openQuery = query.Where(c => c.Status == ChequeStatuses.Received
+        || c.Status == ChequeStatuses.Deposited
+        || c.Status == ChequeStatuses.Issued);
+    return Results.Ok(new
+    {
+        items = cheques.Select(ChequeBody), total,
+        page = safePage, pageSize = safePageSize,
+        openReceivedTotal = await openQuery
+            .Where(c => c.Direction == ChequeDirections.Received)
+            .SumAsync(c => (decimal?)c.Amount) ?? 0m,
+        openIssuedTotal = await openQuery
+            .Where(c => c.Direction == ChequeDirections.Issued)
+            .SumAsync(c => (decimal?)c.Amount) ?? 0m
+    });
+}).RequirePermission("finance.cheques.view");
+
+app.MapGet("/api/v1/finance/cheques/{id:int}", async (
+    int id, HasebDbContext db) =>
+{
+    var cheque = await ChequeService.LoadAsync(db, id);
+    return cheque is null
+        ? Results.NotFound(new { error = "چک پیدا نشد." })
+        : Results.Ok(ChequeBody(cheque));
+}).RequirePermission("finance.cheques.view");
+
+app.MapPost("/api/v1/finance/cheques/{id:int}/deposit", async (
+    int id, ChequeTransitionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new ChequeTransitionInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await ChequeService.DepositAsync(db, id,
+        new ChequeTransitionRequest(input.TreasuryAccountId, input.Reason,
+            input.ActionDate, key), actor: Actor(context));
+    return result.Cheque is null
+        ? ChequeError(result) : Results.Ok(ChequeBody(result.Cheque));
+}).RequirePermission("finance.cheques.manage");
+
+app.MapPost("/api/v1/finance/cheques/{id:int}/clear", async (
+    int id, ChequeTransitionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new ChequeTransitionInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await ChequeService.ClearAsync(db, id,
+        new ChequeTransitionRequest(input.TreasuryAccountId, input.Reason,
+            input.ActionDate, key), actor: Actor(context));
+    return result.Cheque is null
+        ? ChequeError(result) : Results.Ok(ChequeBody(result.Cheque));
+}).RequirePermission("finance.cheques.manage");
+
+app.MapPost("/api/v1/finance/cheques/{id:int}/bounce", async (
+    int id, ChequeTransitionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new ChequeTransitionInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await ChequeService.BounceAsync(db, id,
+        new ChequeTransitionRequest(input.TreasuryAccountId, input.Reason,
+            input.ActionDate, key), actor: Actor(context));
+    return result.Cheque is null
+        ? ChequeError(result) : Results.Ok(ChequeBody(result.Cheque));
+}).RequirePermission("finance.cheques.manage");
+
+// ---- گزارش‌های مالی و عملیاتی (فاز B مالی؛ سند طراحی بخش ۵). همه‌ی
+// جمع‌ها سمت سرور محاسبه می‌شوند و خروجی CSV از همان محاسبه ساخته
+// می‌شود. تاریخ ورودی API میلادی است؛ رابط کاربری جلالی نشان می‌دهد.
+
+static (ReportRange? Range, IResult? Error) ReportRangeOrError(
+    DateTime? from, DateTime? to)
+{
+    var (range, error) = ReportRanges.Normalize(from, to);
+    return error is null
+        ? (range, null)
+        : (null, Results.BadRequest(new { error }));
+}
+
+app.MapGet("/api/v1/finance/reports/customer-aging", async (
+    DateOnly? asOf, HasebDbContext db) =>
+    Results.Ok(await ReportService.CustomerAgingAsync(db,
+        asOf ?? DateOnly.FromDateTime(DateTime.UtcNow))))
+    .RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/supplier-aging", async (
+    DateOnly? asOf, HasebDbContext db) =>
+    Results.Ok(await ReportService.SupplierAgingAsync(db,
+        asOf ?? DateOnly.FromDateTime(DateTime.UtcNow))))
+    .RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/customer-due", async (
+    DateOnly? asOf, int? withinDays, HasebDbContext db) =>
+{
+    var day = asOf ?? DateOnly.FromDateTime(DateTime.UtcNow);
+    var items = await ReportService.CustomerDueAsync(db, day,
+        withinDays ?? 7);
+    return Results.Ok(new
+    {
+        asOf = day, withinDays = withinDays ?? 7, items,
+        totalRemaining = items.Sum(i => i.AmountRemaining),
+        overdueTotal = items.Where(i => i.AgeDays > 0)
+            .Sum(i => i.AmountRemaining)
+    });
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/supplier-due", async (
+    DateOnly? asOf, int? withinDays, HasebDbContext db) =>
+{
+    var day = asOf ?? DateOnly.FromDateTime(DateTime.UtcNow);
+    var items = await ReportService.SupplierDueAsync(db, day,
+        withinDays ?? 7);
+    return Results.Ok(new
+    {
+        asOf = day, withinDays = withinDays ?? 7, items,
+        totalRemaining = items.Sum(i => i.AmountRemaining),
+        overdueTotal = items.Where(i => i.AgeDays > 0)
+            .Sum(i => i.AmountRemaining)
+    });
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/sales", async (
+    DateTime? from, DateTime? to, string? groupBy, HasebDbContext db) =>
+{
+    var (range, error) = ReportRangeOrError(from, to);
+    if (error is not null)
+        return error;
+    return Results.Ok(await ReportService.SalesAsync(db, range!,
+        groupBy ?? "day"));
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/purchases", async (
+    DateTime? from, DateTime? to, string? groupBy, HasebDbContext db) =>
+{
+    var (range, error) = ReportRangeOrError(from, to);
+    if (error is not null)
+        return error;
+    return Results.Ok(await ReportService.PurchasesAsync(db, range!,
+        groupBy ?? "supplier"));
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/cash-flow", async (
+    DateTime? from, DateTime? to, int? treasuryAccountId,
+    HasebDbContext db) =>
+{
+    var (range, error) = ReportRangeOrError(from, to);
+    if (error is not null)
+        return error;
+    return Results.Ok(await ReportService.CashFlowAsync(db, range!,
+        treasuryAccountId));
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/inventory-valuation", async (
+    HasebDbContext db) =>
+    Results.Ok(await ReportService.InventoryValuationAsync(db)))
+    .RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/stock-movements", async (
+    DateTime? from, DateTime? to, HasebDbContext db) =>
+{
+    var (range, error) = ReportRangeOrError(from, to);
+    if (error is not null)
+        return error;
+    return Results.Ok(await ReportService.StockMovementsAsync(db, range!));
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/tax-summary", async (
+    DateTime? from, DateTime? to, HasebDbContext db) =>
+{
+    var (range, error) = ReportRangeOrError(from, to);
+    if (error is not null)
+        return error;
+    return Results.Ok(await ReportService.TaxSummaryAsync(db, range!));
+}).RequirePermission("finance.reports.view");
+
+app.MapGet("/api/v1/finance/reports/{report}.csv", async (
+    string report, DateTime? from, DateTime? to, string? groupBy,
+    DateOnly? asOf, int? withinDays, int? treasuryAccountId,
+    HasebDbContext db) =>
+{
+    var (range, error) = ReportRangeOrError(from, to);
+    if (error is not null)
+        return error;
+    var csv = await ReportService.CsvAsync(db, report, range!,
+        groupBy ?? (report == "purchases" ? "supplier" : "day"),
+        asOf ?? DateOnly.FromDateTime(DateTime.UtcNow),
+        withinDays ?? 7, treasuryAccountId);
+    return csv is null
+        ? Results.NotFound(new { error = "گزارش پیدا نشد." })
+        : Results.File(System.Text.Encoding.UTF8.GetBytes(csv.Value.Content),
+            "text/csv; charset=utf-8", csv.Value.FileName);
+}).RequirePermission("finance.reports.view");
+
+
 static object PurchaseReturnBody(PurchaseReturn r) => new
 {
     r.Id, r.ReturnNumber, r.SupplierId,
@@ -3959,7 +4228,13 @@ record CreatePaymentInput(int CustomerId, decimal Amount,
     string? Method = null, DateTime? PaymentDate = null,
     string? Reference = null, string? Notes = null,
     List<PaymentAllocationInput>? Allocations = null,
-    string? IdempotencyKey = null, int? TreasuryAccountId = null);
+    string? IdempotencyKey = null, int? TreasuryAccountId = null,
+    ChequeDetailsInput? Cheque = null);
+record ChequeDetailsInput(string? ChequeNumber = null,
+    string? BankName = null, DateOnly? DueDate = null);
+record ChequeTransitionInput(int? TreasuryAccountId = null,
+    string? Reason = null, DateTime? ActionDate = null,
+    string? IdempotencyKey = null);
 record ReversePaymentInput(string? Reason = null, string? IdempotencyKey = null);
 record ApplyCreditInput(int InvoiceId, decimal? Amount = null,
     string? IdempotencyKey = null);
@@ -4004,7 +4279,7 @@ record SupplierPaymentInput(int SupplierId, decimal Amount,
     string? Reference = null, string? Notes = null,
     List<SupplierPaymentAllocationInput>? Allocations = null,
     string? VarianceApprovalReason = null, string? IdempotencyKey = null,
-    int? TreasuryAccountId = null);
+    int? TreasuryAccountId = null, ChequeDetailsInput? Cheque = null);
 record SupplierPaymentAllocationInput(int PurchaseInvoiceId, decimal Amount);
 record ApplySupplierCreditInput(int PurchaseInvoiceId,
     decimal? Amount = null, string? VarianceApprovalReason = null,

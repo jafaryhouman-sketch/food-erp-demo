@@ -61,6 +61,7 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<FinanceCategory> FinanceCategories => Set<FinanceCategory>();
     public DbSet<FinancialDocument> FinancialDocuments => Set<FinancialDocument>();
     public DbSet<FinancialEntry> FinancialEntries => Set<FinancialEntry>();
+    public DbSet<Cheque> Cheques => Set<Cheque>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1251,6 +1252,47 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(e => e.Supplier).WithMany()
                 .HasForeignKey(e => e.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // چک دریافتی/پرداختی (فاز B مالی؛ سند طراحی finance-reports-fa
+        // بخش ۴). هر سند دریافت/پرداخت حداکثر یک چک دارد و ردیف دفتر
+        // فقط هنگام وصول/پاس‌شدن ساخته می‌شود.
+        modelBuilder.Entity<Cheque>(entity =>
+        {
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.Direction).HasMaxLength(20).IsRequired();
+            entity.Property(c => c.Status).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(ChequeStatuses.Received);
+            entity.Property(c => c.ChequeNumber).HasMaxLength(50)
+                .IsRequired();
+            entity.Property(c => c.BankName).HasMaxLength(100).IsRequired();
+            entity.Property(c => c.Amount).HasPrecision(18, 2);
+            entity.Property(c => c.Notes).HasMaxLength(1000);
+            entity.Property(c => c.BounceReason).HasMaxLength(500);
+            entity.Property(c => c.DepositIdempotencyKey).HasMaxLength(100);
+            entity.Property(c => c.ClearIdempotencyKey).HasMaxLength(100);
+            entity.Property(c => c.BounceIdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(c => new { c.Status, c.DueDate });
+            entity.HasIndex(c => new { c.Direction, c.Status, c.DueDate });
+            entity.HasIndex(c => c.CustomerPaymentId).IsUnique()
+                .HasFilter("\"CustomerPaymentId\" IS NOT NULL");
+            entity.HasIndex(c => c.SupplierPaymentId).IsUnique()
+                .HasFilter("\"SupplierPaymentId\" IS NOT NULL");
+            entity.HasOne(c => c.Customer).WithMany()
+                .HasForeignKey(c => c.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.Supplier).WithMany()
+                .HasForeignKey(c => c.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.CustomerPayment).WithMany()
+                .HasForeignKey(c => c.CustomerPaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.SupplierPayment).WithMany()
+                .HasForeignKey(c => c.SupplierPaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(c => c.TreasuryAccount).WithMany()
+                .HasForeignKey(c => c.TreasuryAccountId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
