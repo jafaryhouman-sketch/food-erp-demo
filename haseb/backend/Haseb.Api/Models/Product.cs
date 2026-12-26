@@ -20,6 +20,14 @@ public class Product
     // نرخ مالیات اختصاصی کالا (درصد)؛ خالی یعنی نرخ تنظیمات Sales:TaxRatePercent.
     // کالای معاف با صفر مشخص می‌شود (سند طراحی بخش ۵، فاز C).
     public decimal? TaxRatePercent { get; set; }
+    // وزن و حجم هر واحد پایه برای کنترل ظرفیت خودرو در سفر توزیع
+    // (فاز B)؛ خالی یعنی نامشخص و کنترل ظرفیت فقط با داده‌ی معلوم
+    // اعمال می‌شود (سند طراحی distribution-fleet-fa بخش ۲٫۱).
+    public decimal? WeightKgPerUnit { get; set; }
+    public decimal? VolumeM3PerUnit { get; set; }
+    // نیازمند زنجیره‌ی سرد؛ بارگیری روی خودروی بدون یخچال هشدار یا
+    // در حالت Block ممنوعیت می‌گیرد.
+    public bool RequiresRefrigeration { get; set; }
 
     [NotMapped]
     public string BaseUnit => Unit;
