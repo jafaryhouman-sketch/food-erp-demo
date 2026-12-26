@@ -6,6 +6,7 @@ using Haseb.Api.Data;
 using Haseb.Api.Models;
 using Haseb.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -114,6 +115,7 @@ var refreshCookieSecure = builder.Configuration
 builder.Services.AddSingleton(authSettings);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<UserAdminService>();
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -156,7 +158,20 @@ builder.Services
             },
         };
     });
-builder.Services.AddAuthorization();
+// فاز B: اجبار دسترسی سمت سرور. سیاست پیش‌فرض (fallback) یعنی هر
+// endpointی که صریحاً عمومی اعلام نشده، کاربر واردشده می‌خواهد؛ روی هر
+// endpoint کسب‌وکار هم دسترسی عملیاتی خودش با RequirePermission اجبار
+// می‌شود (نگاشت سند طراحی بخش ۷). دسترسی‌ها از ادعای perm توکن خوانده
+// می‌شوند؛ تغییر نقش حداکثر با تازه‌سازی نشست اثر می‌کند.
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+    foreach (var code in AuthSeed.PermissionCodes)
+        options.AddPolicy($"perm:{code}", policy =>
+            policy.RequireAuthenticatedUser().RequireClaim("perm", code));
+});
 
 // محدودیت نرخ ورود per-IP در کنار قفل حساب: ۱۰ تلاش در دقیقه.
 builder.Services.AddRateLimiter(options =>
@@ -184,15 +199,56 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
-// Swagger فقط در محیط توسعه باز است، نه در Production.
+app.UseRateLimiter();
+app.UseAuthentication();
+
+// Swagger فقط در محیط توسعه و فقط برای کاربر واردشده باز است؛ در
+// Production اصلاً ثبت نمی‌شود.
 if (app.Environment.IsDevelopment())
 {
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments("/swagger")
+            && context.User.Identity?.IsAuthenticated != true)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new
+            {
+                error = "برای مشاهده‌ی مستندات API باید وارد شوید.",
+                code = "unauthorized"
+            });
+            return;
+        }
+        await next();
+    });
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 
-app.UseRateLimiter();
-app.UseAuthentication();
+// اجبار تغییر رمز (فاز B): تا وقتی رمز موقت عوض نشده، فقط پروفایل،
+// تغییر رمز و خروج مجاز است؛ بقیه‌ی عملیات 403 فارسی می‌گیرند.
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path;
+    var allowedWhileMustChange =
+        path.StartsWithSegments("/api/v1/auth/me")
+        || path.StartsWithSegments("/api/v1/auth/change-password")
+        || path.StartsWithSegments("/api/v1/auth/logout")
+        || path.StartsWithSegments("/health");
+    if (!allowedWhileMustChange
+        && context.User.FindFirstValue("pwd_change_required") == "true")
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "رمز موقت شما باید عوض شود؛ اول رمز عبور را تغییر دهید.",
+            code = "password_change_required"
+        });
+        return;
+    }
+    await next();
+});
+
 app.UseAuthorization();
 
 using (var scope = app.Services.CreateScope())
@@ -231,8 +287,8 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" }));
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments" } }));
+app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -246,7 +302,7 @@ app.MapPost("/api/v1/auth/login", async (LoginInput input, AuthService auth, Htt
         context.Request.Headers.UserAgent.ToString());
     if (result.Status != AuthStatus.Ok) return AuthError(result);
     return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
-}).RequireRateLimiting("auth-login");
+}).AllowAnonymous().RequireRateLimiting("auth-login");
 
 app.MapPost("/api/v1/auth/refresh", async (RefreshInput input, AuthService auth, HttpContext context) =>
 {
@@ -262,7 +318,7 @@ app.MapPost("/api/v1/auth/refresh", async (RefreshInput input, AuthService auth,
         return AuthError(result);
     }
     return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
-});
+}).AllowAnonymous();
 
 app.MapPost("/api/v1/auth/logout", async (RefreshInput input, AuthService auth, HttpContext context) =>
 {
@@ -272,7 +328,7 @@ app.MapPost("/api/v1/auth/logout", async (RefreshInput input, AuthService auth, 
     await auth.LogoutAsync(presented);
     ClearRefreshCookie(context, refreshCookieSecure);
     return Results.NoContent();
-});
+}).AllowAnonymous();
 
 app.MapGet("/api/v1/auth/me", async (AuthService auth, ClaimsPrincipal principal) =>
 {
@@ -297,6 +353,12 @@ app.MapPost("/api/v1/auth/change-password", async (
 
 static int CurrentUserId(ClaimsPrincipal principal) =>
     int.TryParse(principal.FindFirstValue("sub"), out var id) ? id : 0;
+
+// هویت اقدام‌کننده از توکن برای تأییدها و ممیزی (فاز B).
+static ActorContext? Actor(HttpContext context) =>
+    ActorContext.FromPrincipal(context.User,
+        context.Connection.RemoteIpAddress?.ToString(),
+        context.TraceIdentifier);
 
 static object UserProfileBody(UserProfile profile) => new
 {
@@ -367,7 +429,7 @@ app.MapGet("/api/v1/products", async (HasebDbContext db) =>
         .OrderBy(c => c.Id).ToListAsync();
     return Results.Ok(products.Select(p => ProductBody(p,
         conversions.Where(c => c.ProductId == p.Id).ToList())));
-});
+}).RequirePermission("products.view");
 
 app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -376,7 +438,7 @@ app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
     var conversions = await db.ProductUnitConversions.AsNoTracking()
         .Where(c => c.ProductId == id).OrderBy(c => c.Id).ToListAsync();
     return Results.Ok(ProductBody(product, conversions));
-});
+}).RequirePermission("products.view");
 
 static object ProductBody(Product p, List<ProductUnitConversion> conversions) => new
 {
@@ -467,7 +529,7 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
     var conversions = await db.ProductUnitConversions.AsNoTracking()
         .Where(c => c.ProductId == product.Id).OrderBy(c => c.Id).ToListAsync();
     return Results.Created($"/api/v1/products/{product.Id}", ProductBody(product, conversions));
-});
+}).RequirePermission("products.create");
 
 app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, HasebDbContext db) =>
 {
@@ -496,11 +558,15 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
     var conversions = await db.ProductUnitConversions.AsNoTracking()
         .Where(c => c.ProductId == product.Id).OrderBy(c => c.Id).ToListAsync();
     return Results.Ok(ProductBody(product, conversions));
-});
+}).RequirePermission("products.update");
 
-app.MapDelete("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
+app.MapDelete("/api/v1/products/{id:int}", async (
+    int id, HasebDbContext db, HttpContext context) =>
 {
     var status = await InventoryService.DeleteProductAsync(db, id);
+    if (status == DeleteProductStatus.Deleted)
+        await AuditService.AppendAsync(db, Actor(context),
+            "products.delete", "Product", id.ToString());
     return status switch
     {
         DeleteProductStatus.Deleted => Results.NoContent(),
@@ -510,7 +576,7 @@ app.MapDelete("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
             error = "این کالا سابقه گردش انبار یا ردیف لیست قیمت دارد و قابل حذف نیست؛ به‌جای حذف، آن را غیرفعال کنید."
         })
     };
-});
+}).RequirePermission("products.delete");
 
 // نمای موجودی تمام کالاها؛ موجودی فیزیکی، رزروشده و قابل فروش انبار اصلی.
 // هشدار کمبود بر اساس موجودی قابل فروش است (سند طراحی، بخش ۳).
@@ -545,7 +611,7 @@ app.MapGet("/api/v1/inventory", async (HasebDbContext db) =>
             isLowStock = available <= minimum
         };
     }));
-});
+}).RequirePermission("inventory.view");
 
 // تنظیم حداقل موجودی
 app.MapPut("/api/v1/inventory/{productId:int}/minimum", async (
@@ -580,7 +646,7 @@ app.MapPut("/api/v1/inventory/{productId:int}/minimum", async (
     await db.SaveChangesAsync();
 
     return Results.Ok(new { inventory.ProductId, inventory.Quantity, inventory.MinimumQuantity });
-});
+}).RequirePermission("inventory.minimum.update");
 
 // ثبت ورود یا خروج کالا
 // کلید Idempotency از هدر Idempotency-Key یا فیلد idempotencyKey بدنه خوانده می‌شود؛
@@ -628,7 +694,7 @@ app.MapPost("/api/v1/inventory/movements", async (
     return result.Status == MovementStatus.Replayed
         ? Results.Ok(body)
         : Results.Created($"/api/v1/inventory/movements/{movement.Id}", body);
-});
+}).RequirePermission("inventory.adjust");
 
 
 // رسید بچ‌محور (فاز ۲): ورود با کد بچ و تاریخ انقضا، تبدیل واحد و هزینه واحد.
@@ -668,7 +734,7 @@ app.MapPost("/api/v1/inventory/receipts", async (
     return result.Status == MovementStatus.Replayed
         ? Results.Ok(body)
         : Results.Created($"/api/v1/inventory/receipts/{movement.Id}", body);
-});
+}).RequirePermission("inventory.receive");
 
 // تاریخچه سراسری گردش انبار؛ جدیدترین ۲۰۰ رویداد
 app.MapGet("/api/v1/inventory/movements", async (HasebDbContext db) =>
@@ -690,7 +756,7 @@ app.MapGet("/api/v1/inventory/movements", async (HasebDbContext db) =>
         .ToListAsync();
 
     return Results.Ok(movements);
-});
+}).RequirePermission("inventory.view");
 
 // تاریخچه گردش یک کالا
 app.MapGet("/api/v1/inventory/{productId:int}/movements", async (
@@ -711,7 +777,7 @@ app.MapGet("/api/v1/inventory/{productId:int}/movements", async (
         .ToListAsync();
 
     return Results.Ok(movements);
-});
+}).RequirePermission("inventory.view");
 
 // هشدار کالاهای زیر حداقل موجودی؛ بر اساس موجودی قابل فروش انبار اصلی.
 app.MapGet("/api/v1/inventory/low-stock", async (HasebDbContext db) =>
@@ -750,13 +816,13 @@ app.MapGet("/api/v1/inventory/low-stock", async (HasebDbContext db) =>
         .ToList();
 
     return Results.Ok(result);
-});
+}).RequirePermission("inventory.alerts.view");
 
 // انبارها (فاز ۱: خواندن؛ مدیریت انبار در فازهای بعد)
 app.MapGet("/api/v1/warehouses", async (HasebDbContext db) =>
     Results.Ok(await db.Warehouses.AsNoTracking().OrderBy(w => w.Id)
         .Select(w => new { w.Id, w.BranchId, w.Code, w.Name, w.Type, w.IsActive })
-        .ToListAsync()));
+        .ToListAsync())).RequirePermission("warehouses.view");
 
 // مانده موجودی به تفکیک انبار و بچ (فاز ۱)
 app.MapGet("/api/v1/inventory/balances", async (
@@ -810,7 +876,7 @@ app.MapGet("/api/v1/inventory/balances", async (
             : 0,
         b.UpdatedAt
     }));
-});
+}).RequirePermission("inventory.view");
 
 
 // بچ‌های نزدیک انقضا یا منقضی‌شده‌ی دارای موجودی (هشدار انقضا)
@@ -847,7 +913,7 @@ app.MapGet("/api/v1/inventory/batches", async (int? expiringWithinDays, HasebDbC
         isExpired = b.expiryDate < today,
         daysToExpiry = b.expiryDate!.Value.DayNumber - today.DayNumber
     }));
-});
+}).RequirePermission("inventory.view");
 
 // هشدارهای انبار (فاز ۵): نزدیک انقضا، منقضی تعیین‌تکلیف‌نشده، کمبود
 // موجودی قابل فروش، رزرو در آستانه انقضا و انتقال در راه طولانی.
@@ -871,7 +937,7 @@ app.MapGet("/api/v1/inventory/alerts", async (
 
     var report = await InventoryAlertService.GetAlertsAsync(db, thresholds);
     return Results.Ok(report);
-});
+}).RequirePermission("inventory.alerts.view");
 
 // پیش‌نمایش تخصیص FEFO (فاز ۵) برای فرم رزرو/خروج دستی؛ فقط خواندنی است و
 // بچ منقضی و مقدار رزروشده در آن شرکت نمی‌کنند.
@@ -893,7 +959,7 @@ app.MapGet("/api/v1/inventory/fefo-suggestion", async (
         FefoSuggestionStatus.BadRequest => Results.BadRequest(new { error = result.Error }),
         _ => Results.Ok(result.Suggestion)
     };
-});
+}).RequirePermission("inventory.view");
 
 // رزرو موجودی (فاز ۳): تخصیص FEFO، آزادسازی و مصرف؛ مهلت پیش‌فرض از تنظیمات.
 static object ReservationBody(StockReservation r) => new
@@ -949,7 +1015,7 @@ app.MapPost("/api/v1/inventory/reservations", async (
         : Results.Created(
             $"/api/v1/inventory/reservations/{result.Reservation.Id}",
             ReservationBody(result.Reservation));
-});
+}).RequirePermission("reservations.create");
 
 app.MapGet("/api/v1/inventory/reservations", async (
     string? status, int? productId, int? warehouseId, HasebDbContext db) =>
@@ -971,7 +1037,7 @@ app.MapGet("/api/v1/inventory/reservations", async (
         .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
         .Take(200).ToListAsync();
     return Results.Ok(reservations.Select(ReservationBody));
-});
+}).RequirePermission("reservations.view");
 
 app.MapGet("/api/v1/inventory/reservations/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -984,7 +1050,7 @@ app.MapGet("/api/v1/inventory/reservations/{id:int}", async (int id, HasebDbCont
     return reservation is null
         ? Results.NotFound(new { error = "رزرو پیدا نشد." })
         : Results.Ok(ReservationBody(reservation));
-});
+}).RequirePermission("reservations.view");
 
 app.MapPost("/api/v1/inventory/reservations/{id:int}/release", async (
     int id, ReservationActionInput input, HttpRequest request, HasebDbContext db) =>
@@ -996,7 +1062,7 @@ app.MapPost("/api/v1/inventory/reservations/{id:int}/release", async (
     return result.Reservation is null || result.Error is not null
         ? ReservationError(result)
         : Results.Ok(ReservationBody(result.Reservation));
-});
+}).RequirePermission("reservations.release");
 
 app.MapPost("/api/v1/inventory/reservations/{id:int}/consume", async (
     int id, ReservationActionInput input, HttpRequest request, HasebDbContext db) =>
@@ -1017,7 +1083,7 @@ app.MapPost("/api/v1/inventory/reservations/{id:int}/consume", async (
             expiryDate = m.StockBatch?.ExpiryDate, m.Quantity, m.BalanceAfter
         })
     });
-});
+}).RequirePermission("reservations.consume");
 
 
 // مدیریت انبار (فاز ۴): ساخت انبار اصلی/قرنطینه تازه برای انتقال بین انبارها.
@@ -1050,7 +1116,7 @@ app.MapPost("/api/v1/warehouses", async (WarehouseInput input, HasebDbContext db
     db.Warehouses.Add(warehouse);
     await db.SaveChangesAsync();
     return Results.Created($"/api/v1/warehouses/{warehouse.Id}", WarehouseBody(warehouse));
-});
+}).RequirePermission("warehouses.manage");
 
 app.MapPut("/api/v1/warehouses/{id:int}", async (
     int id, WarehouseInput input, HasebDbContext db) =>
@@ -1072,7 +1138,7 @@ app.MapPut("/api/v1/warehouses/{id:int}", async (
     warehouse.IsActive = input.IsActive;
     await db.SaveChangesAsync();
     return Results.Ok(WarehouseBody(warehouse));
-});
+}).RequirePermission("warehouses.manage");
 
 // انتقال بین انبارها (فاز ۴): پیش‌نویس با تخصیص FEFO، ارسال به انبار در راه،
 // رسید جزئی/کامل در مقصد، کسری با سند جدا و لغو فقط پیش از رسید.
@@ -1140,7 +1206,7 @@ app.MapPost("/api/v1/inventory/transfers", async (
         : Results.Created(
             $"/api/v1/inventory/transfers/{result.Transfer.Id}",
             TransferBody(result.Transfer));
-});
+}).RequirePermission("transfers.create");
 
 app.MapGet("/api/v1/inventory/transfers", async (
     string? status, int? fromWarehouseId, int? toWarehouseId, HasebDbContext db) =>
@@ -1162,7 +1228,7 @@ app.MapGet("/api/v1/inventory/transfers", async (
         .OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id)
         .Take(200).ToListAsync();
     return Results.Ok(transfers.Select(TransferBody));
-});
+}).RequirePermission("transfers.view");
 
 app.MapGet("/api/v1/inventory/transfers/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -1176,7 +1242,7 @@ app.MapGet("/api/v1/inventory/transfers/{id:int}", async (int id, HasebDbContext
     return transfer is null
         ? Results.NotFound(new { error = "انتقال پیدا نشد." })
         : Results.Ok(TransferBody(transfer));
-});
+}).RequirePermission("transfers.view");
 
 app.MapPost("/api/v1/inventory/transfers/{id:int}/ship", async (
     int id, TransferActionInput input, HttpRequest request, HasebDbContext db) =>
@@ -1188,7 +1254,7 @@ app.MapPost("/api/v1/inventory/transfers/{id:int}/ship", async (
     return result.Transfer is null || result.Error is not null
         ? TransferError(result)
         : Results.Ok(TransferActionBody(result));
-});
+}).RequirePermission("transfers.ship");
 
 app.MapPost("/api/v1/inventory/transfers/{id:int}/receive", async (
     int id, ReceiveTransferInput input, HttpRequest request, HasebDbContext db) =>
@@ -1203,7 +1269,7 @@ app.MapPost("/api/v1/inventory/transfers/{id:int}/receive", async (
     return result.Transfer is null || result.Error is not null
         ? TransferError(result)
         : Results.Ok(TransferActionBody(result));
-});
+}).RequirePermission("transfers.receive");
 
 app.MapPost("/api/v1/inventory/transfers/{id:int}/cancel", async (
     int id, TransferActionInput input, HttpRequest request, HasebDbContext db) =>
@@ -1215,7 +1281,7 @@ app.MapPost("/api/v1/inventory/transfers/{id:int}/cancel", async (
     return result.Transfer is null || result.Error is not null
         ? TransferError(result)
         : Results.Ok(TransferActionBody(result));
-});
+}).RequirePermission("transfers.cancel");
 
 // قرنطینه و سند حذف (فاز ۴): ورود مرجوعی، برگشت به انبار اصلی، حذف آسیب/انقضا.
 static IResult QuarantineMovementResult(
@@ -1265,10 +1331,11 @@ app.MapPost("/api/v1/inventory/quarantine/returns", async (
             input.StockBatchId, input.BatchCode, input.ExpiryDate, input.Reason,
             input.ReferenceType, input.ReferenceId, idempotencyKey));
     return QuarantineMovementResult(result, "/api/v1/inventory/quarantine/returns");
-});
+}).RequirePermission("quarantine.return");
 
 app.MapPost("/api/v1/inventory/quarantine/release", async (
-    QuarantineReleaseInput input, HttpRequest request, HasebDbContext db) =>
+    QuarantineReleaseInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
@@ -1277,11 +1344,24 @@ app.MapPost("/api/v1/inventory/quarantine/release", async (
             input.ProductId, input.WarehouseId, input.ToWarehouseId,
             input.StockBatchId, input.Quantity, input.Unit, input.Reason,
             idempotencyKey));
+    if (result.Status == MovementStatus.Created)
+        await AuditService.AppendAsync(db, Actor(context),
+            "quarantine.release", "StockMovement",
+            result.Movement!.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                productId = input.ProductId,
+                stockBatchId = input.StockBatchId,
+                quantity = input.Quantity,
+                toWarehouseId = input.ToWarehouseId
+            }),
+            reason: input.Reason);
     return QuarantineMovementResult(result, "/api/v1/inventory/quarantine/release");
-});
+}).RequirePermission("quarantine.release");
 
 app.MapPost("/api/v1/inventory/write-offs", async (
-    WriteOffInput input, HttpRequest request, HasebDbContext db) =>
+    WriteOffInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
@@ -1289,8 +1369,21 @@ app.MapPost("/api/v1/inventory/write-offs", async (
         db, new WriteOffRequest(
             input.ProductId, input.WarehouseId, input.StockBatchId,
             input.Quantity, input.Unit, input.Kind, input.Reason, idempotencyKey));
+    if (result.Status == MovementStatus.Created)
+        await AuditService.AppendAsync(db, Actor(context),
+            "inventory.writeoff", "StockMovement",
+            result.Movement!.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                productId = input.ProductId,
+                warehouseId = input.WarehouseId,
+                stockBatchId = input.StockBatchId,
+                quantity = input.Quantity,
+                kind = input.Kind
+            }),
+            reason: input.Reason);
     return QuarantineMovementResult(result, "/api/v1/inventory/write-offs");
-});
+}).RequirePermission("inventory.writeoff");
 
 
 // مشتری و لیست قیمت (فاز A چرخه‌ی مشتری و سفارش): CRUD با اعتبارسنجی فارسی،
@@ -1346,7 +1439,7 @@ app.MapGet("/api/v1/customers", async (
         items.Add(CustomerBody(customer,
             await CustomerService.GetBalanceAsync(db, customer.Id)));
     return Results.Ok(new { items, total, page = safePage, pageSize = safePageSize });
-});
+}).RequirePermission("customers.view");
 
 app.MapGet("/api/v1/customers/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -1356,7 +1449,7 @@ app.MapGet("/api/v1/customers/{id:int}", async (int id, HasebDbContext db) =>
         ? Results.NotFound(new { error = "مشتری پیدا نشد." })
         : Results.Ok(CustomerBody(customer,
             await CustomerService.GetBalanceAsync(db, id)));
-});
+}).RequirePermission("customers.view");
 
 app.MapPost("/api/v1/customers", async (
     CustomerInput input, HttpRequest request, HasebDbContext db) =>
@@ -1372,18 +1465,40 @@ app.MapPost("/api/v1/customers", async (
     return result.Status == CustomerStatus.Replayed
         ? Results.Ok(body)
         : Results.Created($"/api/v1/customers/{result.Customer.Id}", body);
-});
+}).RequirePermission("customers.create");
 
 app.MapPut("/api/v1/customers/{id:int}", async (
-    int id, CustomerInput input, HasebDbContext db) =>
+    int id, CustomerInput input, HasebDbContext db, HttpContext context) =>
 {
+    var before = await db.Customers.AsNoTracking()
+        .Where(c => c.Id == id)
+        .Select(c => new { c.CreditLimit, c.PriceListId, c.IsActive })
+        .SingleOrDefaultAsync();
     var result = await CustomerService.UpdateAsync(
         db, id, ToCustomerRequest(input, null), defaultPaymentTermsDays);
+    if (result.Customer is not null && before is not null
+        && (before.CreditLimit != result.Customer.CreditLimit
+            || before.PriceListId != result.Customer.PriceListId))
+        await AuditService.AppendAsync(db, Actor(context),
+            before.CreditLimit != result.Customer.CreditLimit
+                ? "customers.credit-limit.update"
+                : "customers.price-list.update",
+            "Customer", id.ToString(),
+            beforeJson: AuditService.Json(new
+            {
+                creditLimit = before.CreditLimit,
+                priceListId = before.PriceListId
+            }),
+            afterJson: AuditService.Json(new
+            {
+                creditLimit = result.Customer.CreditLimit,
+                priceListId = result.Customer.PriceListId
+            }));
     return result.Customer is null
         ? CustomerError(result.Status, result.Error)
         : Results.Ok(CustomerBody(result.Customer,
             await CustomerService.GetBalanceAsync(db, id)));
-});
+}).RequirePermission("customers.update");
 
 app.MapPost("/api/v1/customers/{id:int}/activate", async (int id, HasebDbContext db) =>
 {
@@ -1392,7 +1507,7 @@ app.MapPost("/api/v1/customers/{id:int}/activate", async (int id, HasebDbContext
         ? CustomerError(result.Status, result.Error)
         : Results.Ok(CustomerBody(result.Customer,
             await CustomerService.GetBalanceAsync(db, id)));
-});
+}).RequirePermission("customers.activate");
 
 app.MapPost("/api/v1/customers/{id:int}/deactivate", async (int id, HasebDbContext db) =>
 {
@@ -1401,15 +1516,19 @@ app.MapPost("/api/v1/customers/{id:int}/deactivate", async (int id, HasebDbConte
         ? CustomerError(result.Status, result.Error)
         : Results.Ok(CustomerBody(result.Customer,
             await CustomerService.GetBalanceAsync(db, id)));
-});
+}).RequirePermission("customers.activate");
 
-app.MapDelete("/api/v1/customers/{id:int}", async (int id, HasebDbContext db) =>
+app.MapDelete("/api/v1/customers/{id:int}", async (
+    int id, HasebDbContext db, HttpContext context) =>
 {
     var result = await CustomerService.DeleteAsync(db, id);
+    if (result.Status == CustomerStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "customers.delete", "Customer", id.ToString());
     return result.Status == CustomerStatus.Ok
         ? Results.NoContent()
         : CustomerError(result.Status, result.Error);
-});
+}).RequirePermission("customers.delete");
 
 // مانده و اعتبار قابل استفاده‌ی مشتری؛ محاسبه‌ای و بدون عدد ساختگی.
 app.MapGet("/api/v1/customers/{id:int}/balance", async (int id, HasebDbContext db) =>
@@ -1418,7 +1537,7 @@ app.MapGet("/api/v1/customers/{id:int}/balance", async (int id, HasebDbContext d
     return balance is null
         ? Results.NotFound(new { error = "مشتری پیدا نشد." })
         : Results.Ok(balance);
-});
+}).RequirePermission("customers.balance.view");
 
 // قیمت فروش یک کالا برای یک مشتری در تاریخ داده‌شده (پیش‌فرض امروز):
 // لیست مشتری، بعد لیست پیش‌فرض، بعد قیمت پایه‌ی کالا.
@@ -1429,7 +1548,7 @@ app.MapGet("/api/v1/customers/{id:int}/prices/{productId:int}", async (
     return result.Price is null
         ? CustomerError(result.Status, result.Error)
         : Results.Ok(result.Price);
-});
+}).RequirePermission("price-lists.view");
 
 static object PriceListBody(PriceList l, int itemCount, int customerCount) => new
 {
@@ -1453,7 +1572,7 @@ app.MapGet("/api/v1/price-lists", async (bool? isActive, HasebDbContext db) =>
     foreach (var list in lists)
         items.Add(await PriceListBodyAsync(db, list));
     return Results.Ok(new { items, total = lists.Count });
-});
+}).RequirePermission("price-lists.view");
 
 app.MapGet("/api/v1/price-lists/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -1462,7 +1581,7 @@ app.MapGet("/api/v1/price-lists/{id:int}", async (int id, HasebDbContext db) =>
     return list is null
         ? Results.NotFound(new { error = "لیست قیمت پیدا نشد." })
         : Results.Ok(await PriceListBodyAsync(db, list));
-});
+}).RequirePermission("price-lists.view");
 
 app.MapPost("/api/v1/price-lists", async (
     PriceListInput input, HttpRequest request, HasebDbContext db) =>
@@ -1478,7 +1597,7 @@ app.MapPost("/api/v1/price-lists", async (
     return result.Status == CustomerStatus.Replayed
         ? Results.Ok(body)
         : Results.Created($"/api/v1/price-lists/{result.PriceList.Id}", body);
-});
+}).RequirePermission("price-lists.manage");
 
 app.MapPut("/api/v1/price-lists/{id:int}", async (
     int id, PriceListInput input, HasebDbContext db) =>
@@ -1488,7 +1607,7 @@ app.MapPut("/api/v1/price-lists/{id:int}", async (
     return result.PriceList is null
         ? CustomerError(result.Status, result.Error)
         : Results.Ok(await PriceListBodyAsync(db, result.PriceList));
-});
+}).RequirePermission("price-lists.manage");
 
 app.MapDelete("/api/v1/price-lists/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -1496,7 +1615,7 @@ app.MapDelete("/api/v1/price-lists/{id:int}", async (int id, HasebDbContext db) 
     return result.Status == CustomerStatus.Ok
         ? Results.NoContent()
         : CustomerError(result.Status, result.Error);
-});
+}).RequirePermission("price-lists.manage");
 
 static object PriceListItemBody(PriceListItem i) => new
 {
@@ -1515,38 +1634,66 @@ app.MapGet("/api/v1/price-lists/{id:int}/items", async (int id, HasebDbContext d
         .OrderBy(i => i.Product!.Code).ThenBy(i => i.EffectiveFrom)
         .ToListAsync();
     return Results.Ok(items.Select(PriceListItemBody));
-});
+}).RequirePermission("price-lists.view");
 
 app.MapPost("/api/v1/price-lists/{id:int}/items", async (
-    int id, PriceListItemInput input, HasebDbContext db) =>
+    int id, PriceListItemInput input, HasebDbContext db, HttpContext context) =>
 {
     var result = await CustomerService.CreateItemAsync(db, id, new PriceListItemRequest(
         input.ProductId, input.UnitPrice, input.EffectiveFrom, input.EffectiveTo));
+    if (result.Item is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "price-lists.item.create", "PriceListItem",
+            result.Item.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                priceListId = id, productId = input.ProductId,
+                unitPrice = input.UnitPrice
+            }));
     return result.Item is null
         ? CustomerError(result.Status, result.Error)
         : Results.Created($"/api/v1/price-lists/{id}/items/{result.Item.Id}",
             PriceListItemBody(result.Item));
-});
+}).RequirePermission("price-lists.manage");
 
 app.MapPut("/api/v1/price-lists/{id:int}/items/{itemId:int}", async (
-    int id, int itemId, PriceListItemInput input, HasebDbContext db) =>
+    int id, int itemId, PriceListItemInput input, HasebDbContext db,
+    HttpContext context) =>
 {
+    var beforePrice = await db.PriceListItems.AsNoTracking()
+        .Where(i => i.Id == itemId)
+        .Select(i => (decimal?)i.UnitPrice)
+        .SingleOrDefaultAsync();
     var result = await CustomerService.UpdateItemAsync(db, id, itemId,
         new PriceListItemRequest(
             input.ProductId, input.UnitPrice, input.EffectiveFrom, input.EffectiveTo));
+    if (result.Item is not null && beforePrice != result.Item.UnitPrice)
+        await AuditService.AppendAsync(db, Actor(context),
+            "price-lists.item.price.update", "PriceListItem",
+            itemId.ToString(),
+            beforeJson: AuditService.Json(new { unitPrice = beforePrice }),
+            afterJson: AuditService.Json(new
+            {
+                priceListId = id, productId = input.ProductId,
+                unitPrice = result.Item.UnitPrice
+            }));
     return result.Item is null
         ? CustomerError(result.Status, result.Error)
         : Results.Ok(PriceListItemBody(result.Item));
-});
+}).RequirePermission("price-lists.manage");
 
 app.MapDelete("/api/v1/price-lists/{id:int}/items/{itemId:int}", async (
-    int id, int itemId, HasebDbContext db) =>
+    int id, int itemId, HasebDbContext db, HttpContext context) =>
 {
     var result = await CustomerService.DeleteItemAsync(db, id, itemId);
+    if (result.Status == CustomerStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "price-lists.item.delete", "PriceListItem", itemId.ToString(),
+            afterJson: AuditService.Json(new { priceListId = id }));
     return result.Status == CustomerStatus.Ok
         ? Results.NoContent()
         : CustomerError(result.Status, result.Error);
-});
+}).RequirePermission("price-lists.manage");
 
 
 // سفارش فروش (فاز B چرخه‌ی مشتری و سفارش): پیش‌نویس با عکس‌برداری قیمت،
@@ -1563,8 +1710,10 @@ static object OrderBody(SalesOrder o) => new
     o.Subtotal, o.LineDiscountTotal, o.OrderDiscountTotal,
     discountTotal = o.LineDiscountTotal + o.OrderDiscountTotal,
     o.TaxTotal, o.GrandTotal,
-    o.CreditApproved, o.CreditApprovalReason,
-    o.DiscountApproved, o.DiscountApprovalReason, o.ApprovedBy,
+    o.CreditApproved, o.CreditApprovalReason, o.CreditApprovedByUserId,
+    o.DiscountApproved, o.DiscountApprovalReason, o.DiscountApprovedByUserId,
+    o.ApprovedBy, o.ApprovedByUserId, o.ApprovedAtUtc,
+    o.CreatedByUserId, o.ConfirmedByUserId,
     o.ReservationId, o.NeedsReReservation,
     reservationStatus = o.Reservation?.Status,
     reservationStatusLabel = o.Reservation is null
@@ -1611,6 +1760,8 @@ static IResult OrderError(OrderResult result)
     {
         OrderResultStatus.NotFound => Results.NotFound(body),
         OrderResultStatus.Conflict => Results.Conflict(body),
+        OrderResultStatus.Forbidden => Results.Json(body,
+            statusCode: StatusCodes.Status403Forbidden),
         _ => Results.BadRequest(body)
     };
 }
@@ -1662,7 +1813,7 @@ app.MapGet("/api/v1/orders", async (
         maxDiscountPercent = salesSettings.MaxDiscountPercent,
         taxRatePercent = salesSettings.TaxRatePercent
     });
-});
+}).RequirePermission("orders.view");
 
 app.MapGet("/api/v1/orders/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -1671,22 +1822,24 @@ app.MapGet("/api/v1/orders/{id:int}", async (int id, HasebDbContext db) =>
     return order is null
         ? Results.NotFound(new { error = "سفارش پیدا نشد." })
         : Results.Ok(OrderBody(order));
-});
+}).RequirePermission("orders.view");
 
 app.MapPost("/api/v1/orders", async (
-    OrderInput input, HttpRequest request, HasebDbContext db) =>
+    OrderInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
     var result = await OrderService.CreateDraftAsync(
-        db, ToOrderRequest(input, idempotencyKey), salesSettings);
+        db, ToOrderRequest(input, idempotencyKey), salesSettings,
+        actor: Actor(context));
     if (result.Order is null || result.Status is OrderResultStatus.BadRequest
             or OrderResultStatus.NotFound or OrderResultStatus.Conflict)
         return OrderError(result);
     return result.Status == OrderResultStatus.Replayed
         ? Results.Ok(OrderBody(result.Order))
         : Results.Created($"/api/v1/orders/{result.Order.Id}", OrderBody(result.Order));
-});
+}).RequirePermission("orders.create");
 
 app.MapPut("/api/v1/orders/{id:int}", async (
     int id, OrderInput input, HasebDbContext db) =>
@@ -1697,35 +1850,49 @@ app.MapPut("/api/v1/orders/{id:int}", async (
             or OrderResultStatus.NotFound or OrderResultStatus.Conflict
         ? OrderError(result)
         : Results.Ok(OrderBody(result.Order));
-});
+}).RequirePermission("orders.update");
 
 app.MapPost("/api/v1/orders/{id:int}/confirm", async (
-    int id, ConfirmOrderInput? input, HttpRequest request, HasebDbContext db) =>
+    int id, ConfirmOrderInput? input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     input ??= new ConfirmOrderInput();
     var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
+    // نام آزاد ApprovedBy برای سازگاری پذیرفته ولی نادیده گرفته می‌شود؛
+    // تأییدکننده از توکن گرفته می‌شود (فاز B).
     var result = await OrderService.ConfirmAsync(db, id, new ConfirmOrderRequest(
         input.CreditApproved, input.CreditApprovalReason,
         input.DiscountApproved, input.DiscountApprovalReason,
-        input.ApprovedBy, idempotencyKey), salesSettings);
+        input.ApprovedBy, idempotencyKey), salesSettings,
+        actor: Actor(context));
     return result.Status is OrderResultStatus.Ok or OrderResultStatus.Replayed
         ? Results.Ok(OrderBody(result.Order!))
         : OrderError(result);
-});
+}).RequirePermission("orders.confirm");
 
 app.MapPost("/api/v1/orders/{id:int}/cancel", async (
-    int id, CancelOrderInput? input, HttpRequest request, HasebDbContext db) =>
+    int id, CancelOrderInput? input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     input ??= new CancelOrderInput();
     var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
     var result = await OrderService.CancelAsync(db, id,
         new CancelOrderRequest(input.Reason, idempotencyKey));
+    if (result.Status == OrderResultStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "orders.cancel", "SalesOrder", id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                orderNumber = result.Order!.OrderNumber,
+                grandTotal = result.Order.GrandTotal
+            }),
+            reason: input.Reason);
     return result.Status is OrderResultStatus.Ok or OrderResultStatus.Replayed
         ? Results.Ok(OrderBody(result.Order!))
         : OrderError(result);
-});
+}).RequirePermission("orders.cancel");
 
 app.MapPost("/api/v1/orders/{id:int}/re-reserve", async (
     int id, ReReserveOrderInput? input, HttpRequest request, HasebDbContext db) =>
@@ -1738,7 +1905,7 @@ app.MapPost("/api/v1/orders/{id:int}/re-reserve", async (
     return result.Status is OrderResultStatus.Ok or OrderResultStatus.Replayed
         ? Results.Ok(OrderBody(result.Order!))
         : OrderError(result);
-});
+}).RequirePermission("orders.re-reserve");
 
 // بارگیری، تحویل، فاکتور، مرجوعی و وصول (فاز C چرخه‌ی مشتری و سفارش):
 // سند طراحی docs/design/customer-order-cycle-fa.md بخش‌های ۳، ۶ و ۷.
@@ -1818,7 +1985,8 @@ static object ReturnBody(SalesReturn r) => new
     r.Status, statusLabel = SalesReturnStatuses.Label(r.Status),
     r.Reason, r.Notes, r.CreatedAt,
     r.CreditNoteNumber, r.CreditAmount,
-    r.InspectedAt, r.InspectedBy, r.InspectionNotes,
+    r.InspectedAt, r.InspectedBy, r.InspectedByUserId, r.CreatedByUserId,
+    r.InspectionNotes,
     lines = r.Lines.OrderBy(x => x.Id).Select(x => new
     {
         x.Id, x.SalesOrderLineId, x.ProductId,
@@ -1858,13 +2026,16 @@ static IResult FulfillmentError(FulfillmentResult result)
     {
         FulfillmentStatus.NotFound => Results.NotFound(body),
         FulfillmentStatus.Conflict => Results.Conflict(body),
+        FulfillmentStatus.Forbidden => Results.Json(body,
+            statusCode: StatusCodes.Status403Forbidden),
         _ => Results.BadRequest(body)
     };
 }
 
 static bool IsFulfillmentError(FulfillmentResult result) =>
     result.Status is FulfillmentStatus.BadRequest
-        or FulfillmentStatus.NotFound or FulfillmentStatus.Conflict;
+        or FulfillmentStatus.NotFound or FulfillmentStatus.Conflict
+        or FulfillmentStatus.Forbidden;
 
 app.MapPost("/api/v1/orders/{id:int}/load", async (
     int id, LoadOrderInput? input, HttpRequest request, HasebDbContext db) =>
@@ -1884,7 +2055,7 @@ app.MapPost("/api/v1/orders/{id:int}/load", async (
         order = OrderBody(result.Order!),
         loading = LoadingBody(result.Loading!)
     });
-});
+}).RequirePermission("orders.load");
 
 app.MapPost("/api/v1/orders/{id:int}/deliver", async (
     int id, DeliverOrderInput? input, HttpRequest request, HasebDbContext db) =>
@@ -1907,7 +2078,7 @@ app.MapPost("/api/v1/orders/{id:int}/deliver", async (
         delivery = DeliveryBody(result.Delivery!),
         invoice = InvoiceBody(summary)
     });
-});
+}).RequirePermission("orders.deliver");
 
 app.MapPost("/api/v1/orders/{id:int}/complete", async (
     int id, CompleteOrderInput? input, HttpRequest request, HasebDbContext db) =>
@@ -1920,10 +2091,11 @@ app.MapPost("/api/v1/orders/{id:int}/complete", async (
     return IsFulfillmentError(result)
         ? FulfillmentError(result)
         : Results.Ok(OrderBody(result.Order!));
-});
+}).RequirePermission("orders.complete");
 
 app.MapPost("/api/v1/orders/{id:int}/returns", async (
-    int id, CreateReturnInput? input, HttpRequest request, HasebDbContext db) =>
+    int id, CreateReturnInput? input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     input ??= new CreateReturnInput();
     var key = request.Headers["Idempotency-Key"].FirstOrDefault()
@@ -1932,7 +2104,8 @@ app.MapPost("/api/v1/orders/{id:int}/returns", async (
         new CreateReturnRequest(
             input.Lines?.Select(l => new FulfillmentLineRequest(
                 l.OrderLineId, l.Quantity)).ToList(),
-            input.InvoiceId, input.Reason, input.Notes, key));
+            input.InvoiceId, input.Reason, input.Notes, key),
+        actor: Actor(context));
     if (IsFulfillmentError(result))
         return FulfillmentError(result);
     return Results.Ok(new
@@ -1940,7 +2113,7 @@ app.MapPost("/api/v1/orders/{id:int}/returns", async (
         order = OrderBody(result.Order!),
         salesReturn = ReturnBody(result.Return!)
     });
-});
+}).RequirePermission("orders.returns.create");
 
 app.MapGet("/api/v1/orders/{id:int}/timeline", async (int id, HasebDbContext db) =>
 {
@@ -1950,7 +2123,7 @@ app.MapGet("/api/v1/orders/{id:int}/timeline", async (int id, HasebDbContext db)
         return Results.NotFound(new { error = "سفارش پیدا نشد." });
     var events = await FulfillmentService.TimelineAsync(db, order);
     return Results.Ok(new { orderId = id, orderNumber = order.OrderNumber, events });
-});
+}).RequirePermission("orders.view");
 
 app.MapGet("/api/v1/orders/{id:int}/documents", async (int id, HasebDbContext db) =>
 {
@@ -1988,7 +2161,7 @@ app.MapGet("/api/v1/orders/{id:int}/documents", async (int id, HasebDbContext db
         invoices = summaries.Select(InvoiceBody),
         returns = returns.Select(ReturnBody)
     });
-});
+}).RequirePermission("orders.view");
 
 app.MapGet("/api/v1/invoices", async (
     int? customerId, int? orderId, string? status, string? search,
@@ -2032,7 +2205,7 @@ app.MapGet("/api/v1/invoices", async (
         overdueCount = summaries.Count(s => s.Status == InvoiceStatuses.Overdue),
         openTotal = summaries.Sum(s => s.AmountRemaining)
     });
-});
+}).RequirePermission("invoices.view");
 
 app.MapGet("/api/v1/invoices/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -2060,7 +2233,7 @@ app.MapGet("/api/v1/invoices/{id:int}", async (int id, HasebDbContext db) =>
             a.Id, a.SourceType, a.SourceId, a.Amount, a.CreatedAt
         })
     });
-});
+}).RequirePermission("invoices.view");
 
 app.MapGet("/api/v1/returns", async (
     int? customerId, int? orderId, string? status, HasebDbContext db) =>
@@ -2079,7 +2252,7 @@ app.MapGet("/api/v1/returns", async (
         query = query.Where(r => r.Status == status.Trim());
     var returns = await query.OrderByDescending(r => r.Id).ToListAsync();
     return Results.Ok(new { items = returns.Select(ReturnBody), total = returns.Count });
-});
+}).RequirePermission("returns.view");
 
 app.MapGet("/api/v1/returns/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -2087,19 +2260,22 @@ app.MapGet("/api/v1/returns/{id:int}", async (int id, HasebDbContext db) =>
     return salesReturn is null
         ? Results.NotFound(new { error = "سند مرجوعی پیدا نشد." })
         : Results.Ok(ReturnBody(salesReturn));
-});
+}).RequirePermission("returns.view");
 
 app.MapPost("/api/v1/returns/{id:int}/approve", async (
-    int id, ApproveReturnInput? input, HttpRequest request, HasebDbContext db) =>
+    int id, ApproveReturnInput? input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     input ??= new ApproveReturnInput();
     var key = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
+    // نام آزاد InspectedBy نادیده گرفته می‌شود؛ بازرس از توکن است.
     var result = await FulfillmentService.ApproveReturnAsync(db, id,
         new ApproveReturnRequest(
             input.Lines?.Select(l => new ApproveReturnLineRequest(
                 l.ReturnLineId, l.AcceptedQuantity)).ToList(),
-            input.InspectedBy, input.Notes, key));
+            input.InspectedBy, input.Notes, key),
+        actor: Actor(context));
     if (IsFulfillmentError(result))
         return FulfillmentError(result);
     return Results.Ok(new
@@ -2107,7 +2283,7 @@ app.MapPost("/api/v1/returns/{id:int}/approve", async (
         order = OrderBody(result.Order!),
         salesReturn = ReturnBody(result.Return!)
     });
-});
+}).RequirePermission("returns.approve");
 
 app.MapGet("/api/v1/payments", async (
     int? customerId, bool? includeReversed, HasebDbContext db) =>
@@ -2125,7 +2301,7 @@ app.MapGet("/api/v1/payments", async (
     {
         items = payments.Select(PaymentBody), total = payments.Count
     });
-});
+}).RequirePermission("payments.view");
 
 app.MapGet("/api/v1/payments/{id:int}", async (int id, HasebDbContext db) =>
 {
@@ -2133,7 +2309,7 @@ app.MapGet("/api/v1/payments/{id:int}", async (int id, HasebDbContext db) =>
     return payment is null
         ? Results.NotFound(new { error = "سند دریافت پیدا نشد." })
         : Results.Ok(PaymentBody(payment));
-});
+}).RequirePermission("payments.view");
 
 app.MapPost("/api/v1/payments", async (
     CreatePaymentInput input, HttpRequest request, HasebDbContext db) =>
@@ -2151,33 +2327,36 @@ app.MapPost("/api/v1/payments", async (
         ? Results.Ok(PaymentBody(result.Payment!))
         : Results.Created($"/api/v1/payments/{result.Payment!.Id}",
             PaymentBody(result.Payment));
-});
+}).RequirePermission("payments.create");
 
 app.MapPost("/api/v1/payments/{id:int}/reverse", async (
-    int id, ReversePaymentInput? input, HttpRequest request, HasebDbContext db) =>
+    int id, ReversePaymentInput? input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
 {
     input ??= new ReversePaymentInput();
     var key = request.Headers["Idempotency-Key"].FirstOrDefault()
         ?? input.IdempotencyKey;
     var result = await FulfillmentService.ReversePaymentAsync(db, id,
-        new ReversePaymentRequest(input.Reason, key));
+        new ReversePaymentRequest(input.Reason, key),
+        actor: Actor(context));
     return IsFulfillmentError(result)
         ? FulfillmentError(result)
         : Results.Ok(PaymentBody(result.Payment!));
-});
+}).RequirePermission("payments.reverse");
 
 app.MapPost("/api/v1/customers/{id:int}/apply-credit", async (
-    int id, ApplyCreditInput input, HasebDbContext db) =>
+    int id, ApplyCreditInput input, HasebDbContext db, HttpContext context) =>
 {
     var result = await FulfillmentService.ApplyCreditAsync(db, id,
         new ApplyCreditRequest(input.InvoiceId, input.Amount,
-            input.IdempotencyKey));
+            input.IdempotencyKey),
+        actor: Actor(context));
     if (IsFulfillmentError(result))
         return FulfillmentError(result);
     var summary = await FulfillmentService.SummarizeInvoiceAsync(
         db, result.Invoice!);
     return Results.Ok(InvoiceBody(summary));
-});
+}).RequirePermission("customers.credit.apply");
 
 app.MapGet("/api/v1/customers/{id:int}/statement", async (
     int id, HasebDbContext db) =>
@@ -2210,7 +2389,7 @@ app.MapGet("/api/v1/customers/{id:int}/statement", async (
         payments = payments.Select(PaymentBody),
         returns = returns.Select(ReturnBody)
     });
-});
+}).RequirePermission("customers.balance.view");
 
 app.MapGet("/api/v1/reports/overdue-invoices", async (HasebDbContext db) =>
 {
@@ -2229,8 +2408,156 @@ app.MapGet("/api/v1/reports/overdue-invoices", async (HasebDbContext db) =>
         total = overdue.Count,
         overdueTotal = overdue.Sum(s => s.AmountRemaining)
     });
-});
+}).RequirePermission("reports.overdue.view");
 
+
+
+// مدیریت کاربران، نقش‌ها و گزارش ممیزی (فاز B؛ سند طراحی بخش‌های ۷ تا ۹).
+// رابط کاربری این بخش در فاز C می‌آید؛ API از همین حالا با دسترسی جدا و
+// ممیزی کامل محافظت می‌شود.
+static object AdminUserBody(AdminUserView u) => new
+{
+    u.Id, u.Username, u.DisplayName, u.IsActive, u.MustChangePassword,
+    u.LastLoginAtUtc, u.CreatedAtUtc, roles = u.RoleCodes
+};
+
+static object AdminRoleBody(AdminRoleView r) => new
+{
+    r.Id, r.Code, r.NameFa, r.DescriptionFa, r.IsSystem,
+    permissions = r.PermissionCodes, r.UserCount
+};
+
+static IResult AdminError<T>(AdminResult<T> result) => result.Status switch
+{
+    AdminStatus.NotFound => Results.NotFound(
+        new { error = result.Error, code = result.Code }),
+    AdminStatus.Conflict => Results.Conflict(
+        new { error = result.Error, code = result.Code }),
+    _ => Results.BadRequest(new { error = result.Error, code = result.Code })
+};
+
+app.MapGet("/api/v1/users", async (UserAdminService admin) =>
+    Results.Ok(new
+    {
+        items = (await admin.ListUsersAsync()).Select(AdminUserBody)
+    })).RequirePermission("users.manage");
+
+app.MapPost("/api/v1/users", async (
+    CreateUserInput input, UserAdminService admin, HttpContext context) =>
+{
+    var result = await admin.CreateUserAsync(Actor(context)!,
+        input.Username, input.DisplayName, input.TemporaryPassword,
+        input.RoleCodes);
+    return result.Value is null
+        ? AdminError(result)
+        : Results.Created($"/api/v1/users/{result.Value.Id}",
+            AdminUserBody(result.Value));
+}).RequirePermission("users.manage");
+
+app.MapPut("/api/v1/users/{id:int}", async (
+    int id, UpdateUserInput input, UserAdminService admin,
+    HttpContext context) =>
+{
+    var result = await admin.UpdateUserAsync(Actor(context)!, id,
+        input.DisplayName, input.IsActive, input.RoleCodes);
+    return result.Value is null
+        ? AdminError(result)
+        : Results.Ok(AdminUserBody(result.Value));
+}).RequirePermission("users.manage");
+
+app.MapPost("/api/v1/users/{id:int}/reset-password", async (
+    int id, ResetPasswordInput input, UserAdminService admin,
+    HttpContext context) =>
+{
+    var result = await admin.ResetPasswordAsync(Actor(context)!, id,
+        input.TemporaryPassword);
+    return result.Value is null
+        ? AdminError(result)
+        : Results.Ok(AdminUserBody(result.Value));
+}).RequirePermission("users.manage");
+
+app.MapGet("/api/v1/roles", async (UserAdminService admin) =>
+    Results.Ok(new
+    {
+        items = (await admin.ListRolesAsync()).Select(AdminRoleBody)
+    })).RequirePermission("roles.manage");
+
+app.MapPost("/api/v1/roles", async (
+    CreateRoleInput input, UserAdminService admin, HttpContext context) =>
+{
+    var result = await admin.CreateRoleAsync(Actor(context)!,
+        input.Code, input.NameFa, input.DescriptionFa,
+        input.PermissionCodes);
+    return result.Value is null
+        ? AdminError(result)
+        : Results.Created($"/api/v1/roles/{result.Value.Code}",
+            AdminRoleBody(result.Value));
+}).RequirePermission("roles.manage");
+
+app.MapPut("/api/v1/roles/{code}/permissions", async (
+    string code, UpdateRolePermissionsInput input, UserAdminService admin,
+    HttpContext context) =>
+{
+    var result = await admin.UpdateRolePermissionsAsync(Actor(context)!,
+        code, input.PermissionCodes);
+    return result.Value is null
+        ? AdminError(result)
+        : Results.Ok(AdminRoleBody(result.Value));
+}).RequirePermission("roles.manage");
+
+app.MapGet("/api/v1/permissions", async (HasebDbContext db) =>
+    Results.Ok(new
+    {
+        items = await db.Permissions.AsNoTracking().OrderBy(p => p.Id)
+            .Select(p => new { p.Id, p.Code, p.NameFa, p.CategoryFa })
+            .ToListAsync()
+    })).RequirePermission("roles.manage");
+
+// گزارش ممیزی فقط خواندنی است؛ endpoint ویرایش/حذف وجود ندارد و در
+// دیتابیس هم trigger جلوی UPDATE/DELETE را می‌گیرد.
+app.MapGet("/api/v1/audit-logs", async (
+    int? actorUserId, string? action, string? entityType,
+    string? entityId, DateTime? fromUtc, DateTime? toUtc,
+    int? page, int? pageSize, HasebDbContext db) =>
+{
+    var query = db.AuditLogs.AsNoTracking().AsQueryable();
+    if (actorUserId is not null)
+        query = query.Where(a => a.ActorUserId == actorUserId);
+    if (!string.IsNullOrWhiteSpace(action))
+        query = query.Where(a => a.Action == action.Trim());
+    if (!string.IsNullOrWhiteSpace(entityType))
+        query = query.Where(a => a.EntityType == entityType.Trim());
+    if (!string.IsNullOrWhiteSpace(entityId))
+        query = query.Where(a => a.EntityId == entityId.Trim());
+    if (fromUtc is not null)
+        query = query.Where(a => a.OccurredAtUtc >= fromUtc.Value);
+    if (toUtc is not null)
+        query = query.Where(a => a.OccurredAtUtc <= toUtc.Value);
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 50, 1, 200);
+    var items = await query.OrderByDescending(a => a.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize)
+        .Select(a => new
+        {
+            a.Id, a.OccurredAtUtc, a.ActorUserId, a.ActorUsername,
+            a.ActorDisplayName, a.Action, a.EntityType, a.EntityId,
+            a.Outcome, a.BeforeJson, a.AfterJson, a.Reason, a.IpAddress,
+            a.CorrelationId, a.PrevHash, a.Hash
+        })
+        .ToListAsync();
+    return Results.Ok(new
+    {
+        items, total, page = safePage, pageSize = safePageSize
+    });
+}).RequirePermission("audit.view");
+
+app.MapGet("/api/v1/audit-logs/verify", async (HasebDbContext db) =>
+{
+    var (valid, count, brokenAtId) =
+        await AuditService.VerifyChainAsync(db);
+    return Results.Ok(new { valid, count, brokenAtId });
+}).RequirePermission("audit.view");
 
 app.Run();
 
@@ -2327,3 +2654,21 @@ record LoginInput(string? Username = null, string? Password = null,
 record RefreshInput(string? RefreshToken = null, string? ClientType = null);
 record ChangePasswordInput(string? CurrentPassword = null,
     string? NewPassword = null, string? ClientType = null);
+
+record CreateUserInput(string? Username = null, string? DisplayName = null,
+    string? TemporaryPassword = null, List<string>? RoleCodes = null);
+record UpdateUserInput(string? DisplayName = null, bool? IsActive = null,
+    List<string>? RoleCodes = null);
+record ResetPasswordInput(string? TemporaryPassword = null);
+record CreateRoleInput(string? Code = null, string? NameFa = null,
+    string? DescriptionFa = null, List<string>? PermissionCodes = null);
+record UpdateRolePermissionsInput(List<string>? PermissionCodes = null);
+
+// دسترسی عملیاتی هر endpoint (فاز B): policy متناظر در AddAuthorization
+// از کاتالوگ AuthSeed ساخته شده است.
+static class PermissionEndpointExtensions
+{
+    public static RouteHandlerBuilder RequirePermission(
+        this RouteHandlerBuilder builder, string permissionCode) =>
+        builder.RequireAuthorization($"perm:{permissionCode}");
+}

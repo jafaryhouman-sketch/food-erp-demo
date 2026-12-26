@@ -207,10 +207,15 @@ public class CustomerOrderPhaseCTests : IDisposable
 
         // تأیید بررسی با پذیرش ۱ از ۲: بستانکاری ۱/۱۰ از ۹۹۰۰ = ۹۹۰.
         var returnLineId = salesReturn.Return.Lines[0].Id;
+        var inspector = new ActorContext(9, "whmgr", "بازرس انبار",
+            ["warehouse-manager"], ["returns.approve"]);
         var approve = await FulfillmentService.ApproveReturnAsync(
             _db, salesReturn.Return.Id, new ApproveReturnRequest(
                 new[] { new ApproveReturnLineRequest(returnLineId, 1) },
-                InspectedBy: "بازرس", IdempotencyKey: "approve-1"));
+                InspectedBy: "نام جعلی", IdempotencyKey: "approve-1"),
+            actor: inspector);
+        Assert.Equal("بازرس انبار", approve.Return!.InspectedBy);
+        Assert.Equal(9, approve.Return.InspectedByUserId);
         Assert.Equal(FulfillmentStatus.Ok, approve.Status);
         Assert.Equal(SalesReturnStatuses.Approved, approve.Return!.Status);
         Assert.Equal(990m, approve.Return.CreditAmount);
@@ -431,10 +436,12 @@ public class CustomerOrderPhaseCTests : IDisposable
         Assert.Equal(OrderResultStatus.Conflict, confirm.Status);
         Assert.True(confirm.RequiresCreditApproval);
 
+        var manager = new ActorContext(7, "salesmgr", "مدیر فروش",
+            ["sales-manager"], ["orders.confirm", "orders.credit.approve"]);
         var approved = await OrderService.ConfirmAsync(_db, draft.Order.Id,
             new ConfirmOrderRequest(CreditApproved: true,
                 CreditApprovalReason: "مشتری خوش‌حساب است",
-                ApprovedBy: "مدیر"), Settings);
+                ApprovedBy: "نام جعلی"), Settings, actor: manager);
         Assert.Equal(OrderResultStatus.Ok, approved.Status);
     }
 

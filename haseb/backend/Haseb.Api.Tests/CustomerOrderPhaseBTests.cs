@@ -216,19 +216,24 @@ public class CustomerOrderPhaseBTests : IDisposable
         Assert.Equal(OrderResultStatus.Conflict, rejected.Status);
         Assert.True(rejected.RequiresCreditApproval);
         Assert.Equal(5000, rejected.CreditLimit);
-        // پرچم بدون دلیل هم کافی نیست.
+        // پرچم بدون دلیل هم کافی نیست (فاز B: دلیل تأیید اجباری است).
         var noReason = await OrderService.ConfirmAsync(_db, draft.Order.Id,
             new ConfirmOrderRequest(CreditApproved: true), Settings);
-        Assert.Equal(OrderResultStatus.Conflict, noReason.Status);
+        Assert.Equal(OrderResultStatus.BadRequest, noReason.Status);
 
+        // فاز B: تأییدکننده از هویت واردشده می‌آید؛ نام آزاد ApprovedBy
+        // نادیده گرفته می‌شود.
+        var manager = new ActorContext(7, "salesmgr", "مدیر فروش",
+            ["sales-manager"], ["orders.confirm", "orders.credit.approve"]);
         var approved = await OrderService.ConfirmAsync(_db, draft.Order.Id,
             new ConfirmOrderRequest(CreditApproved: true,
-                CreditApprovalReason: "مشتری خوش‌حساب", ApprovedBy: "مدیر فروش"),
-            Settings);
+                CreditApprovalReason: "مشتری خوش‌حساب", ApprovedBy: "نام جعلی"),
+            Settings, actor: manager);
         Assert.Equal(OrderResultStatus.Ok, approved.Status);
         Assert.True(approved.Order!.CreditApproved);
         Assert.Equal("مشتری خوش‌حساب", approved.Order.CreditApprovalReason);
         Assert.Equal("مدیر فروش", approved.Order.ApprovedBy);
+        Assert.Equal(7, approved.Order.CreditApprovedByUserId);
     }
 
     [Fact]
@@ -262,9 +267,12 @@ public class CustomerOrderPhaseBTests : IDisposable
         Assert.True(rejected.RequiresDiscountApproval);
         Assert.Equal(10, rejected.MaxDiscountPercent);
 
+        var manager = new ActorContext(7, "salesmgr", "مدیر فروش",
+            ["sales-manager"], ["orders.confirm", "orders.discount.approve"]);
         var approved = await OrderService.ConfirmAsync(_db, draft.Order.Id,
             new ConfirmOrderRequest(DiscountApproved: true,
-                DiscountApprovalReason: "جشنواره‌ی فروش"), Settings);
+                DiscountApprovalReason: "جشنواره‌ی فروش"), Settings,
+            actor: manager);
         Assert.Equal(OrderResultStatus.Ok, approved.Status);
         Assert.True(approved.Order!.DiscountApproved);
     }
