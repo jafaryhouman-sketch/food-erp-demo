@@ -31,7 +31,8 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(i => i.MinimumQuantity).HasPrecision(18, 3);
             entity.HasOne(i => i.Product).WithOne()
                 .HasForeignKey<Inventory>(i => i.ProductId)
-                .OnDelete(DeleteBehavior.Cascade);
+                // حذف کالا نباید موجودی و سابقه انبار را پاک کند.
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<StockMovement>(entity =>
@@ -41,10 +42,16 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(m => m.Quantity).HasPrecision(18, 3);
             entity.Property(m => m.BalanceAfter).HasPrecision(18, 3);
             entity.Property(m => m.Description).HasMaxLength(500);
+            entity.Property(m => m.IdempotencyKey).HasMaxLength(100);
             entity.HasOne(m => m.Product).WithMany()
                 .HasForeignKey(m => m.ProductId)
-                .OnDelete(DeleteBehavior.Cascade);
+                // تاریخچه گردش انبار با حذف کالا از بین نمی‌رود.
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(m => new { m.ProductId, m.CreatedAt });
+            // هر کلید Idempotency فقط یک بار ثبت می‌شود؛ ردیف‌های بدون کلید آزادند.
+            entity.HasIndex(m => m.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
         });
     }
 }
