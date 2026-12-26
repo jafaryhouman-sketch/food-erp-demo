@@ -68,6 +68,20 @@ if (salesSettings.MaxDiscountPercent is < 0 or > 100
     throw new InvalidOperationException(
         "تنظیمات فروش معتبر نیست؛ Sales:MaxDiscountPercent و Sales:TaxRatePercent باید بین ۰ تا ۱۰۰ باشند.");
 
+// تنظیمات خرید (فاز A خرید و تأمین‌کنندگان، سند طراحی
+// purchasing-suppliers-fa بخش ۶):
+//   Purchasing:TaxRatePercent           نرخ مالیات خرید، پیش‌فرض ۱۰٪
+//   Purchasing:DefaultPaymentTermsDays  مهلت پرداخت پیش‌فرض تأمین‌کننده، پیش‌فرض ۳۰ روز
+var purchasingSettings = new PurchasingSettings(
+    builder.Configuration.GetValue("Purchasing:TaxRatePercent", 10m),
+    builder.Configuration.GetValue("Purchasing:DefaultPaymentTermsDays", 30));
+if (purchasingSettings.TaxRatePercent is < 0 or > 100
+    || purchasingSettings.DefaultPaymentTermsDays is < 0
+        or > PurchasingService.MaxPaymentTermsDays)
+    throw new InvalidOperationException(
+        "تنظیمات خرید معتبر نیست؛ Purchasing:TaxRatePercent باید بین ۰ تا ۱۰۰ و " +
+        "Purchasing:DefaultPaymentTermsDays بین ۰ تا ۳۶۵ باشد.");
+
 // احراز هویت فاز A (سند طراحی docs/design/auth-roles-audit-fa.md):
 // توکن دسترسی JWT کوتاه‌عمر + refresh token چرخان. کلید امضا فقط از محیط
 // می‌آید و هیچ مقدار پیش‌فرضی در کد ندارد؛ بیرون از Development نبودنش
@@ -288,7 +302,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -2412,6 +2426,329 @@ app.MapGet("/api/v1/reports/overdue-invoices", async (HasebDbContext db) =>
 
 
 
+// تأمین‌کننده و سفارش خرید (فاز A خرید و تأمین‌کنندگان؛ سند طراحی
+// purchasing-suppliers-fa). سفارش خرید به‌تنهایی موجودی را تغییر نمی‌دهد؛
+// رسید خرید فاز B تنها راه ورود موجودی است.
+static object SupplierBody(Supplier s, int purchaseOrderCount) => new
+{
+    s.Id, s.BranchId, s.Code, s.Name, s.ContactName, s.Phone, s.Email,
+    s.City, s.Address, s.TaxId, s.EconomicCode, s.PaymentTermsDays,
+    s.Notes, s.IsActive, s.CreatedAt, s.UpdatedAt, purchaseOrderCount
+};
+
+static async Task<object> SupplierBodyAsync(HasebDbContext db, Supplier supplier) =>
+    SupplierBody(supplier,
+        await db.PurchaseOrders.CountAsync(o => o.SupplierId == supplier.Id));
+
+static IResult PurchasingError(PurchasingStatus status, string? error) => status switch
+{
+    PurchasingStatus.NotFound => Results.NotFound(new { error }),
+    PurchasingStatus.Conflict => Results.Conflict(new { error }),
+    _ => Results.BadRequest(new { error })
+};
+
+static SupplierRequest ToSupplierRequest(SupplierInput input, string? idempotencyKey) => new(
+    input.Code, input.Name, input.ContactName, input.Phone, input.Email,
+    input.City, input.Address, input.TaxId, input.EconomicCode,
+    input.PaymentTermsDays, input.Notes, input.IsActive, idempotencyKey);
+
+app.MapGet("/api/v1/suppliers", async (
+    string? search, bool? isActive, int? page, int? pageSize, HasebDbContext db) =>
+{
+    var query = db.Suppliers.AsNoTracking().AsQueryable();
+    if (isActive is not null)
+        query = query.Where(s => s.IsActive == isActive);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(s => s.Code.Contains(term) || s.Name.Contains(term)
+            || (s.Phone != null && s.Phone.Contains(term))
+            || (s.City != null && s.City.Contains(term)));
+    }
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var suppliers = await query.OrderBy(s => s.Code).ThenBy(s => s.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    var counts = await db.PurchaseOrders.AsNoTracking()
+        .GroupBy(o => o.SupplierId)
+        .Select(g => new { SupplierId = g.Key, Count = g.Count() })
+        .ToDictionaryAsync(g => g.SupplierId, g => g.Count);
+    return Results.Ok(new
+    {
+        items = suppliers.Select(s =>
+            SupplierBody(s, counts.GetValueOrDefault(s.Id))),
+        total, page = safePage, pageSize = safePageSize,
+        defaultPaymentTermsDays = purchasingSettings.DefaultPaymentTermsDays
+    });
+}).RequirePermission("suppliers.view");
+
+app.MapGet("/api/v1/suppliers/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var supplier = await db.Suppliers.AsNoTracking()
+        .SingleOrDefaultAsync(s => s.Id == id);
+    return supplier is null
+        ? Results.NotFound(new { error = "تأمین‌کننده پیدا نشد." })
+        : Results.Ok(await SupplierBodyAsync(db, supplier));
+}).RequirePermission("suppliers.view");
+
+app.MapPost("/api/v1/suppliers", async (
+    SupplierInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchasingService.CreateSupplierAsync(
+        db, ToSupplierRequest(input, idempotencyKey),
+        purchasingSettings.DefaultPaymentTermsDays);
+    if (result.Supplier is null)
+        return PurchasingError(result.Status, result.Error);
+    var body = await SupplierBodyAsync(db, result.Supplier);
+    return result.Status == PurchasingStatus.Replayed
+        ? Results.Ok(body)
+        : Results.Created($"/api/v1/suppliers/{result.Supplier.Id}", body);
+}).RequirePermission("suppliers.create");
+
+app.MapPut("/api/v1/suppliers/{id:int}", async (
+    int id, SupplierInput input, HasebDbContext db, HttpContext context) =>
+{
+    var beforeTerms = await db.Suppliers.AsNoTracking()
+        .Where(s => s.Id == id)
+        .Select(s => (int?)s.PaymentTermsDays)
+        .SingleOrDefaultAsync();
+    var result = await PurchasingService.UpdateSupplierAsync(
+        db, id, ToSupplierRequest(input, null),
+        purchasingSettings.DefaultPaymentTermsDays);
+    if (result.Supplier is not null && beforeTerms is not null
+        && beforeTerms != result.Supplier.PaymentTermsDays)
+        await AuditService.AppendAsync(db, Actor(context),
+            "suppliers.terms.update", "Supplier", id.ToString(),
+            beforeJson: AuditService.Json(new { paymentTermsDays = beforeTerms }),
+            afterJson: AuditService.Json(new
+            {
+                paymentTermsDays = result.Supplier.PaymentTermsDays
+            }));
+    return result.Supplier is null
+        ? PurchasingError(result.Status, result.Error)
+        : Results.Ok(await SupplierBodyAsync(db, result.Supplier));
+}).RequirePermission("suppliers.update");
+
+app.MapPost("/api/v1/suppliers/{id:int}/activate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await PurchasingService.SetSupplierActiveAsync(db, id, isActive: true);
+    if (result.Supplier is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "suppliers.activate", "Supplier", id.ToString());
+    return result.Supplier is null
+        ? PurchasingError(result.Status, result.Error)
+        : Results.Ok(await SupplierBodyAsync(db, result.Supplier));
+}).RequirePermission("suppliers.activate");
+
+app.MapPost("/api/v1/suppliers/{id:int}/deactivate", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await PurchasingService.SetSupplierActiveAsync(db, id, isActive: false);
+    if (result.Supplier is not null)
+        await AuditService.AppendAsync(db, Actor(context),
+            "suppliers.deactivate", "Supplier", id.ToString());
+    return result.Supplier is null
+        ? PurchasingError(result.Status, result.Error)
+        : Results.Ok(await SupplierBodyAsync(db, result.Supplier));
+}).RequirePermission("suppliers.activate");
+
+app.MapDelete("/api/v1/suppliers/{id:int}", async (
+    int id, HasebDbContext db, HttpContext context) =>
+{
+    var result = await PurchasingService.DeleteSupplierAsync(db, id);
+    if (result.Status == PurchasingStatus.Ok)
+        await AuditService.AppendAsync(db, Actor(context),
+            "suppliers.delete", "Supplier", id.ToString());
+    return result.Status == PurchasingStatus.Ok
+        ? Results.NoContent()
+        : PurchasingError(result.Status, result.Error);
+}).RequirePermission("suppliers.delete");
+
+static object PurchaseOrderBody(PurchaseOrder o) => new
+{
+    o.Id, o.OrderNumber, o.SupplierId,
+    supplierCode = o.Supplier?.Code, supplierName = o.Supplier?.Name,
+    o.WarehouseId, warehouseName = o.Warehouse?.Name,
+    o.Status, statusLabel = PurchaseOrderStatuses.Label(o.Status),
+    allowedTransitions = PurchaseOrderStatuses.AllowedTransitions(o.Status),
+    o.ExpectedDeliveryDate, o.Notes,
+    o.OrderDiscountPercent, o.OrderDiscountAmount, o.TaxRatePercent,
+    o.PaymentTermsDays,
+    o.Subtotal, o.LineDiscountTotal, o.OrderDiscountTotal,
+    discountTotal = o.LineDiscountTotal + o.OrderDiscountTotal,
+    o.TaxTotal, o.GrandTotal,
+    o.CreatedByUserId, o.ConfirmedByUserId,
+    o.CancelledByUserId, o.CompletedByUserId,
+    o.CreatedAt, o.UpdatedAt, o.ConfirmedAt, o.CancelledAt, o.CancelReason,
+    o.CompletedAt, o.CompletionReason,
+    lines = o.Lines.OrderBy(l => l.SortOrder).ThenBy(l => l.Id).Select(l => new
+    {
+        l.Id, l.ProductId,
+        productCode = l.Product?.Code, productName = l.Product?.Name,
+        baseUnit = l.Product?.Unit,
+        trackBatch = l.Product?.TrackBatch, trackExpiry = l.Product?.TrackExpiry,
+        l.Quantity, l.Unit, l.ConversionFactorToBase, l.BaseQuantity,
+        l.UnitCost, l.BaseUnitCost,
+        l.DiscountPercent, l.TaxRatePercent,
+        l.LineSubtotal, l.LineDiscountAmount, l.OrderDiscountAllocated,
+        l.LineTaxAmount, l.LineTotal,
+        l.ReceivedQuantity, l.RemainingCancelledQuantity,
+        remainingQuantity = l.BaseQuantity - l.ReceivedQuantity
+            - l.RemainingCancelledQuantity
+    })
+};
+
+static PurchaseOrderRequest ToPurchaseOrderRequest(
+    PurchaseOrderInput input, string? idempotencyKey) => new(
+    input.SupplierId, input.WarehouseId,
+    input.Lines?.Select(l => new PurchaseOrderLineRequest(
+        l.ProductId, l.Quantity, l.Unit, l.UnitCost, l.DiscountPercent)).ToList(),
+    input.ExpectedDeliveryDate,
+    input.OrderDiscountPercent, input.OrderDiscountAmount, input.Notes,
+    idempotencyKey);
+
+app.MapGet("/api/v1/purchase-orders", async (
+    string? status, int? supplierId, int? warehouseId, string? search,
+    int? page, int? pageSize, HasebDbContext db) =>
+{
+    if (!string.IsNullOrWhiteSpace(status)
+        && !PurchaseOrderStatuses.IsValid(status.Trim()))
+        return Results.BadRequest(new { error = "وضعیت سفارش خرید معتبر نیست." });
+    var query = db.PurchaseOrders.AsNoTracking()
+        .Include(o => o.Supplier).Include(o => o.Warehouse)
+        .Include(o => o.Lines).ThenInclude(l => l.Product)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(o => o.Status == status.Trim());
+    if (supplierId is not null)
+        query = query.Where(o => o.SupplierId == supplierId);
+    if (warehouseId is not null)
+        query = query.Where(o => o.WarehouseId == warehouseId);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(o => o.OrderNumber.Contains(term)
+            || o.Supplier!.Code.Contains(term) || o.Supplier.Name.Contains(term));
+    }
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var orders = await query.OrderByDescending(o => o.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    return Results.Ok(new
+    {
+        items = orders.Select(PurchaseOrderBody), total,
+        page = safePage, pageSize = safePageSize,
+        taxRatePercent = purchasingSettings.TaxRatePercent
+    });
+}).RequirePermission("purchase-orders.view");
+
+app.MapGet("/api/v1/purchase-orders/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var order = await PurchasingService.LoadOrderAsync(db, id);
+    return order is null
+        ? Results.NotFound(new { error = "سفارش خرید پیدا نشد." })
+        : Results.Ok(PurchaseOrderBody(order));
+}).RequirePermission("purchase-orders.view");
+
+app.MapPost("/api/v1/purchase-orders", async (
+    PurchaseOrderInput input, HttpRequest request, HasebDbContext db,
+    HttpContext context) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchasingService.CreateDraftAsync(
+        db, ToPurchaseOrderRequest(input, idempotencyKey), purchasingSettings,
+        actor: Actor(context));
+    if (result.Order is null
+        || result.Status is not (PurchasingStatus.Created
+            or PurchasingStatus.Replayed))
+        return PurchasingError(result.Status, result.Error);
+    return result.Status == PurchasingStatus.Replayed
+        ? Results.Ok(PurchaseOrderBody(result.Order))
+        : Results.Created($"/api/v1/purchase-orders/{result.Order.Id}",
+            PurchaseOrderBody(result.Order));
+}).RequirePermission("purchase-orders.create");
+
+app.MapPut("/api/v1/purchase-orders/{id:int}", async (
+    int id, PurchaseOrderInput input, HasebDbContext db, HttpContext context) =>
+{
+    var beforeTotal = await db.PurchaseOrders.AsNoTracking()
+        .Where(o => o.Id == id)
+        .Select(o => (decimal?)o.GrandTotal)
+        .SingleOrDefaultAsync();
+    var result = await PurchasingService.UpdateDraftAsync(
+        db, id, ToPurchaseOrderRequest(input, null), purchasingSettings);
+    if (result.Order is not null && beforeTotal is not null
+        && beforeTotal != result.Order.GrandTotal)
+        await AuditService.AppendAsync(db, Actor(context),
+            "purchase-orders.price.update", "PurchaseOrder", id.ToString(),
+            beforeJson: AuditService.Json(new { grandTotal = beforeTotal }),
+            afterJson: AuditService.Json(new
+            {
+                orderNumber = result.Order.OrderNumber,
+                grandTotal = result.Order.GrandTotal
+            }));
+    // نتیجه‌ی تعارض هم بدنه‌ی سفارش را دارد؛ وضعیت باید جداگانه بررسی شود
+    // تا ویرایش سفارش تأییدشده ۴۰۹ بگیرد، نه ۲۰۰.
+    return result.Order is null || result.Status != PurchasingStatus.Ok
+        ? PurchasingError(result.Status, result.Error)
+        : Results.Ok(PurchaseOrderBody(result.Order));
+}).RequirePermission("purchase-orders.update");
+
+app.MapPost("/api/v1/purchase-orders/{id:int}/confirm", async (
+    int id, PurchaseOrderActionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new PurchaseOrderActionInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchasingService.ConfirmAsync(db, id,
+        new PurchaseOrderActionRequest(input.Reason, idempotencyKey),
+        actor: Actor(context));
+    return result.Order is not null
+        && result.Status is PurchasingStatus.Ok or PurchasingStatus.Replayed
+        ? Results.Ok(PurchaseOrderBody(result.Order))
+        : PurchasingError(result.Status, result.Error);
+}).RequirePermission("purchase-orders.confirm");
+
+app.MapPost("/api/v1/purchase-orders/{id:int}/cancel", async (
+    int id, PurchaseOrderActionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new PurchaseOrderActionInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchasingService.CancelAsync(db, id,
+        new PurchaseOrderActionRequest(input.Reason, idempotencyKey),
+        actor: Actor(context));
+    return result.Order is not null
+        && result.Status is PurchasingStatus.Ok or PurchasingStatus.Replayed
+        ? Results.Ok(PurchaseOrderBody(result.Order))
+        : PurchasingError(result.Status, result.Error);
+}).RequirePermission("purchase-orders.cancel");
+
+app.MapPost("/api/v1/purchase-orders/{id:int}/complete", async (
+    int id, PurchaseOrderActionInput? input, HttpRequest request,
+    HasebDbContext db, HttpContext context) =>
+{
+    input ??= new PurchaseOrderActionInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await PurchasingService.CompleteAsync(db, id,
+        new PurchaseOrderActionRequest(input.Reason, idempotencyKey),
+        actor: Actor(context));
+    return result.Order is not null
+        && result.Status is PurchasingStatus.Ok or PurchasingStatus.Replayed
+        ? Results.Ok(PurchaseOrderBody(result.Order))
+        : PurchasingError(result.Status, result.Error);
+}).RequirePermission("purchase-orders.complete");
+
+
 // مدیریت کاربران، نقش‌ها و گزارش ممیزی (فاز B؛ سند طراحی بخش‌های ۷ تا ۹).
 // رابط کاربری این بخش در فاز C می‌آید؛ API از همین حالا با دسترسی جدا و
 // ممیزی کامل محافظت می‌شود.
@@ -2647,6 +2984,21 @@ record CreatePaymentInput(int CustomerId, decimal Amount,
     string? IdempotencyKey = null);
 record ReversePaymentInput(string? Reason = null, string? IdempotencyKey = null);
 record ApplyCreditInput(int InvoiceId, decimal? Amount = null,
+    string? IdempotencyKey = null);
+
+record SupplierInput(string? Code, string? Name, string? ContactName = null,
+    string? Phone = null, string? Email = null, string? City = null,
+    string? Address = null, string? TaxId = null, string? EconomicCode = null,
+    int? PaymentTermsDays = null, string? Notes = null, bool IsActive = true,
+    string? IdempotencyKey = null);
+record PurchaseOrderInput(int SupplierId, int? WarehouseId = null,
+    List<PurchaseOrderLineInput>? Lines = null,
+    DateOnly? ExpectedDeliveryDate = null,
+    decimal OrderDiscountPercent = 0, decimal OrderDiscountAmount = 0,
+    string? Notes = null, string? IdempotencyKey = null);
+record PurchaseOrderLineInput(int ProductId, decimal Quantity,
+    string? Unit = null, decimal UnitCost = 0, decimal DiscountPercent = 0);
+record PurchaseOrderActionInput(string? Reason = null,
     string? IdempotencyKey = null);
 
 record LoginInput(string? Username = null, string? Password = null,
