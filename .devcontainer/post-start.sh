@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# حاسب — بالا آوردن خودکار سرویس‌ها در هر روشن‌شدن Codespace.
+# حاسب — بالا آوردن خودکار سرویس‌ها در هر روشن‌شدن Codespace، در پس‌زمینه
+# تا بازشدن ویرایشگر منتظر Docker نماند.
 # اگر haseb/.env نباشد کاری نمی‌کند (راه‌اندازی اولیه با post-create است).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT/haseb/.env" ] && command -v docker >/dev/null 2>&1; then
-  echo "حاسب: روشن‌کردن خودکار سرویس‌ها (db/api/web)..."
-  (cd "$ROOT/haseb" && docker compose up -d) || \
-    echo "حاسب: روشن‌کردن خودکار ناموفق بود؛ haseb/smoke-report.txt و لاگ‌ها را ببینید."
+  echo "حاسب: روشن‌کردن سرویس‌ها در پس‌زمینه شروع شد؛ پیشرفت در haseb/smoke-report.txt"
+  nohup bash "$ROOT/.devcontainer/setup-background.sh" start >/dev/null 2>&1 &
 fi
+exit 0
