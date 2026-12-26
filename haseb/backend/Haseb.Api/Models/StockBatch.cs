@@ -15,6 +15,9 @@ public class StockBatch
     public decimal? UnitCost { get; set; }
     // بچ ساخته‌شده برای موجودی و سابقه قبلی هنگام مهاجرت فاز ۱.
     public bool IsLegacy { get; set; }
+    // بچ مرجوعی: وقتی بچ اصلی مرجوعی مشخص نیست، با تاریخ انقضای اعلامی ساخته
+    // و علامت‌گذاری می‌شود (سند طراحی، بخش ۳).
+    public bool IsReturnBatch { get; set; }
     public bool IsActive { get; set; } = true;
     public Product? Product { get; set; }
 }
