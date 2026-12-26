@@ -666,6 +666,20 @@ namespace Haseb.Api.Migrations
                     b.Property<int?>("CapacityOverrideByUserId")
                         .HasColumnType("integer");
 
+                    b.Property<string>("CloseIdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ClosedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ClosingNotes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -678,7 +692,14 @@ namespace Haseb.Api.Migrations
                     b.Property<DateTime?>("DepartedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("DistanceKm")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<int>("DriverId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FuelExpenseDocumentId")
                         .HasColumnType("integer");
 
                     b.Property<string>("IdempotencyKey")
@@ -716,6 +737,10 @@ namespace Haseb.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("BranchId");
+
+                    b.HasIndex("CloseIdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"CloseIdempotencyKey\" IS NOT NULL");
 
                     b.HasIndex("IdempotencyKey")
                         .IsUnique()
@@ -903,6 +928,120 @@ namespace Haseb.Api.Migrations
                     b.ToTable("DriverCollections");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.DriverHandover", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("ActualAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("ChequeAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DistributionTripId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DriverId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("ExpectedCashCardAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("HandoverNumber")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<int?>("TreasuryAccountId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("VarianceAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int?>("VarianceExpenseDocumentId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("VarianceReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DriverId");
+
+                    b.HasIndex("HandoverNumber")
+                        .IsUnique()
+                        .HasFilter("\"HandoverNumber\" <> ''");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("TreasuryAccountId");
+
+                    b.HasIndex("DistributionTripId", "DriverId");
+
+                    b.ToTable("DriverHandovers");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.DriverHandoverLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("DriverCollectionId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DriverHandoverId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FinancialEntryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DriverCollectionId")
+                        .IsUnique();
+
+                    b.HasIndex("DriverHandoverId");
+
+                    b.ToTable("DriverHandoverLines");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.FinanceCategory", b =>
                 {
                     b.Property<int>("Id")
@@ -1048,6 +1187,16 @@ namespace Haseb.Api.Migrations
                             Kind = "Income",
                             Name = "سایر درآمدها",
                             SortOrder = 3
+                        },
+                        new
+                        {
+                            Id = 11,
+                            CreatedAt = new DateTime(2026, 12, 26, 0, 0, 0, 0, DateTimeKind.Utc),
+                            IsActive = true,
+                            IsSystem = true,
+                            Kind = "Expense",
+                            Name = "کسری تحویل وجه راننده",
+                            SortOrder = 8
                         });
                 });
 
@@ -2128,6 +2277,34 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "سفر توزیع",
                             Code = "distribution.collections.view",
                             NameFa = "مشاهده مانده‌ی وصول راننده‌ها"
+                        },
+                        new
+                        {
+                            Id = 111,
+                            CategoryFa = "سفر توزیع",
+                            Code = "distribution.trips.close",
+                            NameFa = "برگشت موجودی خودرو و بستن و تسویه‌ی سفر"
+                        },
+                        new
+                        {
+                            Id = 112,
+                            CategoryFa = "سفر توزیع",
+                            Code = "distribution.shortages.approve",
+                            NameFa = "ثبت و تأیید کسری موجودی خودرو"
+                        },
+                        new
+                        {
+                            Id = 113,
+                            CategoryFa = "سفر توزیع",
+                            Code = "distribution.handovers.create",
+                            NameFa = "تحویل وجه و چک راننده به خزانه"
+                        },
+                        new
+                        {
+                            Id = 114,
+                            CategoryFa = "سفر توزیع",
+                            Code = "distribution.reports.view",
+                            NameFa = "گزارش عملکرد راننده و خودرو و هشدارهای توزیع"
                         });
                 });
 
@@ -3995,6 +4172,26 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 111
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 112
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 113
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 114
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -4395,6 +4592,16 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 4,
+                            PermissionId = 111
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 112
+                        },
+                        new
+                        {
                             RoleId = 5,
                             PermissionId = 1
                         },
@@ -4660,6 +4867,26 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 6,
+                            PermissionId = 111
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 112
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 113
+                        },
+                        new
+                        {
+                            RoleId = 6,
+                            PermissionId = 114
+                        },
+                        new
+                        {
                             RoleId = 7,
                             PermissionId = 107
                         },
@@ -4862,6 +5089,16 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 8,
                             PermissionId = 110
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 113
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 114
                         },
                         new
                         {
@@ -5192,6 +5429,11 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 12,
                             PermissionId = 92
+                        },
+                        new
+                        {
+                            RoleId = 12,
+                            PermissionId = 113
                         },
                         new
                         {
@@ -6690,6 +6932,107 @@ namespace Haseb.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.TripStockDisposition", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("ApprovedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DistributionTripId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DocumentNumber")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentNumber")
+                        .IsUnique()
+                        .HasFilter("\"DocumentNumber\" <> ''");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("DistributionTripId", "Type");
+
+                    b.ToTable("TripStockDispositions");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.TripStockDispositionLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Destination")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("DestinationWarehouseId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("InMovementId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("OutMovementId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<int>("StockBatchId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TripStockDispositionId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DestinationWarehouseId");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("StockBatchId");
+
+                    b.HasIndex("TripStockDispositionId");
+
+                    b.ToTable("TripStockDispositionLines");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.TripStop", b =>
                 {
                     b.Property<int>("Id")
@@ -7170,6 +7513,51 @@ namespace Haseb.Api.Migrations
                     b.Navigation("TreasuryAccount");
 
                     b.Navigation("TripStop");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.DriverHandover", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.DistributionTrip", "DistributionTrip")
+                        .WithMany()
+                        .HasForeignKey("DistributionTripId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.Driver", "Driver")
+                        .WithMany()
+                        .HasForeignKey("DriverId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.TreasuryAccount", "TreasuryAccount")
+                        .WithMany()
+                        .HasForeignKey("TreasuryAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("DistributionTrip");
+
+                    b.Navigation("Driver");
+
+                    b.Navigation("TreasuryAccount");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.DriverHandoverLine", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.DriverCollection", "DriverCollection")
+                        .WithMany()
+                        .HasForeignKey("DriverCollectionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.DriverHandover", "DriverHandover")
+                        .WithMany("Lines")
+                        .HasForeignKey("DriverHandoverId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DriverCollection");
+
+                    b.Navigation("DriverHandover");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.FinancialDocument", b =>
@@ -8177,6 +8565,51 @@ namespace Haseb.Api.Migrations
                     b.Navigation("StockTransfer");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.TripStockDisposition", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.DistributionTrip", "DistributionTrip")
+                        .WithMany()
+                        .HasForeignKey("DistributionTripId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DistributionTrip");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.TripStockDispositionLine", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Warehouse", "DestinationWarehouse")
+                        .WithMany()
+                        .HasForeignKey("DestinationWarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.StockBatch", "StockBatch")
+                        .WithMany()
+                        .HasForeignKey("StockBatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.TripStockDisposition", "TripStockDisposition")
+                        .WithMany("Lines")
+                        .HasForeignKey("TripStockDispositionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DestinationWarehouse");
+
+                    b.Navigation("Product");
+
+                    b.Navigation("StockBatch");
+
+                    b.Navigation("TripStockDisposition");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.TripStop", b =>
                 {
                     b.HasOne("Haseb.Api.Models.Customer", "Customer")
@@ -8282,6 +8715,11 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Stops");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.DriverHandover", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.FinancialDocument", b =>
                 {
                     b.Navigation("Entries");
@@ -8352,6 +8790,11 @@ namespace Haseb.Api.Migrations
             modelBuilder.Entity("Haseb.Api.Models.SupplierPayment", b =>
                 {
                     b.Navigation("Allocations");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.TripStockDisposition", b =>
+                {
+                    b.Navigation("Lines");
                 });
 #pragma warning restore 612, 618
         }

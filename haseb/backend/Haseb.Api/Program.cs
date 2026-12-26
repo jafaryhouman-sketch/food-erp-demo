@@ -112,6 +112,19 @@ if (!string.Equals(distributionSettings.CapacityEnforcement, "Warn",
     throw new InvalidOperationException(
         "تنظیم Distribution:CapacityEnforcement باید Warn یا Block باشد.");
 
+// آستانه‌های هشدار بستن سفر (فاز C توزیع):
+//   Distribution:UnclosedTripAlertHours        سفر تکمیل‌شده‌ی بسته‌نشده، پیش‌فرض ۱۲ ساعت
+//   Distribution:PendingCollectionAlertHours   وصول تحویل‌نشده‌ی راننده، پیش‌فرض ۲۴ ساعت
+var closingSettings = new ClosingSettings(
+    builder.Configuration.GetValue(
+        "Distribution:UnclosedTripAlertHours", 12.0),
+    builder.Configuration.GetValue(
+        "Distribution:PendingCollectionAlertHours", 24.0));
+if (closingSettings.UnclosedTripAlertHours is <= 0 or > 720
+    || closingSettings.PendingCollectionAlertHours is <= 0 or > 720)
+    throw new InvalidOperationException(
+        "آستانه‌های هشدار بستن سفر معتبر نیستند؛ Distribution:UnclosedTripAlertHours و Distribution:PendingCollectionAlertHours باید بین ۰ تا ۷۲۰ ساعت باشند.");
+
 // احراز هویت فاز A (سند طراحی docs/design/auth-roles-audit-fa.md):
 // توکن دسترسی JWT کوتاه‌عمر + refresh token چرخان. کلید امضا فقط از محیط
 // می‌آید و هیچ مقدار پیش‌فرضی در کد ندارد؛ بیرون از Development نبودنش
@@ -332,7 +345,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes", "distribution-trips", "driver-collections" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes", "distribution-trips", "driver-collections", "trip-closing", "driver-handover" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -4683,7 +4696,7 @@ app.MapPut("/api/v1/fleet/routes/{id:int}/customers", async (
 
 // سفر توزیع، تحویل توقف و وصول راننده (فاز B؛ سند طراحی
 // distribution-fleet-fa بخش‌های ۴ تا ۷) در DistributionEndpoints.cs.
-app.MapDistributionEndpoints(distributionSettings);
+app.MapDistributionEndpoints(distributionSettings, closingSettings);
 
 app.Run();
 

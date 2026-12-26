@@ -717,6 +717,9 @@ public static class TripService
         if (target == TripStatuses.Cancelled
             && Trimmed(input.Reason) is null)
             return Bad("برای لغو سفر دلیل الزامی است.");
+        if (target == TripStatuses.Closed)
+            return Conflict(
+                "بستن سفر گذار دستی نیست؛ از چک‌لیست بستن و تسویه‌ی سفر انجام می‌شود تا موجودی خودرو و وصول راننده با سند تعیین‌تکلیف شود.");
         if (!actor.ScopeAll && target is not (TripStatuses.Departed
                 or TripStatuses.InProgress or TripStatuses.Completed))
             return Forbidden(

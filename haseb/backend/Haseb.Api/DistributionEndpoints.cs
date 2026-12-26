@@ -55,6 +55,25 @@ public record ChequeDetailsInput2(
 
 public record ReorderStopsInput(List<int>? StopIds = null);
 
+// ورودی‌های بستن سفر و تسویه (فاز C).
+public record StockDispositionLineInput(
+    int ProductId, int StockBatchId, decimal Quantity,
+    string? Destination = null);
+
+public record StockDispositionInput(
+    List<StockDispositionLineInput>? Lines = null, string? Reason = null,
+    string? IdempotencyKey = null);
+
+public record HandoverInput(
+    int? TreasuryAccountId = null, decimal? ActualAmount = null,
+    string? VarianceReason = null, string? Notes = null,
+    string? IdempotencyKey = null);
+
+public record CloseTripInput(
+    decimal? DistanceKm = null, decimal? FuelAmount = null,
+    int? FuelTreasuryAccountId = null, string? Notes = null,
+    string? IdempotencyKey = null);
+
 public static class DistributionEndpoints
 {
     private static ActorContext? Actor(HttpContext context) =>
@@ -181,6 +200,8 @@ public static class DistributionEndpoints
         notes = trip.Notes,
         departedAt = trip.DepartedAt,
         completedAt = trip.CompletedAt,
+        closedAt = trip.ClosedAt,
+        distanceKm = trip.DistanceKm,
         cancelledAt = trip.CancelledAt,
         cancelReason = trip.CancelReason,
         stopCount = trip.Stops.Count(s =>
@@ -413,8 +434,186 @@ public static class DistributionEndpoints
             : Results.Ok(body);
     }
 
+
+    // ---- بستن سفر و تسویه (فاز C) ----
+
+    private static object DispositionBody(TripStockDisposition d) => new
+    {
+        id = d.Id,
+        documentNumber = d.DocumentNumber,
+        type = d.Type,
+        typeLabel = TripStockDispositionTypes.Label(d.Type),
+        reason = d.Reason,
+        approvedByUserId = d.ApprovedByUserId,
+        createdAt = d.CreatedAt,
+        lines = d.Lines.Select(l => new
+        {
+            productId = l.ProductId,
+            productName = l.Product?.Name,
+            stockBatchId = l.StockBatchId,
+            batchCode = l.StockBatch?.BatchCode,
+            quantity = l.Quantity,
+            destination = l.Destination,
+            destinationLabel = TripStockDestinations.Label(l.Destination)
+        }).ToList()
+    };
+
+    private static object HandoverBody(DriverHandover h) => new
+    {
+        id = h.Id,
+        handoverNumber = h.HandoverNumber,
+        tripId = h.DistributionTripId,
+        driverId = h.DriverId,
+        treasuryAccountId = h.TreasuryAccountId,
+        treasuryAccountName = h.TreasuryAccount?.Name,
+        expectedCashCard = h.ExpectedCashCardAmount,
+        actualAmount = h.ActualAmount,
+        varianceAmount = h.VarianceAmount,
+        varianceReason = h.VarianceReason,
+        chequeAmount = h.ChequeAmount,
+        createdAt = h.CreatedAt,
+        lines = h.Lines.Select(l => new
+        {
+            driverCollectionId = l.DriverCollectionId,
+            amount = l.Amount,
+            method = l.Method,
+            methodLabel = PaymentMethods.Label(l.Method)
+        }).ToList()
+    };
+
+    private static object SummaryBody(TripClosingSummary summary) => new
+    {
+        orders = summary.Orders,
+        deliveredStops = summary.DeliveredStops,
+        partialStops = summary.PartialStops,
+        failedStops = summary.FailedStops,
+        returnsCount = summary.ReturnsCount,
+        collectedCash = summary.CollectedCash,
+        collectedCard = summary.CollectedCard,
+        collectedCheque = summary.CollectedCheque,
+        collectedTotal = summary.CollectedTotal,
+        shortageQuantity = summary.ShortageQuantity,
+        distanceKm = summary.DistanceKm,
+        fuelAmount = summary.FuelAmount
+    };
+
+    private static object ChecklistBody(TripClosingChecklist checklist)
+    {
+        var trip = checklist.Trip;
+        var summary = checklist.Summary;
+        return new
+        {
+            trip = new
+            {
+                id = trip.Id,
+                tripNumber = trip.TripNumber,
+                status = trip.Status,
+                statusLabel = TripStatuses.Label(trip.Status),
+                tripDate = trip.TripDate,
+                vehicleId = trip.VehicleId,
+                vehiclePlate = trip.Vehicle?.PlateNumber,
+                driverId = trip.DriverId,
+                driverName = trip.Driver?.FullName,
+                completedAt = trip.CompletedAt,
+                closedAt = trip.ClosedAt,
+                distanceKm = trip.DistanceKm,
+                fuelAmount = summary.FuelAmount
+            },
+            checklist = new
+            {
+                stopsTotal = summary.Orders,
+                deliveredStops = summary.DeliveredStops,
+                partialStops = summary.PartialStops,
+                failedStops = summary.FailedStops,
+                vehicleStock = checklist.VehicleStock.Select(line => new
+                {
+                    productId = line.ProductId,
+                    productName = line.ProductName,
+                    unit = line.Unit,
+                    stockBatchId = line.StockBatchId,
+                    batchCode = line.BatchCode,
+                    expiryDate = line.ExpiryDate,
+                    isExpired = line.IsExpired,
+                    quantity = line.Quantity
+                }).ToList(),
+                pendingCollections = checklist.PendingCollections
+                    .Select(CollectionBody).ToList(),
+                pendingCash = checklist.PendingCash,
+                pendingCard = checklist.PendingCard,
+                pendingCheque = checklist.PendingCheque,
+                pendingTotal = checklist.PendingTotal,
+                blockers = checklist.Blockers,
+                canClose = checklist.CanClose
+            },
+            dispositions = checklist.Dispositions
+                .Select(DispositionBody).ToList(),
+            handovers = checklist.Handovers.Select(HandoverBody).ToList(),
+            summary = SummaryBody(summary)
+        };
+    }
+
+    private static async Task<IResult> ClosingResponseAsync(
+        HasebDbContext db, ClosingResult result, HttpContext context,
+        string? auditAction, string? auditReason = null)
+    {
+        if (result.Status is TripResultStatus.NotFound
+            or TripResultStatus.BadRequest or TripResultStatus.Forbidden)
+            return TripError(new TripResult(result.Status,
+                Error: result.Error));
+        if (result.Status == TripResultStatus.Conflict)
+        {
+            var conflictBody = new Dictionary<string, object?>
+            {
+                ["error"] = result.Error
+            };
+            if (result.Checklist is not null)
+                conflictBody["closing"] = ChecklistBody(result.Checklist);
+            return Results.Conflict(conflictBody);
+        }
+        if (auditAction is not null
+            && result.Status is TripResultStatus.Created
+                or TripResultStatus.Ok)
+            await AuditService.AppendAsync(db, Actor(context), auditAction,
+                "DistributionTrip", result.Trip?.Id.ToString(),
+                afterJson: AuditService.Json(new
+                {
+                    tripNumber = result.Trip?.TripNumber,
+                    status = result.Trip?.Status,
+                    dispositionNumber = result.Disposition?.DocumentNumber,
+                    dispositionType = result.Disposition?.Type,
+                    handoverNumber = result.Handover?.HandoverNumber,
+                    expectedCashCard =
+                        result.Handover?.ExpectedCashCardAmount,
+                    actualAmount = result.Handover?.ActualAmount,
+                    varianceAmount = result.Handover?.VarianceAmount,
+                    chequeAmount = result.Handover?.ChequeAmount,
+                    distanceKm = result.Trip?.DistanceKm
+                }),
+                reason: auditReason, ct: context.RequestAborted);
+        var body = new Dictionary<string, object?>
+        {
+            ["warnings"] = result.Warnings ?? Array.Empty<string>()
+        };
+        if (result.Checklist is not null)
+            body["closing"] = ChecklistBody(result.Checklist);
+        if (result.Disposition is not null)
+            body["disposition"] = DispositionBody(result.Disposition);
+        if (result.Handover is not null)
+            body["handover"] = HandoverBody(result.Handover);
+        if (result.Trip is not null)
+            body["trip"] = TripSummaryBody(result.Trip);
+        if (result.Checklist is not null)
+            body["summary"] = SummaryBody(result.Checklist.Summary);
+        return result.Status == TripResultStatus.Created
+            ? Results.Created(
+                $"/api/v1/distribution/trips/{result.Trip?.Id}/closing",
+                body)
+            : Results.Ok(body);
+    }
+
     public static void MapDistributionEndpoints(
-        this WebApplication app, DistributionSettings settings)
+        this WebApplication app, DistributionSettings settings,
+        ClosingSettings closingSettings)
     {
         // ---- برنامه‌ریزی و مدیریت سفر ----
         app.MapGet("/api/v1/distribution/trips", async (
@@ -823,6 +1022,174 @@ public static class DistributionEndpoints
                 return await TripResultResponseAsync(db, result, context,
                     "distribution.my-trips.collect");
             }).RequirePermission("distribution.my-trips.collect");
+
+        // ---- بستن سفر و تسویه (فاز C) ----
+        app.MapGet("/api/v1/distribution/trips/{id:int}/closing", async (
+            int id, HasebDbContext db, HttpContext context) =>
+        {
+            var result = await TripClosingService.ChecklistAsync(
+                db, id, context.RequestAborted);
+            return result.Checklist is null
+                ? TripError(new TripResult(result.Status,
+                    Error: result.Error))
+                : Results.Ok(ChecklistBody(result.Checklist));
+        }).RequirePermission("distribution.trips.view");
+
+        app.MapPost(
+            "/api/v1/distribution/trips/{id:int}/vehicle-stock-return",
+            async (int id, StockDispositionInput input,
+                HttpRequest request, HasebDbContext db,
+                HttpContext context) =>
+            {
+                var result = await TripClosingService
+                    .DisposeVehicleStockAsync(db, id,
+                        new StockDispositionRequest(
+                            input.Lines?.Select(l =>
+                                new StockDispositionLineRequest(
+                                    l.ProductId, l.StockBatchId, l.Quantity,
+                                    l.Destination)).ToList(),
+                            input.Reason,
+                            IdempotencyKey(request, input.IdempotencyKey)),
+                        shortage: false, Actor(context),
+                        context.RequestAborted);
+                return await ClosingResponseAsync(db, result, context,
+                    "distribution.trips.vehicle-stock-return",
+                    input.Reason);
+            }).RequirePermission("distribution.trips.close");
+
+        app.MapPost("/api/v1/distribution/trips/{id:int}/shortage",
+            async (int id, StockDispositionInput input,
+                HttpRequest request, HasebDbContext db,
+                HttpContext context) =>
+            {
+                var result = await TripClosingService
+                    .DisposeVehicleStockAsync(db, id,
+                        new StockDispositionRequest(
+                            input.Lines?.Select(l =>
+                                new StockDispositionLineRequest(
+                                    l.ProductId, l.StockBatchId, l.Quantity,
+                                    l.Destination)).ToList(),
+                            input.Reason,
+                            IdempotencyKey(request, input.IdempotencyKey)),
+                        shortage: true, Actor(context),
+                        context.RequestAborted);
+                return await ClosingResponseAsync(db, result, context,
+                    "distribution.trips.shortage", input.Reason);
+            }).RequirePermission("distribution.shortages.approve");
+
+        app.MapPost("/api/v1/distribution/trips/{id:int}/handover",
+            async (int id, HandoverInput input, HttpRequest request,
+                HasebDbContext db, HttpContext context) =>
+            {
+                var result = await TripClosingService.HandoverAsync(db, id,
+                    new HandoverRequest(input.TreasuryAccountId,
+                        input.ActualAmount, input.VarianceReason,
+                        input.Notes,
+                        IdempotencyKey(request, input.IdempotencyKey)),
+                    Actor(context), context.RequestAborted);
+                return await ClosingResponseAsync(db, result, context,
+                    "distribution.trips.handover", input.VarianceReason);
+            }).RequirePermission("distribution.handovers.create");
+
+        app.MapPost("/api/v1/distribution/trips/{id:int}/close",
+            async (int id, CloseTripInput input, HttpRequest request,
+                HasebDbContext db, HttpContext context) =>
+            {
+                var result = await TripClosingService.CloseAsync(db, id,
+                    new CloseTripRequest(input.DistanceKm, input.FuelAmount,
+                        input.FuelTreasuryAccountId, input.Notes,
+                        IdempotencyKey(request, input.IdempotencyKey)),
+                    Actor(context), context.RequestAborted);
+                return await ClosingResponseAsync(db, result, context,
+                    "distribution.trips.close", input.Notes);
+            }).RequirePermission("distribution.trips.close");
+
+        app.MapGet("/api/v1/distribution/reports/performance", async (
+            DateOnly? from, DateOnly? to, HasebDbContext db,
+            HttpContext context) =>
+        {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var fromDate = from ?? today.AddDays(-29);
+            var toDate = to ?? today;
+            if (fromDate > toDate)
+                return Results.BadRequest(new
+                {
+                    error = "تاریخ شروع گزارش عملکرد نمی‌تواند بعد از تاریخ پایان باشد."
+                });
+            var report = await TripClosingService.PerformanceAsync(
+                db, fromDate, toDate, context.RequestAborted);
+            return Results.Ok(new
+            {
+                from = report.From,
+                to = report.To,
+                drivers = report.Drivers.Select(d => new
+                {
+                    driverId = d.DriverId,
+                    driverName = d.DriverName,
+                    trips = d.Trips,
+                    closedTrips = d.ClosedTrips,
+                    stops = d.Stops,
+                    deliveredStops = d.DeliveredStops,
+                    failedStops = d.FailedStops,
+                    successRatePercent = d.SuccessRatePercent,
+                    collectedTotal = d.CollectedTotal,
+                    shortageQuantity = d.ShortageQuantity,
+                    distanceKm = d.DistanceKm,
+                    fuelAmount = d.FuelAmount
+                }).ToList(),
+                vehicles = report.Vehicles.Select(v => new
+                {
+                    vehicleId = v.VehicleId,
+                    plateNumber = v.PlateNumber,
+                    trips = v.Trips,
+                    closedTrips = v.ClosedTrips,
+                    deliveredStops = v.DeliveredStops,
+                    failedStops = v.FailedStops,
+                    successRatePercent = v.SuccessRatePercent,
+                    distanceKm = v.DistanceKm,
+                    fuelAmount = v.FuelAmount
+                }).ToList(),
+                totals = new
+                {
+                    trips = report.Trips,
+                    closedTrips = report.ClosedTrips,
+                    deliveredStops = report.DeliveredStops,
+                    failedStops = report.FailedStops,
+                    successRatePercent = report.SuccessRatePercent,
+                    collectedTotal = report.CollectedTotal,
+                    shortageQuantity = report.ShortageQuantity,
+                    distanceKm = report.DistanceKm,
+                    fuelAmount = report.FuelAmount
+                }
+            });
+        }).RequirePermission("distribution.reports.view");
+
+        app.MapGet("/api/v1/distribution/alerts", async (
+            HasebDbContext db, HttpContext context) =>
+        {
+            var alerts = await TripClosingService.AlertsAsync(
+                db, closingSettings, context.RequestAborted);
+            return Results.Ok(new
+            {
+                items = alerts.Select(a => new
+                {
+                    type = a.Type,
+                    typeLabel = a.TypeLabel,
+                    severity = a.Severity,
+                    severityLabel = a.SeverityLabel,
+                    title = a.Title,
+                    message = a.Message,
+                    tripId = a.TripId,
+                    tripNumber = a.TripNumber,
+                    driverName = a.DriverName,
+                    vehiclePlate = a.VehiclePlate,
+                    amount = a.Amount,
+                    ageHours = a.AgeHours
+                }).ToList(),
+                total = alerts.Count,
+                criticalCount = alerts.Count(a => a.Severity == "Critical")
+            });
+        }).RequirePermission("distribution.reports.view");
     }
 
     private static CollectAtStopRequest CollectRequest(
