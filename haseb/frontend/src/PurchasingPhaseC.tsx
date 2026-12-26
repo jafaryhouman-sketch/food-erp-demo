@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch, hasPermission } from './api'
+import { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
 
 // پرداخت به تأمین‌کننده، برگشت کالا، صورت‌حساب و پیشنهاد سفارش مجدد
 // (فاز C خرید و تأمین‌کنندگان؛ سند طراحی
@@ -23,6 +24,7 @@ type SupplierPayment = {
   methodLabel: string; paymentDate: string; reference?: string | null
   notes?: string | null; varianceApprovalReason?: string | null
   isReversed: boolean; reversalReason?: string | null
+  treasuryAccountId?: number | null; treasuryAccountName?: string | null
   allocatedAmount: number; appliedCreditAmount: number
   prepaymentAmount: number
   allocations: {
@@ -128,6 +130,8 @@ export function PaymentsTab() {
   const [reference, setReference] = useState('')
   const [notes, setNotes] = useState('')
   const [varianceReason, setVarianceReason] = useState('')
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccount[]>([])
+  const [treasuryAccountId, setTreasuryAccountId] = useState('')
   const [openInvoices, setOpenInvoices] = useState<OpenInvoice[]>([])
   const [allocations, setAllocations] = useState<Record<number, string>>({})
   const keyRef = useRef(newKey('supplier-payment'))
@@ -143,7 +147,11 @@ export function PaymentsTab() {
 
   useEffect(() => {
     setLoading(true)
-    Promise.all([loadPayments(), loadSuppliers().then(setSuppliers)])
+    Promise.all([loadPayments(), loadSuppliers().then(setSuppliers),
+      hasPermission('finance.accounts.view')
+        ? loadTreasuryAccounts().then(setTreasuryAccounts)
+            .catch(() => setTreasuryAccounts([]))
+        : Promise.resolve()])
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -198,6 +206,8 @@ export function PaymentsTab() {
               amount: Number(allocations[invoice.id]),
             })),
           varianceApprovalReason: varianceReason.trim() || null,
+          treasuryAccountId: treasuryAccountId
+            ? Number(treasuryAccountId) : null,
           idempotencyKey: keyRef.current,
         }),
       })
@@ -296,6 +306,19 @@ export function PaymentsTab() {
               <input type="date" required value={paymentDate}
                 onChange={e => setPaymentDate(e.target.value)} />
             </label>
+            {treasuryAccounts.length > 0 && (
+              <label>حساب خزانه‌ی پرداخت
+                <select value={treasuryAccountId}
+                  onChange={e => setTreasuryAccountId(e.target.value)}>
+                  <option value="">حساب پیش‌فرض خزانه</option>
+                  {treasuryAccounts.map(account => (
+                    <option key={account.id} value={account.id}>
+                      {account.name} ({account.typeLabel}، مانده {money(account.balance)} تومان)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>مرجع (شماره حواله/چک)
               <input value={reference}
                 onChange={e => setReference(e.target.value)} />
