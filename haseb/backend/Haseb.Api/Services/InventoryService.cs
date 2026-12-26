@@ -428,7 +428,10 @@ public static class InventoryService
         // کالای دارای ردیف لیست قیمت هم حذف نمی‌شود تا لیست قیمت بی‌صدا ناقص نشود.
         var hasPriceItems = await db.PriceListItems
             .AnyAsync(i => i.ProductId == productId, cancellationToken);
-        if (hasMovements || hasBalance || hasPriceItems
+        // کالای دارای ردیف سفارش هم حذف نمی‌شود تا سند فروش ناقص نشود (فاز B).
+        var hasOrderLines = await db.SalesOrderLines
+            .AnyAsync(l => l.ProductId == productId, cancellationToken);
+        if (hasMovements || hasBalance || hasPriceItems || hasOrderLines
             || (inventory is not null && inventory.Quantity != 0))
             return DeleteProductStatus.Conflict;
 
