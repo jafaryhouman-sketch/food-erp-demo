@@ -3,6 +3,8 @@ namespace Haseb.Api.Models;
 public static class MovementTypes
 {
     public const string PurchaseReceipt = "PurchaseReceipt";
+    // خروج کالا برای برگشت به تأمین‌کننده (فاز C خرید).
+    public const string PurchaseReturn = "PurchaseReturn";
     public const string SalesIssue = "SalesIssue";
     public const string TransferOut = "TransferOut";
     public const string TransferIn = "TransferIn";

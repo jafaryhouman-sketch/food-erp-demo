@@ -91,6 +91,15 @@ public static class AuthSeed
         ("purchase-invoices.reverse", "ثبت سند برگشتی فاکتور خرید", "فاکتورهای خرید"),
         ("purchase-invoices.match.approve", "تأیید استثنای تطبیق سه‌جانبه فاکتور خرید", "فاکتورهای خرید"),
         ("suppliers.balance.view", "مانده و بدهی تأمین‌کننده", "تأمین‌کنندگان"),
+        // پرداخت به تأمین‌کننده و برگشت کالا (فاز C خرید؛ سند طراحی
+        // purchasing-suppliers-fa بخش‌های ۲٫۵، ۲٫۶ و ۵)؛ فقط به انتهای
+        // کاتالوگ اضافه شده‌اند.
+        ("purchase-returns.view", "مشاهده برگشت‌های خرید", "برگشت به تأمین‌کننده"),
+        ("purchase-returns.create", "ثبت برگشت کالا به تأمین‌کننده", "برگشت به تأمین‌کننده"),
+        ("purchase-returns.approve", "تأیید بستانکاری برگشت خرید", "برگشت به تأمین‌کننده"),
+        ("supplier-payments.view", "مشاهده پرداخت‌های تأمین‌کننده", "پرداخت تأمین‌کننده"),
+        ("supplier-payments.create", "ثبت پرداخت به تأمین‌کننده", "پرداخت تأمین‌کننده"),
+        ("supplier-payments.reverse", "برگشت پرداخت تأمین‌کننده", "پرداخت تأمین‌کننده"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -154,6 +163,8 @@ public static class AuthSeed
             // خرید می‌ماند تا تعهد خرید را انبار نسازد.
             "purchase-receipts.view", "purchase-receipts.create",
             "purchase-invoices.view",
+            // برگشت کالا خروج انبار است؛ تأیید بستانکاری با خرید/مالی است.
+            "purchase-returns.view", "purchase-returns.create",
         ],
         ["storekeeper"] =
         [
@@ -167,6 +178,7 @@ public static class AuthSeed
             "orders.view", "orders.load",
             "suppliers.view", "purchase-orders.view",
             "purchase-receipts.view", "purchase-receipts.create",
+            "purchase-returns.view", "purchase-returns.create",
         ],
         ["distribution-manager"] =
         [
@@ -198,6 +210,11 @@ public static class AuthSeed
             "purchase-invoices.view", "purchase-invoices.create",
             "purchase-invoices.reverse", "purchase-invoices.match.approve",
             "suppliers.balance.view",
+            // پرداخت به تأمین‌کننده و برگشت آن با مالی است؛ تأیید
+            // بستانکاری برگشت هم مدیر خرید یا مالی انجام می‌دهد.
+            "purchase-returns.view", "purchase-returns.approve",
+            "supplier-payments.view", "supplier-payments.create",
+            "supplier-payments.reverse",
         ],
         ["purchasing-manager"] =
         [
@@ -213,6 +230,10 @@ public static class AuthSeed
             "purchase-invoices.view", "purchase-invoices.create",
             "purchase-invoices.reverse", "purchase-invoices.match.approve",
             "suppliers.balance.view",
+            "purchase-returns.view", "purchase-returns.create",
+            "purchase-returns.approve",
+            // پرداخت با مالی است؛ مدیر خرید مشاهده و تأیید مغایرت دارد.
+            "supplier-payments.view",
         ],
         ["purchasing-specialist"] =
         [
@@ -225,6 +246,9 @@ public static class AuthSeed
             "purchase-receipts.view",
             "purchase-invoices.view", "purchase-invoices.create",
             "suppliers.balance.view",
+            // کارشناس برگشت را ثبت می‌کند؛ تأیید بستانکاری و پرداخت با
+            // مدیر خرید/مالی است.
+            "purchase-returns.view", "purchase-returns.create",
         ],
         ["operator"] =
         [

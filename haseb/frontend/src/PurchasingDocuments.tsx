@@ -78,6 +78,8 @@ type Invoice = {
   subtotal: number; discountTotal: number; taxTotal: number
   grandTotal: number; reversalOfInvoiceId?: number | null
   reversalReason?: string | null; createdAt: string
+  amountPaid: number; amountRemaining: number
+  paymentStatus: string; paymentStatusLabel: string; isOverdue: boolean
   lines: InvoiceLine[]
 }
 
@@ -516,7 +518,8 @@ export function SupplierPayableView({ supplierId }: { supplierId: number }) {
     totalInvoiced: number; totalCreditNotes: number
     payableBalance: number; openInvoiceCount: number
     openInvoiceAmount: number; overdueInvoiceCount: number
-    overdueAmount: number
+    overdueAmount: number; totalPayments: number
+    totalReturnCredits: number; prepaymentBalance: number
   } | null>(null)
   const [error, setError] = useState('')
 
@@ -538,12 +541,14 @@ export function SupplierPayableView({ supplierId }: { supplierId: number }) {
     <div className="admin-notice">
       مانده‌ی بدهی به تأمین‌کننده: {money(payable.payableBalance)} تومان
       (فاکتورها {money(payable.totalInvoiced)} تومان، سندهای برگشتی
-      {' '}{money(payable.totalCreditNotes)} تومان؛
-      {' '}{money(payable.openInvoiceCount)} فاکتور باز به مبلغ
+      {' '}{money(payable.totalCreditNotes)} تومان، بستانکاری برگشت‌ها
+      {' '}{money(payable.totalReturnCredits)} تومان، پرداخت‌ها
+      {' '}{money(payable.totalPayments)} تومان؛
+      {' '}{money(payable.openInvoiceCount)} فاکتور باز به مانده‌ی
       {' '}{money(payable.openInvoiceAmount)} تومان، از آن
       {' '}{money(payable.overdueInvoiceCount)} فاکتور سررسیدگذشته به مبلغ
-      {' '}{money(payable.overdueAmount)} تومان). پرداخت در فاز بعد از این
-      مانده کم می‌شود.
+      {' '}{money(payable.overdueAmount)} تومان؛
+      پیش‌پرداخت مصرف‌نشده {money(payable.prepaymentBalance)} تومان).
     </div>
   )
 }
@@ -849,7 +854,7 @@ export function InvoicesTab() {
               <th>شماره داخلی</th><th>شماره تأمین‌کننده</th>
               <th>تأمین‌کننده</th><th>سفارش</th><th>صدور</th>
               <th>سررسید</th><th>جمع نهایی (تومان)</th><th>تطبیق</th>
-              <th>وضعیت</th><th>عملیات</th>
+              <th>وضعیت</th><th>پرداخت</th><th>عملیات</th>
             </tr>
           </thead>
           <tbody>
@@ -879,6 +884,9 @@ export function InvoicesTab() {
                   </span>
                 </td>
                 <td>{invoice.statusLabel}</td>
+                <td>{invoice.documentType === 'Invoice'
+                  ? `${invoice.paymentStatusLabel}؛ مانده ${money(invoice.amountRemaining)} تومان${invoice.isOverdue ? ' (سررسیدگذشته)' : ''}`
+                  : '—'}</td>
                 <td>
                   {invoice.documentType === 'Invoice'
                     && invoice.status === 'Finalized'
@@ -913,6 +921,9 @@ export function InvoicesTab() {
               ? ` — استثنای تطبیق: ${selected.matchExceptionReason}` : ''}
             {selected.reversalReason
               ? ` — دلیل برگشت: ${selected.reversalReason}` : ''}
+            {selected.documentType === 'Invoice'
+              ? ` وضعیت پرداخت: ${selected.paymentStatusLabel}؛ تسویه‌شده ${money(selected.amountPaid)} تومان، مانده ${money(selected.amountRemaining)} تومان${selected.isOverdue ? ' (سررسیدگذشته)' : ''}.`
+              : ''}
           </div>
           {hasPermission('suppliers.balance.view') && (
             <SupplierPayableView supplierId={selected.supplierId} />

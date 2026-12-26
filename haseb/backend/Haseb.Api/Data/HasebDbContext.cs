@@ -52,6 +52,11 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<PurchaseReceiptLine> PurchaseReceiptLines => Set<PurchaseReceiptLine>();
     public DbSet<PurchaseInvoice> PurchaseInvoices => Set<PurchaseInvoice>();
     public DbSet<PurchaseInvoiceLine> PurchaseInvoiceLines => Set<PurchaseInvoiceLine>();
+    public DbSet<SupplierPayment> SupplierPayments => Set<SupplierPayment>();
+    public DbSet<SupplierPaymentAllocation> SupplierPaymentAllocations => Set<SupplierPaymentAllocation>();
+    public DbSet<SupplierCreditApplication> SupplierCreditApplications => Set<SupplierCreditApplication>();
+    public DbSet<PurchaseReturn> PurchaseReturns => Set<PurchaseReturn>();
+    public DbSet<PurchaseReturnLine> PurchaseReturnLines => Set<PurchaseReturnLine>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1011,6 +1016,124 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(l => l.Product).WithMany()
                 .HasForeignKey(l => l.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // پرداخت به تأمین‌کننده و برگشت کالا (فاز C خرید؛ سند طراحی
+        // بخش‌های ۲٫۵ و ۲٫۶). سند مالی حذف نمی‌شود و همه‌ی ارجاع‌ها
+        // Restrict‌اند؛ مانده‌ی تأمین‌کننده محاسبه‌ای است و ستون مانده
+        // وجود ندارد.
+        modelBuilder.Entity<SupplierPayment>(entity =>
+        {
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.PaymentNumber).HasMaxLength(30).IsRequired();
+            entity.Property(p => p.Amount).HasPrecision(18, 2);
+            entity.Property(p => p.Method).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(PaymentMethods.Cash);
+            entity.Property(p => p.Reference).HasMaxLength(200);
+            entity.Property(p => p.Notes).HasMaxLength(1000);
+            entity.Property(p => p.VarianceApprovalReason).HasMaxLength(500);
+            entity.Property(p => p.ReversalReason).HasMaxLength(500);
+            entity.Property(p => p.ReverseIdempotencyKey).HasMaxLength(100);
+            entity.Property(p => p.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(p => p.PaymentNumber).IsUnique()
+                .HasFilter("\"PaymentNumber\" <> ''");
+            entity.HasIndex(p => p.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(p => new { p.SupplierId, p.PaymentDate });
+            entity.HasOne(p => p.Supplier).WithMany()
+                .HasForeignKey(p => p.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(p => p.Allocations).WithOne(a => a.SupplierPayment)
+                .HasForeignKey(a => a.SupplierPaymentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SupplierPaymentAllocation>(entity =>
+        {
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.Amount).HasPrecision(18, 2);
+            entity.HasIndex(a => a.PurchaseInvoiceId);
+            entity.HasOne(a => a.PurchaseInvoice).WithMany()
+                .HasForeignKey(a => a.PurchaseInvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SupplierCreditApplication>(entity =>
+        {
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.SourceType).HasMaxLength(30).IsRequired();
+            entity.Property(a => a.Amount).HasPrecision(18, 2);
+            entity.Property(a => a.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(a => a.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(a => new { a.SupplierId, a.SourceType, a.SourceId });
+            entity.HasIndex(a => a.PurchaseInvoiceId);
+            entity.HasOne(a => a.Supplier).WithMany()
+                .HasForeignKey(a => a.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(a => a.PurchaseInvoice).WithMany()
+                .HasForeignKey(a => a.PurchaseInvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PurchaseReturn>(entity =>
+        {
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.ReturnNumber).HasMaxLength(30).IsRequired();
+            entity.Property(r => r.Status).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(PurchaseReturnStatuses.PendingApproval);
+            entity.Property(r => r.Reason).HasMaxLength(500).IsRequired();
+            entity.Property(r => r.Notes).HasMaxLength(1000);
+            entity.Property(r => r.TotalCreditAmount).HasPrecision(18, 2);
+            entity.Property(r => r.CreditAmount).HasPrecision(18, 2);
+            entity.Property(r => r.DecisionNotes).HasMaxLength(1000);
+            entity.Property(r => r.DecideIdempotencyKey).HasMaxLength(100);
+            entity.Property(r => r.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(r => r.ReturnNumber).IsUnique()
+                .HasFilter("\"ReturnNumber\" <> ''");
+            entity.HasIndex(r => r.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(r => new { r.SupplierId, r.Status });
+            entity.HasOne(r => r.Supplier).WithMany()
+                .HasForeignKey(r => r.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(r => r.Lines).WithOne(l => l.PurchaseReturn)
+                .HasForeignKey(l => l.PurchaseReturnId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PurchaseReturnLine>(entity =>
+        {
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.SourceKind).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(PurchaseReturnSourceKinds.Accepted);
+            entity.Property(l => l.Quantity).HasPrecision(18, 3);
+            entity.Property(l => l.Unit).HasMaxLength(30).IsRequired();
+            entity.Property(l => l.ConversionFactorToBase).HasPrecision(18, 6);
+            entity.Property(l => l.BaseQuantity).HasPrecision(18, 3);
+            entity.Property(l => l.BaseUnitCost).HasPrecision(18, 4);
+            entity.Property(l => l.TaxRatePercent).HasPrecision(9, 4);
+            entity.Property(l => l.CreditAmount).HasPrecision(18, 2);
+            entity.HasIndex(l => new { l.PurchaseReturnId, l.SortOrder });
+            entity.HasIndex(l => l.PurchaseReceiptLineId);
+            entity.HasOne(l => l.PurchaseReceiptLine).WithMany()
+                .HasForeignKey(l => l.PurchaseReceiptLineId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.PurchaseOrderLine).WithMany()
+                .HasForeignKey(l => l.PurchaseOrderLineId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.PurchaseInvoiceLine).WithMany()
+                .HasForeignKey(l => l.PurchaseInvoiceLineId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.Product).WithMany()
+                .HasForeignKey(l => l.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.Warehouse).WithMany()
+                .HasForeignKey(l => l.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.StockBatch).WithMany()
+                .HasForeignKey(l => l.StockBatchId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

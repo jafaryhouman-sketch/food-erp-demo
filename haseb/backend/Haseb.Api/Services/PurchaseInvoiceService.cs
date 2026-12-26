@@ -65,7 +65,14 @@ public record SupplierPayableSummary(
     int OpenInvoiceCount,
     decimal OpenInvoiceAmount,
     int OverdueInvoiceCount,
-    decimal OverdueAmount);
+    decimal OverdueAmount,
+    // فاز C: پرداخت‌های برگشت‌نخورده، بستانکاری برگشت‌های تأییدشده و
+    // پیش‌پرداخت/بستانکاری مصرف‌نشده. مانده = فاکتورها − سندهای برگشتی
+    // − بستانکاری برگشت − پرداخت‌ها و برابر مانده‌ی فاکتورهای باز منهای
+    // بستانکاری مصرف‌نشده است.
+    decimal TotalPayments = 0,
+    decimal TotalReturnCredits = 0,
+    decimal PrepaymentBalance = 0);
 
 public static class PurchaseInvoiceService
 {
@@ -472,6 +479,14 @@ public static class PurchaseInvoiceService
                     }),
                     reason: exceptionReason, ct: ct);
 
+            // پیش‌پرداخت و بستانکاری مصرف‌نشده روی فاکتور تازه اعمال
+            // می‌شود (فاز C)؛ فاکتور دارای مغایرت از اعمال خودکار کنار
+            // می‌رود تا تأیید پرداخت مغایرت دور زده نشود.
+            await SupplierFinanceService.LockSupplierAsync(
+                db, supplierId, ct);
+            await SupplierFinanceService.AutoApplyCreditAsync(
+                db, supplierId, invoice.Id, ct, actor,
+                onlyInvoiceId: invoice.Id);
             await tx.CommitAsync(ct);
             db.ChangeTracker.Clear();
             return new PurchaseInvoiceResult(PurchasingStatus.Created,
@@ -544,6 +559,13 @@ public static class PurchaseInvoiceService
         }
         if (reversalReason is null)
             return Bad("برگشت فاکتور خرید دلیل می‌خواهد.");
+        // فاکتوری که پرداخت یا بستانکاری روی آن نشسته برگشت نمی‌خورد تا
+        // مانده دوبار کم نشود؛ اول پرداخت برگشت بخورد (فاز C).
+        var paidAmounts = await SupplierFinanceService
+            .InvoicePaidAmountsAsync(db, new[] { invoice.Id }, ct);
+        if (paidAmounts[invoice.Id] > 0)
+            return Conflict(
+                $"روی فاکتور {invoice.InvoiceNumber} مبلغ {paidAmounts[invoice.Id]:0.##} تومان پرداخت/بستانکاری نشسته است و برگشت آن ممکن نیست؛ اول پرداخت را برگشت بزنید.");
 
         var now = DateTime.UtcNow;
         var creditNote = new PurchaseInvoice
@@ -679,35 +701,10 @@ public static class PurchaseInvoiceService
             order.Id, order.OrderNumber, status, tolerancePercent, lines);
     }
 
-    // مانده‌ی بدهی تأمین‌کننده محاسبه‌ای است و ستون دستی ندارد؛ پرداخت
-    // فاز C از همین مانده کم می‌شود.
-    public static async Task<SupplierPayableSummary?> ComputePayableAsync(
-        HasebDbContext db, int supplierId, CancellationToken ct = default)
-    {
-        if (!await db.Suppliers.AnyAsync(s => s.Id == supplierId, ct))
-            return null;
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var documents = await db.PurchaseInvoices.AsNoTracking()
-            .Where(i => i.SupplierId == supplierId)
-            .Select(i => new
-            {
-                i.DocumentType, i.Status, i.GrandTotal, i.DueDate
-            })
-            .ToListAsync(ct);
-        var totalInvoiced = documents
-            .Where(d => d.DocumentType == PurchaseInvoiceDocumentTypes.Invoice)
-            .Sum(d => d.GrandTotal);
-        var totalCreditNotes = documents
-            .Where(d => d.DocumentType == PurchaseInvoiceDocumentTypes.CreditNote)
-            .Sum(d => d.GrandTotal);
-        var open = documents.Where(d =>
-            d.DocumentType == PurchaseInvoiceDocumentTypes.Invoice
-            && d.Status == PurchaseInvoiceStatuses.Finalized).ToList();
-        var overdue = open.Where(d => d.DueDate < today).ToList();
-        return new SupplierPayableSummary(
-            supplierId, totalInvoiced, totalCreditNotes,
-            totalInvoiced - totalCreditNotes,
-            open.Count, open.Sum(d => d.GrandTotal),
-            overdue.Count, overdue.Sum(d => d.GrandTotal));
-    }
+    // مانده‌ی بدهی تأمین‌کننده محاسبه‌ای است و ستون دستی ندارد؛ از
+    // فاز C پرداخت و بستانکاری برگشت هم از آن کم می‌شود و محاسبه در
+    // SupplierFinanceService است.
+    public static Task<SupplierPayableSummary?> ComputePayableAsync(
+        HasebDbContext db, int supplierId, CancellationToken ct = default) =>
+        SupplierFinanceService.ComputePayableAsync(db, supplierId, ct);
 }

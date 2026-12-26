@@ -781,7 +781,8 @@ public class PurchasingPhaseBTests : IDisposable
     [Fact]
     public async Task PermissionCatalog_PhaseBCodesAndRoleMatrix()
     {
-        Assert.Equal(75, AuthSeed.PermissionCodes.Count);
+        // فاز C شش دسترسی پرداخت/برگشت به انتهای کاتالوگ افزوده است.
+        Assert.Equal(81, AuthSeed.PermissionCodes.Count);
         foreach (var code in new[]
                  {
                      "purchase-receipts.view", "purchase-receipts.create",

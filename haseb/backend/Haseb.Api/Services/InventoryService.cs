@@ -454,6 +454,8 @@ public static class InventoryService
             await db.PurchaseReceiptLines.AnyAsync(
                 l => l.ProductId == productId, cancellationToken)
             || await db.PurchaseInvoiceLines.AnyAsync(
+                l => l.ProductId == productId, cancellationToken)
+            || await db.PurchaseReturnLines.AnyAsync(
                 l => l.ProductId == productId, cancellationToken);
         if (hasMovements || hasBalance || hasPriceItems || hasOrderLines
             || hasPurchaseOrderLines || hasPurchaseDocumentLines
