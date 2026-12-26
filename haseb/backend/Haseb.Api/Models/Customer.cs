@@ -44,6 +44,15 @@ public class Customer
     public int PaymentTermsDays { get; set; } = 30;
     // لیست قیمت منتسب؛ خالی یعنی لیست پیش‌فرض و بعد قیمت پایه‌ی کالا.
     public int? PriceListId { get; set; }
+    // مسیر توزیع اصلی مشتری (فاز A ناوگان؛ سند طراحی
+    // distribution-fleet-fa بخش ۲٫۴). خالی یعنی هنوز مسیری منتسب نشده.
+    public int? RouteId { get; set; }
+    // ترتیب ویزیت در مسیر؛ خالی یعنی ترتیب دستی تعیین نشده است.
+    public int? RouteSequence { get; set; }
+    // مختصات محل مشتری؛ فقط ذخیره می‌شود و محاسبه‌ی مسیری روی آن
+    // انجام نمی‌شود (GPS و بهینه‌سازی به تعویق افتاده‌اند).
+    public decimal? Latitude { get; set; }
+    public decimal? Longitude { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
@@ -52,6 +61,7 @@ public class Customer
 
     public Branch? Branch { get; set; }
     public PriceList? PriceList { get; set; }
+    public DistributionRoute? Route { get; set; }
 }
 
 public class PriceList

@@ -62,6 +62,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<FinancialDocument> FinancialDocuments => Set<FinancialDocument>();
     public DbSet<FinancialEntry> FinancialEntries => Set<FinancialEntry>();
     public DbSet<Cheque> Cheques => Set<Cheque>();
+    public DbSet<Vehicle> Vehicles => Set<Vehicle>();
+    public DbSet<Driver> Drivers => Set<Driver>();
+    public DbSet<DistributionRoute> DistributionRoutes => Set<DistributionRoute>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -306,6 +309,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(c => c.Address).HasMaxLength(500);
             entity.Property(c => c.TaxId).HasMaxLength(50);
             entity.Property(c => c.CreditLimit).HasPrecision(18, 2);
+            entity.Property(c => c.Latitude).HasPrecision(9, 6);
+            entity.Property(c => c.Longitude).HasPrecision(9, 6);
+            entity.HasIndex(c => c.RouteId);
             entity.Property(c => c.PaymentTermsDays).HasDefaultValue(30);
             entity.Property(c => c.IdempotencyKey).HasMaxLength(100);
             // کد مشتری در هر شعبه یکتاست تا چندشعبه‌ای شدن بعداً محدود نشود.
@@ -321,6 +327,11 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             // غیرفعال می‌شود تا قیمت‌گذاری مشتری بی‌صدا عوض نشود.
             entity.HasOne(c => c.PriceList).WithMany()
                 .HasForeignKey(c => c.PriceListId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // مسیر دارای مشتری حذف نمی‌شود؛ اول انتساب برداشته می‌شود
+            // تا مشتری بی‌صدا بی‌مسیر نشود (فاز A ناوگان).
+            entity.HasOne(c => c.Route).WithMany()
+                .HasForeignKey(c => c.RouteId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -1293,6 +1304,87 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(c => c.TreasuryAccount).WithMany()
                 .HasForeignKey(c => c.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+
+        // توزیع و ناوگان فاز A (سند طراحی distribution-fleet-fa بخش ۲):
+        // خودرو با انبار در راه اختصاصی، راننده با اتصال اختیاری یکتا به
+        // کاربر و مسیر توزیع. همه‌ی ارجاع‌ها Restrict‌اند تا سابقه‌ی
+        // بارگیری/تحویل با حذف داده‌ی پایه از بین نرود.
+        modelBuilder.Entity<Vehicle>(entity =>
+        {
+            entity.HasKey(v => v.Id);
+            entity.Property(v => v.PlateNumber).HasMaxLength(30).IsRequired();
+            entity.Property(v => v.PlateNormalized).HasMaxLength(30).IsRequired();
+            entity.Property(v => v.Type).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(VehicleTypes.Pickup);
+            entity.Property(v => v.CapacityWeightKg).HasPrecision(18, 3);
+            entity.Property(v => v.CapacityVolumeM3).HasPrecision(18, 3);
+            entity.Property(v => v.Status).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(VehicleStatuses.Active);
+            entity.Property(v => v.Notes).HasMaxLength(1000);
+            entity.Property(v => v.IdempotencyKey).HasMaxLength(100);
+            // پلاک نرمال‌شده در کل سامانه یکتاست؛ یک خودرو دوبار ثبت نمی‌شود.
+            entity.HasIndex(v => v.PlateNormalized).IsUnique();
+            // هر انبار در راه حداکثر خودروی یک خودرو است.
+            entity.HasIndex(v => v.WarehouseId).IsUnique();
+            entity.HasIndex(v => v.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(v => v.Status);
+            entity.HasOne(v => v.Branch).WithMany()
+                .HasForeignKey(v => v.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(v => v.Warehouse).WithMany()
+                .HasForeignKey(v => v.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Driver>(entity =>
+        {
+            entity.HasKey(d => d.Id);
+            entity.Property(d => d.FullName).HasMaxLength(200).IsRequired();
+            entity.Property(d => d.Phone).HasMaxLength(30).IsRequired();
+            entity.Property(d => d.LicenseNumber).HasMaxLength(50);
+            entity.Property(d => d.LicenseType).HasMaxLength(50);
+            entity.Property(d => d.Notes).HasMaxLength(1000);
+            entity.Property(d => d.IdempotencyKey).HasMaxLength(100);
+            // یک حساب کاربری حداکثر به یک راننده وصل است.
+            entity.HasIndex(d => d.UserId)
+                .IsUnique()
+                .HasFilter("\"UserId\" IS NOT NULL");
+            entity.HasIndex(d => d.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(d => d.IsActive);
+            entity.HasOne(d => d.Branch).WithMany()
+                .HasForeignKey(d => d.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(d => d.User).WithMany()
+                .HasForeignKey(d => d.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DistributionRoute>(entity =>
+        {
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Code).HasMaxLength(50).IsRequired();
+            entity.Property(r => r.Name).HasMaxLength(200).IsRequired();
+            entity.Property(r => r.City).HasMaxLength(100);
+            entity.Property(r => r.Area).HasMaxLength(200);
+            entity.Property(r => r.Description).HasMaxLength(500);
+            entity.Property(r => r.CenterLatitude).HasPrecision(9, 6);
+            entity.Property(r => r.CenterLongitude).HasPrecision(9, 6);
+            entity.Property(r => r.IdempotencyKey).HasMaxLength(100);
+            // کد مسیر در هر شعبه یکتاست.
+            entity.HasIndex(r => new { r.BranchId, r.Code }).IsUnique();
+            entity.HasIndex(r => r.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(r => r.IsActive);
+            entity.HasOne(r => r.Branch).WithMany()
+                .HasForeignKey(r => r.BranchId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

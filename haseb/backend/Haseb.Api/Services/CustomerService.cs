@@ -14,7 +14,8 @@ public record CustomerRequest(
     string? Code, string? Name, string? Type = null, string? ContactName = null,
     string? Phone = null, string? City = null, string? Address = null,
     string? TaxId = null, decimal CreditLimit = 0, int? PaymentTermsDays = null,
-    int? PriceListId = null, bool IsActive = true, string? IdempotencyKey = null);
+    int? PriceListId = null, bool IsActive = true, string? IdempotencyKey = null,
+    decimal? Latitude = null, decimal? Longitude = null);
 
 public record CustomerResult(
     CustomerStatus Status, Customer? Customer = null, string? Error = null);
@@ -105,12 +106,17 @@ public static class CustomerService
             return "مهلت پرداخت باید بین ۰ تا ۳۶۵ روز باشد.";
         if ((Trimmed(input.IdempotencyKey)?.Length ?? 0) > 100)
             return "کلید Idempotency حداکثر ۱۰۰ نویسه می‌تواند باشد.";
+        // مختصات محل مشتری (فاز A ناوگان)؛ فقط ذخیره می‌شود.
+        var coordinateError = FleetService.ValidateCoordinates(
+            input.Latitude, input.Longitude, "مشتری");
+        if (coordinateError is not null)
+            return coordinateError;
         return null;
     }
 
     private static async Task<Customer?> LoadAsync(
         HasebDbContext db, int id, CancellationToken ct) =>
-        await db.Customers.Include(c => c.PriceList)
+        await db.Customers.Include(c => c.PriceList).Include(c => c.Route)
             .SingleOrDefaultAsync(c => c.Id == id, ct);
 
     public static async Task<CustomerResult> CreateAsync(
@@ -165,6 +171,8 @@ public static class CustomerService
             PaymentTermsDays = input.PaymentTermsDays ?? defaultTermsDays,
             PriceListId = input.PriceListId,
             IsActive = input.IsActive,
+            Latitude = input.Latitude,
+            Longitude = input.Longitude,
             CreatedAt = now,
             UpdatedAt = now,
             IdempotencyKey = idempotencyKey
@@ -241,6 +249,8 @@ public static class CustomerService
         customer.PaymentTermsDays = input.PaymentTermsDays ?? customer.PaymentTermsDays;
         customer.PriceListId = input.PriceListId;
         customer.IsActive = input.IsActive;
+        customer.Latitude = input.Latitude;
+        customer.Longitude = input.Longitude;
         customer.UpdatedAt = DateTime.UtcNow;
         try
         {
