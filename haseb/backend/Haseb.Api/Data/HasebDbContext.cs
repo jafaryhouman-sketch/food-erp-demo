@@ -57,6 +57,10 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<SupplierCreditApplication> SupplierCreditApplications => Set<SupplierCreditApplication>();
     public DbSet<PurchaseReturn> PurchaseReturns => Set<PurchaseReturn>();
     public DbSet<PurchaseReturnLine> PurchaseReturnLines => Set<PurchaseReturnLine>();
+    public DbSet<TreasuryAccount> TreasuryAccounts => Set<TreasuryAccount>();
+    public DbSet<FinanceCategory> FinanceCategories => Set<FinanceCategory>();
+    public DbSet<FinancialDocument> FinancialDocuments => Set<FinancialDocument>();
+    public DbSet<FinancialEntry> FinancialEntries => Set<FinancialEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -649,6 +653,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasOne(p => p.Customer).WithMany()
                 .HasForeignKey(p => p.CustomerId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(p => p.TreasuryAccount).WithMany()
+                .HasForeignKey(p => p.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasMany(p => p.Allocations).WithOne(a => a.CustomerPayment)
                 .HasForeignKey(a => a.CustomerPaymentId)
                 .OnDelete(DeleteBehavior.Restrict);
@@ -1044,6 +1051,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasOne(p => p.Supplier).WithMany()
                 .HasForeignKey(p => p.SupplierId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(p => p.TreasuryAccount).WithMany()
+                .HasForeignKey(p => p.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasMany(p => p.Allocations).WithOne(a => a.SupplierPayment)
                 .HasForeignKey(a => a.SupplierPaymentId)
                 .OnDelete(DeleteBehavior.Cascade);
@@ -1134,6 +1144,113 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(l => l.StockBatch).WithMany()
                 .HasForeignKey(l => l.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+
+        // خزانه‌داری و دفتر اسناد مالی (فاز A مالی؛ سند طراحی
+        // finance-reports-fa). دفتر فقط‌افزودنی است و همه‌ی ارجاع‌ها
+        // Restrict‌اند؛ مانده‌ی حساب ستون ندارد و جمع ردیف‌های دفتر است.
+        modelBuilder.Entity<TreasuryAccount>(entity =>
+        {
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.Code).HasMaxLength(50).IsRequired();
+            entity.HasIndex(a => a.Code).IsUnique();
+            entity.Property(a => a.Name).HasMaxLength(200).IsRequired();
+            entity.Property(a => a.Type).HasMaxLength(20).IsRequired()
+                .HasDefaultValue(TreasuryAccountTypes.Cash);
+            entity.Property(a => a.BankName).HasMaxLength(100);
+            entity.Property(a => a.AccountNumber).HasMaxLength(50);
+            entity.Property(a => a.Iban).HasMaxLength(50);
+            entity.Property(a => a.CardNumber).HasMaxLength(30);
+            entity.Property(a => a.Notes).HasMaxLength(1000);
+            entity.Property(a => a.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(a => a.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            // دقیقاً یک حساب پیش‌فرض در سطح دیتابیس.
+            entity.HasIndex(a => a.IsDefault).IsUnique()
+                .HasFilter("\"IsDefault\"");
+            entity.HasData(FinanceSeed.TreasuryAccounts);
+        });
+
+        modelBuilder.Entity<FinanceCategory>(entity =>
+        {
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.Kind).HasMaxLength(20).IsRequired();
+            entity.Property(c => c.Name).HasMaxLength(150).IsRequired();
+            entity.HasIndex(c => new { c.Kind, c.Name }).IsUnique();
+            entity.Property(c => c.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(c => c.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasData(FinanceSeed.Categories);
+        });
+
+        modelBuilder.Entity<FinancialDocument>(entity =>
+        {
+            entity.HasKey(d => d.Id);
+            entity.Property(d => d.DocumentNumber).HasMaxLength(30)
+                .IsRequired();
+            entity.HasIndex(d => d.DocumentNumber).IsUnique()
+                .HasFilter("\"DocumentNumber\" <> ''");
+            entity.Property(d => d.Type).HasMaxLength(30).IsRequired();
+            entity.Property(d => d.Status).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(FinancialDocumentStatuses.Finalized);
+            entity.Property(d => d.Amount).HasPrecision(18, 2);
+            entity.Property(d => d.Reference).HasMaxLength(200);
+            entity.Property(d => d.Notes).HasMaxLength(1000);
+            entity.Property(d => d.ReversalReason).HasMaxLength(500);
+            entity.Property(d => d.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(d => d.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(d => new { d.TreasuryAccountId, d.DocumentDate });
+            entity.HasIndex(d => new { d.Type, d.Status });
+            entity.HasOne(d => d.TreasuryAccount).WithMany()
+                .HasForeignKey(d => d.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(d => d.CounterTreasuryAccount).WithMany()
+                .HasForeignKey(d => d.CounterTreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(d => d.FinanceCategory).WithMany()
+                .HasForeignKey(d => d.FinanceCategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(d => d.ReversesDocument).WithMany()
+                .HasForeignKey(d => d.ReversesDocumentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(d => d.Entries).WithOne(e => e.FinancialDocument)
+                .HasForeignKey(e => e.FinancialDocumentId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<FinancialEntry>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.EntryType).HasMaxLength(40).IsRequired();
+            entity.Property(e => e.SourceType).HasMaxLength(40).IsRequired();
+            entity.Property(e => e.SourceDocumentNumber).HasMaxLength(30)
+                .IsRequired();
+            entity.Property(e => e.Amount).HasPrecision(18, 2);
+            entity.Property(e => e.BalanceAfter).HasPrecision(18, 2);
+            entity.Property(e => e.Description).HasMaxLength(500);
+            entity.HasIndex(e => new { e.TreasuryAccountId, e.Id });
+            entity.HasIndex(e => new { e.EntryDate, e.EntryType });
+            // یک سند مبدأ برای هر حساب و نوع ردیف فقط یک ردیف می‌سازد؛
+            // ثبت دوبل ردیف در سطح دیتابیس بسته است.
+            entity.HasIndex(e => new
+                {
+                    e.SourceType, e.SourceId, e.EntryType,
+                    e.TreasuryAccountId
+                }).IsUnique();
+            entity.HasOne(e => e.TreasuryAccount).WithMany()
+                .HasForeignKey(e => e.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(e => e.FinanceCategory).WithMany()
+                .HasForeignKey(e => e.FinanceCategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(e => e.Customer).WithMany()
+                .HasForeignKey(e => e.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(e => e.Supplier).WithMany()
+                .HasForeignKey(e => e.SupplierId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
