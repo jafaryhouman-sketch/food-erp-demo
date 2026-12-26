@@ -190,3 +190,32 @@ tbody tr:last-child td { border-bottom: 0; }
   .table-card { border: 0; box-shadow: none; }
   table { font-size: 11px; }
 }
+
+/* سفر توزیع فاز B: ظرفیت، توقف‌ها و نمای موبایل راننده */
+.capacity-box { background: #f8f8fc; border: 1px solid #eceef4; border-radius: 10px; padding: 12px 14px; margin: 12px 0; display: grid; gap: 8px; font-size: 12px; }
+.capacity-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.capacity-track { flex: 1; min-width: 140px; height: 10px; background: #e7e8f2; border-radius: 99px; overflow: hidden; }
+.capacity-fill { height: 100%; background: #37a978; border-radius: 99px; }
+.capacity-fill.over { background: #d64545; }
+.trip-warning { background: #fff4e8; border: 1px solid #f3d9b8; color: #8a5a1d; border-radius: 9px; padding: 9px 12px; font-size: 12px; margin: 8px 0; }
+.trip-row { display: flex; gap: 16px; flex-wrap: wrap; width: 100%; text-align: right; background: #fff; border: 1px solid #eceef4; border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; font-size: 12px; cursor: pointer; }
+.trip-row:hover { border-color: #c9c4f5; }
+.stop-card { border: 1px solid #eceef4; border-radius: 12px; padding: 14px 16px; margin: 12px 0; background: #fff; }
+.stop-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.stop-meta { font-size: 12px; color: #55586e; margin: 6px 0; }
+.stop-lines-summary { font-size: 12px; color: #73778d; display: grid; gap: 3px; margin: 8px 0; }
+.stop-panel { background: #f8f8fc; border: 1px solid #eceef4; border-radius: 10px; padding: 14px; margin-top: 12px; display: grid; gap: 10px; font-size: 12px; }
+.stop-panel label { display: grid; gap: 5px; font-size: 12px; }
+.stop-panel input, .stop-panel select { padding: 10px 12px; border: 1px solid #dfe1ec; border-radius: 9px; font-size: 14px; }
+.stop-line-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.stop-line-row input { width: 110px; }
+.assignable-row { display: flex; gap: 8px; align-items: center; padding: 7px 0; font-size: 12px; }
+.trip-transitions { flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.driver-page .primary-button, .driver-page .secondary-button { padding: 14px 20px; font-size: 14px; border-radius: 12px; }
+.driver-page .stop-card { padding: 18px; }
+.driver-page .trip-row { padding: 16px; font-size: 13px; }
+@media (max-width: 720px) {
+  .page-content { padding: 20px 14px 40px; }
+  .stop-line-row { flex-direction: column; align-items: stretch; }
+  .stop-line-row input { width: 100%; }
+}
