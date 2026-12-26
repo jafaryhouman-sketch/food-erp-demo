@@ -701,8 +701,9 @@ audit log. The frontend sends the access token on every API call, so the
 
 What exists now:
 
-- Users, 9 seeded system roles (مدیر سیستم، مدیر فروش، کارشناس فروش/ویزیتور،
-  مدیر انبار، انباردار، مدیر توزیع، راننده، مدیر مالی، اپراتور), a 55-item
+- Users, seeded system roles (مدیر سیستم، مدیر فروش، کارشناس فروش/ویزیتور،
+  مدیر انبار، انباردار، مدیر توزیع، راننده، مدیر مالی، اپراتور؛ مدیر خرید و
+  کارشناس خرید در فاز A خرید اضافه شدند و حالا ۱۱ نقش است), an operation-level
   operation-level permission catalog mapped to the existing endpoints, and
   the default role↔permission matrix (seeded by migration `AuthPhaseA`;
   existing business data is untouched).
@@ -757,7 +758,8 @@ the signing key is mandatory.
 ### Phase B: authorization enforcement, approvals and audit
 
 - Every business endpoint requires an authenticated user (fallback policy)
-  plus its operation-level permission from the 55-item catalog (design doc
+  plus its operation-level permission from the catalog (66 items since
+  purchasing Phase A; design doc
   section 7), checked server-side from the token's `perm` claims. Only
   `/health`, `/api/v1`, login, refresh and logout are public; `me` and
   change-password need any authenticated user. Swagger stays
@@ -863,3 +865,71 @@ GitHub App lacks the workflows permission, so backend/frontend builds are
 verified manually, not by CI; use HTTPS in production so the refresh
 cookie is `Secure`, and set `ASPNETCORE_ENVIRONMENT=Production` outside
 Codespaces.
+
+## Purchasing + suppliers — Phase A (suppliers and purchase orders)
+
+Design: `docs/design/purchasing-suppliers-fa.md` (Persian; entities, purchase
+order lifecycle, three-way matching, supplier balance, returns to supplier,
+permissions/audit, and the A/B/C phase plan). Phase A is implemented;
+purchase receipts (Phase B) and purchase invoices / three-way matching /
+supplier payments and balance (Phase C) are designed but **not built yet**.
+
+What exists now:
+
+- Suppliers (`/api/v1/suppliers`): unique code per branch, contact, city and
+  address, optional tax id and economic code, default payment terms in days,
+  active flag, Persian validation, idempotent create, activate/deactivate,
+  and physical delete only when the supplier has no purchase history
+  (purchase orders or stock batches); otherwise 409 in Persian and the
+  supplier must be deactivated. `StockBatches.SupplierId` is now a real
+  foreign key (legacy free-form values without a supplier row are cleared by
+  the migration, since no supplier table existed before), and a manual
+  inventory receipt that names a supplier must name an existing active one.
+- Purchase orders (`/api/v1/purchase-orders`): unique number (`PO-000001`),
+  supplier, destination main warehouse, expected delivery date, lines with
+  quantity + unit conversion to base unit, unit cost per entered unit (base
+  unit cost derived and snapshotted), line discount, order discount
+  (percent or amount, amount wins), tax rate snapshotted per order from
+  `Purchasing:TaxRatePercent` (default 10; a product-specific rate, with 0
+  for exempt, wins), payment terms snapshotted from the supplier, and all
+  totals computed server-side with the same rounding rule as sales orders.
+  Lifecycle: `Draft → Confirmed → PartiallyReceived → Received → Completed`
+  plus `Cancelled`; only drafts are editable, cancel is allowed only before
+  any receipt (cancelling a confirmed order needs a reason), closing the
+  remainder of a partially received order is explicit, needs a reason, and
+  records the cancelled remainder per line. Create/confirm/cancel/complete
+  are idempotent, transitions run under a per-order advisory lock, and
+  **confirming a purchase order never changes stock** — only a valid
+  purchase receipt (Phase B) increases inventory. Inactive supplier,
+  warehouse or product blocks create and confirm.
+- Permissions: 11 new codes (`suppliers.view/create/update/activate/delete`,
+  `purchase-orders.view/create/update/confirm/cancel/complete`) appended to
+  the catalog (now 66) and two new system roles, مدیر خرید
+  (`purchasing-manager`, all purchasing operations) and کارشناس خرید
+  (`purchasing-specialist`, suppliers + draft purchase orders, no
+  confirm/cancel/delete), now 11 roles. Warehouse manager, storekeeper and
+  finance manager get read-only purchasing visibility. Every endpoint is
+  permission-protected server-side; confirm, cancel, complete, draft price
+  changes, supplier payment-terms changes, activate/deactivate and delete
+  are written to the hash-chained audit log with the authenticated actor.
+- Frontend: Persian RTL «خرید و تأمین‌کنندگان» page
+  (`frontend/src/PurchasingPage.tsx`) with supplier list/form and purchase
+  order list/form/detail, line editor with unit conversion, live totals
+  preview (server stays authoritative), status actions with confirmation
+  (and a reason prompt where required), permission-based visibility, server
+  error messages, and a stable idempotency key per submission attempt.
+- Configuration: `Purchasing:TaxRatePercent` (default 10) and
+  `Purchasing:DefaultPaymentTermsDays` (default 30), validated at startup.
+  In Docker Compose set them as `Purchasing__TaxRatePercent` /
+  `Purchasing__DefaultPaymentTermsDays` environment variables if the
+  defaults do not fit; no `.env` change is required for the defaults.
+- Migration `PurchasingPhaseA` creates `Suppliers`, `PurchaseOrders` and
+  `PurchaseOrderLines`, adds the batch→supplier foreign key, and seeds the
+  new permissions, roles and matrix rows; existing business data is
+  untouched. Deleting a product that has purchase order lines now also
+  returns 409.
+
+Not yet built (do not treat as done): purchase receipts and partial
+receipts, over-receipt approval, returns to supplier, purchase invoices,
+three-way matching, supplier payments, supplier balance/statement, and
+unreceived-order alerts. Those are Phases B and C in the design doc.
