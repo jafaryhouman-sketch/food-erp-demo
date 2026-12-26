@@ -576,7 +576,7 @@ Still unverified / remaining, honestly:
   quarantine with credit after inspection, customer payments with
   multi-invoice allocation, real customer balance).
 
-## Customer + order cycle — Phase C (loading, delivery, invoice, returns, receipt)
+## Customer + order cycle — Phase C (loading, delivery, invoice, returns, receipt, PR #10)
 
 Phase C completes the order-to-cash cycle on the Phase A/B design
 (`docs/design/customer-order-cycle-fa.md` sections 3, 6 and 7):
