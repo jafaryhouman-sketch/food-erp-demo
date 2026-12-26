@@ -10,7 +10,7 @@ namespace Haseb.Api.Services;
 // با ReferenceType=Order صدا می‌زند؛ کمبود موجودی سفارش را «تأییدشده بدون
 // رزرو» نگه می‌دارد و رزرو نصفه‌ی بی‌صدا ساخته نمی‌شود.
 
-public enum OrderResultStatus { Created, Ok, Replayed, NotFound, BadRequest, Conflict }
+public enum OrderResultStatus { Created, Ok, Replayed, NotFound, BadRequest, Conflict, Forbidden }
 
 // تنظیمات فروش از پیکربندی (Program.cs اعتبارسنجی می‌کند):
 // Sales:MaxDiscountPercent پیش‌فرض ۱۰، Sales:TaxRatePercent پیش‌فرض ۱۰.
@@ -335,7 +335,7 @@ public static class OrderService
 
     public static async Task<OrderResult> CreateDraftAsync(
         HasebDbContext db, OrderRequest input, SalesSettings settings,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         var keyError = InventoryService.ValidateIdempotencyKey(
             input.IdempotencyKey, out var key);
@@ -360,6 +360,7 @@ public static class OrderService
             Status = SalesOrderStatuses.Draft,
             CreatedAt = now,
             UpdatedAt = now,
+            CreatedByUserId = actor?.UserId,
             IdempotencyKey = key,
             Lines = built!.Lines
         };
@@ -515,9 +516,47 @@ public static class OrderService
             shortages);
     }
 
+
+    // قواعد تأیید استثنا (فاز B، سند طراحی بخش ۸): دسترسی جدا برای هر
+    // تأیید، دلیل اجباری، و تفکیک وظایف — سازنده‌ی سفارش نمی‌تواند
+    // استثنای سفارش خودش را تأیید کند مگر مدیر سیستم باشد (و در ممیزی
+    // علامت می‌خورد). سفارش‌های قدیمی بدون سازنده‌ی ثبت‌شده از قاعده‌ی
+    // تفکیک وظایف معاف‌اند چون سازنده‌شان معلوم نیست.
+    private static OrderResult? ValidateApproval(
+        ConfirmOrderRequest input, ActorContext? actor, SalesOrder order)
+    {
+        if (!input.CreditApproved && !input.DiscountApproved)
+            return null;
+        if (input.CreditApproved
+            && Trimmed(input.CreditApprovalReason) is null)
+            return Bad("تأیید عبور از سقف اعتبار دلیل اجباری می‌خواهد.");
+        if (input.DiscountApproved
+            && Trimmed(input.DiscountApprovalReason) is null)
+            return Bad("تأیید تخفیف بالاتر از سقف دلیل اجباری می‌خواهد.");
+        if (actor is null)
+            return new OrderResult(OrderResultStatus.Forbidden, order,
+                "تأیید استثنا فقط با کاربر واردشده و دسترسی تأیید ممکن است.");
+        if (input.CreditApproved
+            && !actor.HasPermission("orders.credit.approve"))
+            return new OrderResult(OrderResultStatus.Forbidden, order,
+                "دسترسی تأیید عبور از سقف اعتبار (orders.credit.approve) را ندارید.");
+        if (input.DiscountApproved
+            && !actor.HasPermission("orders.discount.approve"))
+            return new OrderResult(OrderResultStatus.Forbidden, order,
+                "دسترسی تأیید تخفیف بالاتر از سقف (orders.discount.approve) را ندارید.");
+        if (order.CreatedByUserId == actor.UserId && !actor.IsSystemAdmin)
+            return new OrderResult(OrderResultStatus.Forbidden, order,
+                "تفکیک وظایف: سازنده‌ی سفارش نمی‌تواند استثنای اعتبار/تخفیف سفارش خودش را تأیید کند؛ تأیید باید از کاربر دیگری با دسترسی تأیید باشد.");
+        return null;
+    }
+
+    // فاز B: تأیید عبور از سقف اعتبار/تخفیف به هویت واقعی گره خورده است؛
+    // پرچم بدون دسترسی تأیید، بدون دلیل، یا با تفکیک وظایف نقض‌شده رد
+    // می‌شود و نام آزاد ApprovedBy در ورودی هیچ اعتباری ندارد.
     public static async Task<OrderResult> ConfirmAsync(
         HasebDbContext db, int id, ConfirmOrderRequest input,
-        SalesSettings settings, CancellationToken ct = default)
+        SalesSettings settings, CancellationToken ct = default,
+        ActorContext? actor = null)
     {
         var keyError = InventoryService.ValidateIdempotencyKey(
             input.IdempotencyKey, out var key);
@@ -545,6 +584,9 @@ public static class OrderService
         if (order.Status != SalesOrderStatuses.Draft)
             return Conflict(InvalidTransition(order, "تأیید"), order);
 
+        if (ValidateApproval(input, actor, order) is { } approvalError)
+            return approvalError;
+
         // کنترل اعتبار و تخفیف و گذار به تأییدشده در یک تراکنش زیر قفل سفارش
         // و مشتری انجام می‌شود تا دو تأیید هم‌زمان از سقف اعتبار رد نشوند.
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
@@ -565,6 +607,8 @@ public static class OrderService
             }
             if (order.Status != SalesOrderStatuses.Draft)
                 return Conflict(InvalidTransition(order, "تأیید"), order);
+            if (ValidateApproval(input, actor, order) is { } lockedApprovalError)
+                return lockedApprovalError;
 
             await LockAsync(db, CustomerLockNamespace, order.CustomerId, ct);
             var customer = await db.Customers.SingleAsync(
@@ -618,22 +662,73 @@ public static class OrderService
 
             order.Status = SalesOrderStatuses.Confirmed;
             order.ConfirmedAt = DateTime.UtcNow;
+            order.ConfirmedByUserId = actor?.UserId;
             order.NeedsReReservation = true;
             order.ConfirmIdempotencyKey = key;
             if (input.CreditApproved)
             {
                 order.CreditApproved = true;
                 order.CreditApprovalReason = Trimmed(input.CreditApprovalReason);
+                order.CreditApprovedByUserId = actor!.UserId;
             }
             if (input.DiscountApproved)
             {
                 order.DiscountApproved = true;
                 order.DiscountApprovalReason = Trimmed(input.DiscountApprovalReason);
+                order.DiscountApprovedByUserId = actor!.UserId;
             }
             if (input.CreditApproved || input.DiscountApproved)
-                order.ApprovedBy = Trimmed(input.ApprovedBy);
+            {
+                // عکس‌برداری نام نمایشی تأییدکننده‌ی واقعی از توکن؛ نام
+                // آزادی که در بدنه آمده باشد نادیده گرفته می‌شود.
+                order.ApprovedBy = actor!.DisplayName;
+                order.ApprovedByUserId = actor.UserId;
+                order.ApprovedAtUtc = DateTime.UtcNow;
+            }
             order.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
+
+            // ممیزی در همان تراکنش تأیید: یا هر دو ثبت می‌شوند یا هیچ‌کدام.
+            var selfApprovalException = actor is not null
+                && order.CreatedByUserId == actor.UserId
+                && actor.IsSystemAdmin
+                && (input.CreditApproved || input.DiscountApproved);
+            if (input.CreditApproved)
+                await AuditService.AppendAsync(db, actor,
+                    "orders.credit.approve", "SalesOrder", order.Id.ToString(),
+                    afterJson: AuditService.Json(new
+                    {
+                        orderNumber = order.OrderNumber,
+                        customerId = order.CustomerId,
+                        creditLimit = customer.CreditLimit,
+                        creditExposure = exposure,
+                        grandTotal = order.GrandTotal,
+                        selfApprovalException
+                    }),
+                    reason: Trimmed(input.CreditApprovalReason), ct: ct);
+            if (input.DiscountApproved)
+                await AuditService.AppendAsync(db, actor,
+                    "orders.discount.approve", "SalesOrder", order.Id.ToString(),
+                    afterJson: AuditService.Json(new
+                    {
+                        orderNumber = order.OrderNumber,
+                        customerId = order.CustomerId,
+                        maxDiscountPercent = settings.MaxDiscountPercent,
+                        orderDiscountPercent,
+                        grandTotal = order.GrandTotal,
+                        selfApprovalException
+                    }),
+                    reason: Trimmed(input.DiscountApprovalReason), ct: ct);
+            await AuditService.AppendAsync(db, actor,
+                "orders.confirm", "SalesOrder", order.Id.ToString(),
+                afterJson: AuditService.Json(new
+                {
+                    orderNumber = order.OrderNumber,
+                    customerId = order.CustomerId,
+                    grandTotal = order.GrandTotal,
+                    creditApproved = input.CreditApproved,
+                    discountApproved = input.DiscountApproved
+                }), ct: ct);
             await tx.CommitAsync(ct);
         }
 
