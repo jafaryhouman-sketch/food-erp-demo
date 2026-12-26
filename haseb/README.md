@@ -1250,8 +1250,9 @@ doc for exact formulas.
 
 ## Distribution + fleet — Phase A (fleet master data)
 
-Design: `docs/design/distribution-fleet-fa.md`. Trip/dispatch (Phase B)
-and driver cash collection + vehicle reconciliation (Phase C) are
+Design: `docs/design/distribution-fleet-fa.md`. Trips, stop delivery
+and driver collection are built in Phase B (next section); treasury
+handover, trip closing and vehicle-stock reconciliation (Phase C) are
 designed there but **not built yet**; route optimization and live GPS
 remain deferred — only coordinate fields are stored, with no external
 map dependency.
@@ -1297,3 +1298,85 @@ map dependency.
   customer route/coordinate columns and seeds the new permissions and
   role-matrix rows; existing business data is untouched. The generic
   `TRANSIT` warehouse stays for loadings without a trip.
+
+## Distribution trips + driver collection — Phase B
+
+Design: `docs/design/distribution-fleet-fa.md` sections 4–7. A trip is
+operational grouping/ownership over the existing documents — loading,
+delivery/invoice, returns and customer receipts are the same
+`FulfillmentService` documents, now linked to trip/stop; nothing is
+reimplemented in parallel.
+
+- Trips (`DistributionTrips`, number `TRIP-000001`): date, vehicle,
+  driver, optional route, status
+  `Planned → Loading → Loaded → Departed → InProgress → Completed`
+  (plus `Cancelled` from Planned/Loading only when nothing was loaded
+  or collected, with a mandatory reason). Invalid transitions are 409
+  Persian with the allowed transitions listed. Stops (`TripStops`)
+  hold one confirmed/reserved order each with a manual sequence
+  (default from `Customer.RouteSequence`); cancelled orders cannot be
+  assigned or loaded, unreserved orders cannot load, and an order can
+  be on only one active trip (service check + filtered unique index
+  on active stops).
+- Loading a stop reuses the reservation-consuming loading flow with
+  the trip vehicle's own in-transit warehouse (`VEH-{id}`) as the
+  destination instead of the generic `TRANSIT`; partial loading per
+  line is explicit. Products gained optional `WeightKgPerUnit`,
+  `VolumeM3PerUnit` and `RequiresRefrigeration`; capacity and
+  cold-chain checks only apply where data is known and are governed
+  by `Distribution:CapacityEnforcement` = `Warn` (default, warnings
+  returned) or `Block` (rejected unless `allowOverCapacity` is sent
+  by a holder of `distribution.trips.override-capacity`, recorded on
+  the trip and in audit).
+- Stop delivery (full/partial, receiver name required) issues the
+  existing per-delivery invoice; the remainder stays on the vehicle.
+  A failed stop needs a reason and keeps its goods on the vehicle.
+  Customer returns at a stop land on the vehicle warehouse first
+  (return status `OnVehicle`); warehouse receipt
+  (`POST /api/v1/distribution/vehicle-returns/{id}/receive`,
+  `quarantine.return`) moves them into quarantine with stock
+  documents, after which the existing inspection/credit flow applies.
+- Driver collection (`DriverCollections`, number `COL-000001`) wraps
+  the existing customer receipt: the customer balance drops
+  immediately, allocations default to the stop order's unpaid
+  invoices, but cash/card/cheque stays with the driver as
+  `PendingHandover` — the payment has
+  `IsPendingTreasuryHandover = true`, no treasury account and no
+  treasury ledger entry until Phase C handover. Driver balance =
+  pending collections whose payment was not reversed, split by
+  cash/card/cheque (`GET /api/v1/distribution/driver-balances`,
+  `/drivers/{id}/balance`, driver-only `/my-balance`).
+- Ownership: the driver role now has only
+  `distribution.my-trips.view/deliver/collect` (generic order access
+  was removed so a driver cannot deliver other orders); "my trips"
+  resolves the driver from `Driver.UserId` server-side and another
+  driver's trip is 404 for view/deliver/fail/return/collect/
+  transition. 8 new permissions appended (catalog now 110):
+  `distribution.trips.view/manage/load/override-capacity`,
+  `distribution.my-trips.view/deliver/collect`,
+  `distribution.collections.view`. Distribution manager has the
+  management set; warehouse manager/storekeeper view + load; finance
+  manager sees collections; sales manager views trips. Sensitive
+  operations are hash-chain audited; documents are idempotent.
+- API under `/api/v1/distribution` (trips CRUD/assign/reorder/
+  transition, stop load/deliver/fail/return/collect,
+  assignable-orders, vehicle-returns, driver-balances, my-trips,
+  my-balance), Persian errors.
+- Frontend: Persian RTL trip planner (`frontend/src/TripsPage.tsx`)
+  with capacity indicator, stop sequencing, per-stop
+  load/deliver/fail/return/collect panels and driver balances, plus a
+  mobile-friendly driver "سفرهای من" view with large touch actions;
+  menu/actions are permission-gated and dates are Jalali.
+- Migration `DistributionPhaseB` creates the trip/stop/collection
+  tables, adds trip references to loadings/deliveries/returns/
+  payments and product weight/volume/cold-chain columns, seeds the
+  new permissions and updates the driver role matrix (removing its
+  generic order permissions). Verified on real PostgreSQL including
+  upgrading a Phase A database with existing data.
+- Phase C must build on: `DriverCollection.Status`
+  (`PendingHandover → HandedOver`, with `HandedOverAt/By` and
+  `TreasuryAccountId` already present), payments flagged
+  `IsPendingTreasuryHandover` (post the treasury entry at handover
+  with source `CustomerPayment`), vehicle-warehouse leftovers after
+  trip completion (failed/partial remainders stay as stock in
+  `VEH-{id}`), and `OnVehicle` returns awaiting warehouse receipt.
