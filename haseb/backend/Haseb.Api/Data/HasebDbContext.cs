@@ -9,6 +9,17 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<Product> Products => Set<Product>();
     public DbSet<Inventory> Inventories => Set<Inventory>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
+    public DbSet<Company> Companies => Set<Company>();
+    public DbSet<Branch> Branches => Set<Branch>();
+    public DbSet<Warehouse> Warehouses => Set<Warehouse>();
+    public DbSet<WarehouseProductSetting> WarehouseProductSettings => Set<WarehouseProductSetting>();
+    public DbSet<StockBatch> StockBatches => Set<StockBatch>();
+    public DbSet<InventoryBalance> InventoryBalances => Set<InventoryBalance>();
+    public DbSet<ProductUnitConversion> ProductUnitConversions => Set<ProductUnitConversion>();
+    public DbSet<StockReservation> StockReservations => Set<StockReservation>();
+    public DbSet<ReservationAllocation> ReservationAllocations => Set<ReservationAllocation>();
+    public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
+    public DbSet<StockTransferLine> StockTransferLines => Set<StockTransferLine>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -21,8 +32,12 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(p => p.Category).HasMaxLength(100);
             entity.Property(p => p.Unit).HasMaxLength(30);
             entity.Property(p => p.Price).HasPrecision(18, 2);
+            entity.Property(p => p.TrackBatch).HasDefaultValue(true);
+            entity.Property(p => p.TrackExpiry).HasDefaultValue(true);
         });
 
+        // جدول موجودی قدیمی در دوره گذار می‌ماند و پس از اطمینان از آشتی مانده‌ها
+        // در یک Migration جدا حذف می‌شود (سند طراحی، بخش ۵).
         modelBuilder.Entity<Inventory>(entity =>
         {
             entity.HasKey(i => i.Id);
@@ -31,7 +46,84 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(i => i.MinimumQuantity).HasPrecision(18, 3);
             entity.HasOne(i => i.Product).WithOne()
                 .HasForeignKey<Inventory>(i => i.ProductId)
-                // حذف کالا نباید موجودی و سابقه انبار را پاک کند.
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Company>(entity =>
+        {
+            entity.Property(c => c.Name).HasMaxLength(200).IsRequired();
+        });
+
+        modelBuilder.Entity<Branch>(entity =>
+        {
+            entity.Property(b => b.Name).HasMaxLength(200).IsRequired();
+            entity.HasOne(b => b.Company).WithMany()
+                .HasForeignKey(b => b.CompanyId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Warehouse>(entity =>
+        {
+            entity.Property(w => w.Code).HasMaxLength(30).IsRequired();
+            entity.Property(w => w.Name).HasMaxLength(200).IsRequired();
+            entity.Property(w => w.Type).HasMaxLength(20).IsRequired();
+            entity.HasIndex(w => new { w.BranchId, w.Code }).IsUnique();
+            entity.HasOne(w => w.Branch).WithMany()
+                .HasForeignKey(w => w.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<WarehouseProductSetting>(entity =>
+        {
+            entity.Property(s => s.MinimumQuantity).HasPrecision(18, 3);
+            entity.HasIndex(s => new { s.WarehouseId, s.ProductId }).IsUnique();
+            entity.HasOne(s => s.Warehouse).WithMany()
+                .HasForeignKey(s => s.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(s => s.Product).WithMany()
+                .HasForeignKey(s => s.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockBatch>(entity =>
+        {
+            entity.Property(b => b.BatchCode).HasMaxLength(100).IsRequired();
+            entity.Property(b => b.UnitCost).HasPrecision(18, 2);
+            // یک محموله دوبار با دو رکورد ساخته نمی‌شود.
+            entity.HasIndex(b => new { b.ProductId, b.BatchCode, b.ExpiryDate })
+                .IsUnique()
+                .HasFilter("\"ExpiryDate\" IS NOT NULL");
+            entity.HasIndex(b => new { b.ProductId, b.BatchCode })
+                .IsUnique()
+                .HasFilter("\"ExpiryDate\" IS NULL");
+            entity.HasOne(b => b.Product).WithMany()
+                .HasForeignKey(b => b.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<InventoryBalance>(entity =>
+        {
+            entity.Property(b => b.Quantity).HasPrecision(18, 3);
+            entity.Property(b => b.ReservedQuantity).HasPrecision(18, 3);
+            entity.HasIndex(b => new { b.WarehouseId, b.ProductId, b.StockBatchId }).IsUnique();
+            entity.HasOne(b => b.Warehouse).WithMany()
+                .HasForeignKey(b => b.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(b => b.Product).WithMany()
+                .HasForeignKey(b => b.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(b => b.StockBatch).WithMany()
+                .HasForeignKey(b => b.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ProductUnitConversion>(entity =>
+        {
+            entity.Property(c => c.UnitName).HasMaxLength(30).IsRequired();
+            entity.Property(c => c.FactorToBase).HasPrecision(18, 6);
+            entity.HasIndex(c => new { c.ProductId, c.UnitName }).IsUnique();
+            entity.HasOne(c => c.Product).WithMany()
+                .HasForeignKey(c => c.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -39,19 +131,90 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
         {
             entity.HasKey(m => m.Id);
             entity.Property(m => m.Type).HasMaxLength(20).IsRequired();
+            entity.Property(m => m.MovementType).HasMaxLength(30).IsRequired()
+                .HasDefaultValue(MovementTypes.AdjustmentIn);
             entity.Property(m => m.Quantity).HasPrecision(18, 3);
             entity.Property(m => m.BalanceAfter).HasPrecision(18, 3);
             entity.Property(m => m.Description).HasMaxLength(500);
+            entity.Property(m => m.ReferenceType).HasMaxLength(50);
+            entity.Property(m => m.OriginalQuantity).HasPrecision(18, 3);
+            entity.Property(m => m.OriginalUnit).HasMaxLength(30);
             entity.Property(m => m.IdempotencyKey).HasMaxLength(100);
             entity.HasOne(m => m.Product).WithMany()
                 .HasForeignKey(m => m.ProductId)
                 // تاریخچه گردش انبار با حذف کالا از بین نمی‌رود.
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(m => m.Warehouse).WithMany()
+                .HasForeignKey(m => m.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(m => m.StockBatch).WithMany()
+                .HasForeignKey(m => m.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(m => new { m.ProductId, m.CreatedAt });
+            entity.HasIndex(m => new { m.WarehouseId, m.ProductId, m.StockBatchId });
             // هر کلید Idempotency فقط یک بار ثبت می‌شود؛ ردیف‌های بدون کلید آزادند.
             entity.HasIndex(m => m.IdempotencyKey)
                 .IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+        });
+
+        modelBuilder.Entity<StockReservation>(entity =>
+        {
+            entity.Property(r => r.ReferenceType).HasMaxLength(50);
+            entity.Property(r => r.Status).HasMaxLength(20).IsRequired();
+            entity.Property(r => r.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(r => r.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasOne(r => r.Warehouse).WithMany()
+                .HasForeignKey(r => r.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(r => r.Allocations).WithOne(a => a.StockReservation)
+                .HasForeignKey(a => a.StockReservationId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ReservationAllocation>(entity =>
+        {
+            entity.Property(a => a.Quantity).HasPrecision(18, 3);
+            entity.Property(a => a.ConsumedQuantity).HasPrecision(18, 3);
+            entity.Property(a => a.ReleasedQuantity).HasPrecision(18, 3);
+            entity.HasOne(a => a.Product).WithMany()
+                .HasForeignKey(a => a.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(a => a.StockBatch).WithMany()
+                .HasForeignKey(a => a.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockTransfer>(entity =>
+        {
+            entity.Property(t => t.Status).HasMaxLength(20).IsRequired();
+            entity.Property(t => t.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(t => t.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasOne(t => t.FromWarehouse).WithMany()
+                .HasForeignKey(t => t.FromWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(t => t.ToWarehouse).WithMany()
+                .HasForeignKey(t => t.ToWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(t => t.Lines).WithOne(l => l.StockTransfer)
+                .HasForeignKey(l => l.StockTransferId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockTransferLine>(entity =>
+        {
+            entity.Property(l => l.Quantity).HasPrecision(18, 3);
+            entity.Property(l => l.ReceivedQuantity).HasPrecision(18, 3);
+            entity.HasOne(l => l.Product).WithMany()
+                .HasForeignKey(l => l.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.StockBatch).WithMany()
+                .HasForeignKey(l => l.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 }
