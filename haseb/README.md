@@ -575,3 +575,115 @@ Still unverified / remaining, honestly:
 - Next: Phase C (loading/delivery full+partial, final invoice, returns to
   quarantine with credit after inspection, customer payments with
   multi-invoice allocation, real customer balance).
+
+## Customer + order cycle — Phase C (loading, delivery, invoice, returns, receipt)
+
+Phase C completes the order-to-cash cycle on the Phase A/B design
+(`docs/design/customer-order-cycle-fa.md` sections 3, 6 and 7):
+
+- Loading (`POST /api/v1/orders/{id}/load`, full or partial per line in base
+  units): consumes the order's FEFO reservation per batch, writes
+  `SalesIssue` out of the main warehouse and `TransferIn` into the vehicle
+  in-transit warehouse, creates a `LOAD-000001` document with batch lines;
+  unloaded remainder stays explicit and can load later. Expired batches are
+  never loaded (409 + needs-re-reservation; `re-reserve` now also works for
+  the unloaded remainder of a Loaded/PartiallyDelivered order). Cancel after
+  loading is 409 — the correct path is return/completion.
+- Delivery (`POST /api/v1/orders/{id}/deliver`, full or partial): stock
+  leaves the in-transit warehouse per loading batch (`DLV-000001`, receiver
+  recorded), order becomes PartiallyDelivered/Delivered with delivered and
+  remaining quantities per line, and **one final invoice per delivery**
+  (`INV-000001`) is issued in the same transaction — invoice lines snapshot
+  the order line price/discounts/tax, allocated by cumulative delivered
+  share so partial invoices sum exactly to the order total; due date =
+  issue date + customer payment terms; payment status
+  Unpaid/PartiallyPaid/Paid/Overdue is computed from allocations, never
+  stored. Invoices have no delete/edit endpoint.
+- Completion (`POST /api/v1/orders/{id}/complete`): from Delivered directly;
+  from Loaded/PartiallyDelivered only with a reason for cancelling the
+  remainder — the remaining reservation is released and undelivered vehicle
+  stock returns to the main warehouse with transfer movements.
+- Returns (`POST /api/v1/orders/{id}/returns`, `RET-000001`): only from
+  delivered-minus-returned quantity, batch-traced from delivery lines,
+  physical receipt always into the quarantine warehouse (not sellable).
+  Credit is issued **only after inspection approval**
+  (`POST /api/v1/returns/{id}/approve`) and only for the accepted quantity
+  as a credit note (`CN-000001`, cumulative share of the order-line total),
+  auto-applied to the linked invoice first, then oldest open invoices;
+  stock stays in quarantine until the existing release/write-off documents
+  decide it. Fully rejected returns issue no credit.
+- Payments (`POST /api/v1/payments`, `PAY-000001`): amount/method
+  (cash/card/cheque/transfer/other)/date/reference with allocation to one
+  or many invoices (allocation above an invoice's remaining balance is
+  rejected); the unallocated remainder is customer prepayment/credit and is
+  auto-applied to future invoices at issue (manual apply:
+  `POST /api/v1/customers/{id}/apply-credit`). A wrong payment is corrected
+  with a reversal document (`POST /api/v1/payments/{id}/reverse`, reason
+  required), never deleted; reversed payments leave all calculations.
+- Customer balance is now real and always computed from documents:
+  balance = invoices − approved return credits − payments; credit exposure
+  = balance + uninvoiced remainder of confirmed orders, so a delivered
+  amount moves from order exposure to invoice receivable without double
+  counting. Confirm also requires manager approval when the customer has an
+  overdue unpaid invoice. `GET /api/v1/customers/{id}/statement` returns
+  balance, available credit, unapplied credit, overdue totals, statement
+  entries with running balance, invoices, payments and returns;
+  `GET /api/v1/reports/overdue-invoices` lists overdue invoices;
+  `GET /api/v1/orders/{id}/documents|timeline` returns the order's
+  loadings/deliveries/invoices/returns and its created→confirmed→reserved→
+  loaded→delivered→invoiced→returned→paid timeline. Per-product tax-rate
+  override (`Product.TaxRatePercent`, 0 = exempt) now snapshots into order
+  lines ahead of `Sales:TaxRatePercent`. All Phase C documents are
+  idempotent by key and final documents are never deleted.
+- Frontend (Persian RTL): order detail gains load/deliver/return/complete
+  actions with per-line quantity prompts, loaded/delivered/returned
+  quantities, order documents and timeline; new «فاکتورها و وصول» page with
+  invoice list (status/search/overdue filters) and detail, payment form
+  with multi-invoice allocation and prepayment preview, payments list with
+  reversal, returns list with inspection approval, and customer statement
+  with balance/available credit/overdue/prepayment and running-balance
+  entries. Confirmations, server errors and idempotency keys throughout.
+- Backend tests added in `CustomerOrderPhaseCTests.cs` (partial
+  load/deliver/invoice/payment/return cycle with exact numbers, overpayment
+  credit applied to the next invoice, allocation-over-remaining rejection,
+  payment reversal, partial completion returning vehicle stock,
+  deliver-before-load and load-cancelled conflicts, overdue blocking new
+  credit orders, tax-exempt product, timeline events).
+- Verified against real PostgreSQL 16.4 (fresh database, all 7 migrations
+  applied; Phase C migration also applied over a Phase B database with an
+  existing customer preserved): 66/66 HTTP checks passed, including order
+  7,524 (10 × 800 list price, 10% line + 5% order discount, 10% tax),
+  partial load 4 from the EARLY batch (main 20/10/10 → 16/6/10 physical/
+  reserved/available, transit 4), load double-submit replay, cancel after
+  load 409, deliver-before-load 409, first invoice 3,009.6 due +30 days
+  with exposure 3,009.6 balance + 4,514.4 uninvoiced = 7,524 (no double
+  count), partial payment 1,000 → remaining 2,009.6, second delivery invoice
+  4,514.4 (invoices sum to 7,524), return 2 to quarantine with no credit
+  before inspection, return excess rejected, inspection accepting 1 of 2 →
+  credit note 752.4 applied to invoice 2 (remaining 3,762), multi-invoice
+  payment 6,000 settling both invoices with 228.4 overpayment credit
+  (balance −228.4, available credit 1,000,228.4) auto-applied to the next
+  880 invoice (remaining 651.6), statement running balance reconciling to
+  651.6, overdue report + overdue blocking a new credit order until manager
+  approval, payment reversal restoring the balance, inactive-customer /
+  credit-limit / discount-ceiling regressions, customer-with-invoices
+  delete 409, invoice delete 405, and ledger reconciliation (receipts 20,
+  sales issues 22 = main + transit, transit-in 11, return-to-quarantine 2,
+  physical total 11 = 20 − 11 delivered + 2 returned). Backend, test
+  project and frontend build.
+
+Still unverified / remaining, honestly:
+
+- `dotnet test` execution still cannot complete in the preparation
+  environment (testhost connection timeout after 90s, tried once for this
+  phase); Phase C behavior above was proven against real PostgreSQL over
+  HTTP instead. The official test run must be confirmed in CI/Codespaces.
+- The CI workflow file is still not on GitHub (GitHub App lacks the
+  `workflows` permission); Docker Compose in the owner's Codespaces is
+  still unverified.
+- Authentication/roles/audit are still not built; manager approvals and
+  return inspection are recorded as flag + reason + approver/inspector name
+  until users exist.
+- The customer + order cycle (Phases A–C) is complete. Next candidates:
+  purchasing/suppliers, distribution/fleet, and accounting integration —
+  each needs its own design step first.

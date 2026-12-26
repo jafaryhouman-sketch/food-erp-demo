@@ -40,8 +40,8 @@ public static class SalesOrderStatuses
         Draft => new[] { Confirmed, Cancelled },
         Confirmed => new[] { Reserved, Cancelled },
         Reserved => new[] { Loaded, Cancelled },
-        Loaded => new[] { PartiallyDelivered, Delivered },
-        PartiallyDelivered => new[] { Delivered, Completed },
+        Loaded => new[] { PartiallyDelivered, Delivered, Completed },
+        PartiallyDelivered => new[] { Loaded, Delivered, Completed },
         Delivered => new[] { Completed },
         _ => Array.Empty<string>()
     };
@@ -92,6 +92,10 @@ public class SalesOrder
     public DateTime? ConfirmedAt { get; set; }
     public DateTime? CancelledAt { get; set; }
     public string? CancelReason { get; set; }
+    // تکمیل عملیاتی (فاز C): تحویل کامل، یا تحویل جزئی با لغو باقی‌مانده با دلیل.
+    public DateTime? CompletedAt { get; set; }
+    public string? CompletionReason { get; set; }
+    public string? CompleteIdempotencyKey { get; set; }
 
     // ضد تکرار ساخت و عملیات؛ تکرار با همان کلید سند قبلی را برمی‌گرداند.
     public string? IdempotencyKey { get; set; }
@@ -130,9 +134,12 @@ public class SalesOrderLine
     public decimal LineTaxAmount { get; set; }
     public decimal LineTotal { get; set; }
 
-    // تحویل جزئی و مرجوعی (فاز C)؛ از حالا در مدل هست تا مهاجرت دوباره لازم نشود.
+    // بارگیری/تحویل جزئی و مرجوعی (فاز C)؛ همه در واحد پایه‌اند.
+    public decimal LoadedQuantity { get; set; }
     public decimal DeliveredQuantity { get; set; }
     public decimal ReturnedQuantity { get; set; }
+    // باقی‌مانده‌ای که هنگام تکمیل سفارش با دلیل لغو شد تا ردیف تعیین‌تکلیف شود.
+    public decimal RemainingCancelledQuantity { get; set; }
     public int SortOrder { get; set; }
 
     public SalesOrder? SalesOrder { get; set; }

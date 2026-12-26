@@ -17,6 +17,9 @@ public class Product
     public bool TrackExpiry { get; set; } = true;
     // عمر مفید پیش‌فرض برای پیشنهاد تاریخ انقضا هنگام رسید (فاز ۲).
     public int? ShelfLifeDays { get; set; }
+    // نرخ مالیات اختصاصی کالا (درصد)؛ خالی یعنی نرخ تنظیمات Sales:TaxRatePercent.
+    // کالای معاف با صفر مشخص می‌شود (سند طراحی بخش ۵، فاز C).
+    public decimal? TaxRatePercent { get; set; }
 
     [NotMapped]
     public string BaseUnit => Unit;

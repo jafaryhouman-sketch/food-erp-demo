@@ -110,16 +110,72 @@ public static class OrderService
             new object[] { ns, key }, ct);
     }
 
-    // مواجهه‌ی اعتباری: جمع سفارش‌های تأییدشده‌ی هنوز فاکتورنشده‌ی مشتری
-    // (بدون خود سفارش در حال تأیید). مانده‌ی بدهی فاکتورها در فاز C اضافه می‌شود.
-    public static async Task<decimal> ConfirmedExposureAsync(
+    // مواجهه‌ی فاکتورنشده (فاز C): از هر سفارش تأییدشده فقط بخش هنوز
+    // فاکتورنشده حساب می‌شود تا با صدور فاکتور تحویل، همان مبلغ از مواجهه‌ی
+    // سفارش به مانده‌ی فاکتور منتقل شود و دوبار شمرده نشود. سفارش تکمیل‌شده
+    // باقی‌مانده‌ی فاکتورنشده ندارد (لغو باقی‌مانده با سند تکمیل است).
+    public static async Task<decimal> UninvoicedExposureAsync(
+        HasebDbContext db, int customerId, int? exceptOrderId = null,
+        CancellationToken ct = default)
+    {
+        var orders = await db.SalesOrders.AsNoTracking()
+            .Where(o => o.CustomerId == customerId
+                && o.Status != SalesOrderStatuses.Draft
+                && o.Status != SalesOrderStatuses.Cancelled
+                && o.Status != SalesOrderStatuses.Completed
+                && (exceptOrderId == null || o.Id != exceptOrderId))
+            .Select(o => new { o.Id, o.GrandTotal })
+            .ToListAsync(ct);
+        if (orders.Count == 0)
+            return 0m;
+        var invoiced = await db.SalesInvoices.AsNoTracking()
+            .Where(i => i.CustomerId == customerId)
+            .GroupBy(i => i.SalesOrderId)
+            .Select(g => new { OrderId = g.Key, Total = g.Sum(i => i.GrandTotal) })
+            .ToDictionaryAsync(g => g.OrderId, g => g.Total, ct);
+        return orders.Sum(o => Math.Max(0m,
+            o.GrandTotal - invoiced.GetValueOrDefault(o.Id)));
+    }
+
+    public static Task<decimal> ConfirmedExposureAsync(
         HasebDbContext db, int customerId, int? exceptOrderId = null,
         CancellationToken ct = default) =>
-        await db.SalesOrders.AsNoTracking()
-            .Where(o => o.CustomerId == customerId
-                && ExposureStatuses.Contains(o.Status)
-                && (exceptOrderId == null || o.Id != exceptOrderId))
-            .SumAsync(o => (decimal?)o.GrandTotal, ct) ?? 0m;
+        UninvoicedExposureAsync(db, customerId, exceptOrderId, ct);
+
+    // مانده‌ی بدهی مشتری از اسناد مالی: فاکتورها − بستانکاری مرجوعی
+    // تأییدشده − دریافت‌های برگشت‌نخورده (سند طراحی بخش ۷).
+    public static async Task<decimal> ReceivablesAsync(
+        HasebDbContext db, int customerId, CancellationToken ct = default)
+    {
+        var invoices = await db.SalesInvoices.AsNoTracking()
+            .Where(i => i.CustomerId == customerId)
+            .SumAsync(i => (decimal?)i.GrandTotal, ct) ?? 0m;
+        var credits = await db.SalesReturns.AsNoTracking()
+            .Where(r => r.CustomerId == customerId
+                && r.Status == SalesReturnStatuses.Approved)
+            .SumAsync(r => (decimal?)r.CreditAmount, ct) ?? 0m;
+        var payments = await db.CustomerPayments.AsNoTracking()
+            .Where(p => p.CustomerId == customerId && !p.IsReversed)
+            .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
+        return invoices - credits - payments;
+    }
+
+    // فاکتور سررسیدگذشته‌ی تسویه‌نشده (سند طراحی بخش ۴): سفارش اعتباری
+    // تازه برای چنین مشتری‌ای تأیید مدیر می‌خواهد.
+    public static async Task<bool> HasOverdueInvoiceAsync(
+        HasebDbContext db, int customerId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var overdueInvoices = await db.SalesInvoices.AsNoTracking()
+            .Where(i => i.CustomerId == customerId && i.DueDate < now)
+            .Select(i => new { i.Id, i.GrandTotal })
+            .ToListAsync(ct);
+        if (overdueInvoices.Count == 0)
+            return false;
+        var ids = overdueInvoices.Select(i => i.Id).ToList();
+        var paid = await FulfillmentService.InvoicePaidAmountsAsync(db, ids, ct);
+        return overdueInvoices.Any(i => i.GrandTotal - paid[i.Id] > 0);
+    }
 
     // ---- ساخت و ویرایش پیش‌نویس ----
 
@@ -221,7 +277,8 @@ public static class OrderService
                 PriceListId = priceListId,
                 IsPriceOverridden = overridden,
                 DiscountPercent = item.DiscountPercent,
-                TaxRatePercent = settings.TaxRatePercent,
+                // نرخ مالیات اختصاصی کالا (معاف = صفر) بر نرخ تنظیمات مقدم است.
+                TaxRatePercent = product.TaxRatePercent ?? settings.TaxRatePercent,
                 LineSubtotal = lineSubtotal,
                 LineDiscountAmount = lineDiscount,
                 SortOrder = sort++
@@ -360,10 +417,15 @@ public static class OrderService
         HasebDbContext db, SalesOrder order, SalesSettings settings,
         string reservationKey, CancellationToken ct)
     {
+        // فقط باقی‌مانده‌ی بارگیری‌نشده رزرو می‌شود تا رزرو مجدد پس از
+        // بارگیری جزئی/انقضا، مقدار تحویل‌شده را دوباره نگیرد.
         var items = order.Lines
             .GroupBy(l => l.ProductId)
             .Select(g => new ReservationItemRequest(
-                g.Key, g.Sum(l => l.BaseQuantity), null))
+                g.Key,
+                g.Sum(l => l.BaseQuantity - l.LoadedQuantity
+                    - l.RemainingCancelledQuantity), null))
+            .Where(i => i.Quantity > 0)
             .ToList();
         return await ReservationService.CreateAsync(db, new CreateReservationRequest(
             order.WarehouseId, "Order", order.Id, items, reservationKey,
@@ -411,7 +473,8 @@ public static class OrderService
                 $"سفارش {order.OrderNumber} لغو شده است و رزرو آن آزاد شد.", order);
         }
         order.ReservationId = reservation.Reservation!.Id;
-        order.Status = SalesOrderStatuses.Reserved;
+        if (order.Status == SalesOrderStatuses.Confirmed)
+            order.Status = SalesOrderStatuses.Reserved;
         order.NeedsReReservation = false;
         order.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
@@ -432,7 +495,9 @@ public static class OrderService
         // رزرو نصفه ساخته نشده است (سرویس رزرو کل درخواست را رد می‌کند).
         db.ChangeTracker.Clear();
         var fresh = await LoadOrderAsync(db, order.Id, ct);
-        if (fresh is not null && fresh.Status == SalesOrderStatuses.Confirmed)
+        if (fresh is not null && fresh.Status is SalesOrderStatuses.Confirmed
+                or SalesOrderStatuses.Loaded
+                or SalesOrderStatuses.PartiallyDelivered)
         {
             fresh.NeedsReReservation = true;
             fresh.UpdatedAt = DateTime.UtcNow;
@@ -446,7 +511,7 @@ public static class OrderService
             : "";
         return new OrderResult(OrderResultStatus.Conflict, fresh,
             (reservation.Error ?? "رزرو موجودی انجام نشد.") + detail
-            + " سفارش در وضعیت «تأییدشده (بدون رزرو)» ماند و پس از تأمین موجودی با «رزرو مجدد» کامل می‌شود.",
+            + " پس از تأمین موجودی با «رزرو مجدد» کامل می‌شود.",
             shortages);
     }
 
@@ -509,8 +574,13 @@ public static class OrderService
                     $"مشتری «{customer.Name}» غیرفعال است و سفارش او تأیید نمی‌شود؛ اول مشتری را فعال کنید.",
                     order);
 
-            var exposure = await ConfirmedExposureAsync(db, customer.Id, id, ct);
-            var creditExceeded = exposure + order.GrandTotal > customer.CreditLimit;
+            // مواجهه = مانده‌ی بدهی فاکتورها + بخش فاکتورنشده‌ی سفارش‌های
+            // دیگر؛ فاکتور سررسیدگذشته هم تأیید مدیر می‌خواهد (بخش ۴).
+            var exposure = await ReceivablesAsync(db, customer.Id, ct)
+                + await UninvoicedExposureAsync(db, customer.Id, id, ct);
+            var hasOverdue = await HasOverdueInvoiceAsync(db, customer.Id, ct);
+            var creditExceeded = exposure + order.GrandTotal > customer.CreditLimit
+                || hasOverdue;
             var afterLineDiscount = order.Subtotal - order.LineDiscountTotal;
             var orderDiscountPercent = afterLineDiscount > 0
                 ? order.OrderDiscountTotal / afterLineDiscount * 100m : 0m;
@@ -528,7 +598,10 @@ public static class OrderService
             {
                 var reasons = new List<string>();
                 if (!creditApprovalOk)
-                    reasons.Add(customer.CreditLimit == 0
+                    reasons.Add(hasOverdue
+                        && exposure + order.GrandTotal <= customer.CreditLimit
+                        ? "مشتری فاکتور سررسیدگذشته‌ی تسویه‌نشده دارد و سفارش اعتباری تازه تأیید مدیر با دلیل می‌خواهد"
+                        : customer.CreditLimit == 0
                         ? $"سقف اعتبار مشتری صفر است (فروش نقدی) و جمع سفارش {Fmt(order.GrandTotal)} تومان است؛ تأیید مدیر با دلیل لازم است"
                         : $"مواجهه‌ی اعتباری مشتری {Fmt(exposure)} تومان و جمع این سفارش {Fmt(order.GrandTotal)} تومان از سقف اعتبار {Fmt(customer.CreditLimit)} تومان رد می‌شود؛ تأیید مدیر با دلیل لازم است");
                 if (!discountApprovalOk)
@@ -588,8 +661,36 @@ public static class OrderService
         if (order.Status == SalesOrderStatuses.Reserved
             && order.Reservation is { Status: ReservationStatuses.Active })
             return new OrderResult(OrderResultStatus.Replayed, order);
-        if (order.Status != SalesOrderStatuses.Confirmed)
+        if (order.Status is not (SalesOrderStatuses.Confirmed
+                or SalesOrderStatuses.Loaded
+                or SalesOrderStatuses.PartiallyDelivered))
             return Conflict(InvalidTransition(order, "رزرو مجدد"), order);
+        var unloadedRemaining = order.Lines.Sum(l =>
+            l.BaseQuantity - l.LoadedQuantity - l.RemainingCancelledQuantity);
+        if (unloadedRemaining <= 0)
+            return new OrderResult(OrderResultStatus.Replayed, order);
+        // رزرو قبلیِ نیمه‌مصرف‌شده اول آزاد می‌شود تا رزرو تازه کل
+        // باقی‌مانده‌ی بارگیری‌نشده را یکجا و FEFO بگیرد.
+        if (order.ReservationId is not null
+            && order.Reservation is { Status: ReservationStatuses.Active
+                or ReservationStatuses.PartiallyConsumed })
+        {
+            var release = await ReservationService.ReleaseAsync(
+                db, order.ReservationId.Value,
+                new ReservationActionRequest(null, null, null,
+                    $"order-{id}-rereserve-release-{order.ReservationId.Value}"), ct);
+            if (release.Status is ReservationStatus.BadRequest
+                or ReservationStatus.NotFound)
+                return new OrderResult(
+                    release.Status == ReservationStatus.NotFound
+                        ? OrderResultStatus.NotFound : OrderResultStatus.BadRequest,
+                    order, release.Error);
+            db.ChangeTracker.Clear();
+            order = await LoadOrderAsync(db, id, ct);
+            if (order is null)
+                return new OrderResult(OrderResultStatus.NotFound,
+                    Error: "سفارش پیدا نشد.");
+        }
 
         // کلید قطعی بر پایه‌ی آخرین رزرو و زمان ویرایش: دو رزرو مجدد هم‌زمان
         // با یک کلید به یک رزرو می‌رسند و موجودی دوبار گرفته نمی‌شود.
@@ -707,7 +808,10 @@ public static class OrderService
         await ReservationService.ExpireOverdueAsync(db, cancellationToken: ct);
         var orders = await db.SalesOrders
             .Include(o => o.Reservation)
-            .Where(o => o.Status == SalesOrderStatuses.Reserved
+            .Include(o => o.Lines)
+            .Where(o => (o.Status == SalesOrderStatuses.Reserved
+                    || o.Status == SalesOrderStatuses.Loaded
+                    || o.Status == SalesOrderStatuses.PartiallyDelivered)
                 && o.ReservationId != null)
             .ToListAsync(ct);
         var changed = 0;
@@ -715,12 +819,24 @@ public static class OrderService
         {
             if (order.Reservation is null
                 || order.Reservation.Status is ReservationStatuses.Expired
-                    or ReservationStatuses.Released)
+                    or ReservationStatuses.Released
+                    or ReservationStatuses.Consumed)
             {
-                order.Status = SalesOrderStatuses.Confirmed;
-                order.NeedsReReservation = true;
-                order.UpdatedAt = DateTime.UtcNow;
-                changed++;
+                var unloadedRemaining = order.Lines.Sum(l =>
+                    l.BaseQuantity - l.LoadedQuantity
+                    - l.RemainingCancelledQuantity);
+                if (order.Status == SalesOrderStatuses.Reserved
+                    && order.Reservation?.Status != ReservationStatuses.Consumed)
+                    order.Status = SalesOrderStatuses.Confirmed;
+                var needs = unloadedRemaining > 0
+                    && order.Status != SalesOrderStatuses.Delivered;
+                if (needs != order.NeedsReReservation
+                    || order.Status == SalesOrderStatuses.Confirmed)
+                {
+                    order.NeedsReReservation = needs;
+                    order.UpdatedAt = DateTime.UtcNow;
+                    changed++;
+                }
             }
         }
         if (changed > 0)

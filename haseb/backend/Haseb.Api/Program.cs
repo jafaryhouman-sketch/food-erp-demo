@@ -79,7 +79,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" }));
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory", "customers", "price-lists", "orders" } }));
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments" } }));
 
 // کالاها
 app.MapGet("/api/v1/products", async (HasebDbContext db) =>
@@ -103,7 +103,7 @@ app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
 static object ProductBody(Product p, List<ProductUnitConversion> conversions) => new
 {
     p.Id, p.Code, p.Name, p.Category, p.Unit, baseUnit = p.Unit, p.Price, p.IsActive,
-    p.TrackBatch, p.TrackExpiry, p.ShelfLifeDays,
+    p.TrackBatch, p.TrackExpiry, p.ShelfLifeDays, p.TaxRatePercent,
     unitConversions = conversions.Select(c => new
     {
         c.Id, c.UnitName, c.FactorToBase, c.IsDefaultForPurchase, c.IsDefaultForSale
@@ -118,6 +118,8 @@ static string? ValidateProductInput(ProductInput input)
         return "کد، نام، گروه، واحد یا قیمت کالا معتبر نیست؛ طول فیلدها را بررسی کنید.";
     if (input.ShelfLifeDays is < 0)
         return "عمر مفید کالا نمی‌تواند منفی باشد.";
+    if (input.TaxRatePercent is < 0 or > 100)
+        return "نرخ مالیات اختصاصی کالا باید بین ۰ تا ۱۰۰ درصد باشد.";
     if (input.UnitConversions is not null)
     {
         var baseUnit = string.IsNullOrWhiteSpace(input.Unit) ? "عدد" : input.Unit.Trim();
@@ -176,7 +178,8 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
         IsActive = input.IsActive,
         TrackBatch = input.TrackBatch,
         TrackExpiry = input.TrackBatch && input.TrackExpiry,
-        ShelfLifeDays = input.ShelfLifeDays
+        ShelfLifeDays = input.ShelfLifeDays,
+        TaxRatePercent = input.TaxRatePercent
     };
 
     db.Products.Add(product);
@@ -209,6 +212,7 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
     product.TrackBatch = input.TrackBatch;
     product.TrackExpiry = input.TrackBatch && input.TrackExpiry;
     product.ShelfLifeDays = input.ShelfLifeDays;
+    product.TaxRatePercent = input.TaxRatePercent;
     await ReplaceUnitConversionsAsync(db, product, input.UnitConversions);
     await db.SaveChangesAsync();
     var conversions = await db.ProductUnitConversions.AsNoTracking()
@@ -1289,6 +1293,7 @@ static object OrderBody(SalesOrder o) => new
         ? null : ReservationService.StatusLabel(o.Reservation.Status),
     reservationExpiresAt = o.Reservation?.ExpiresAt,
     o.CreatedAt, o.UpdatedAt, o.ConfirmedAt, o.CancelledAt, o.CancelReason,
+    o.CompletedAt, o.CompletionReason,
     lines = o.Lines.OrderBy(l => l.SortOrder).ThenBy(l => l.Id).Select(l => new
     {
         l.Id, l.ProductId,
@@ -1302,7 +1307,12 @@ static object OrderBody(SalesOrder o) => new
         l.DiscountPercent, l.TaxRatePercent,
         l.LineSubtotal, l.LineDiscountAmount, l.OrderDiscountAllocated,
         l.LineTaxAmount, l.LineTotal,
-        l.DeliveredQuantity, l.ReturnedQuantity
+        l.LoadedQuantity, l.DeliveredQuantity, l.ReturnedQuantity,
+        l.RemainingCancelledQuantity,
+        remainingToLoadQuantity = l.BaseQuantity - l.LoadedQuantity
+            - l.RemainingCancelledQuantity,
+        loadedUndeliveredQuantity = l.LoadedQuantity - l.DeliveredQuantity,
+        returnableQuantity = l.DeliveredQuantity - l.ReturnedQuantity
     })
 };
 
@@ -1452,11 +1462,504 @@ app.MapPost("/api/v1/orders/{id:int}/re-reserve", async (
         : OrderError(result);
 });
 
+// بارگیری، تحویل، فاکتور، مرجوعی و وصول (فاز C چرخه‌ی مشتری و سفارش):
+// سند طراحی docs/design/customer-order-cycle-fa.md بخش‌های ۳، ۶ و ۷.
+// سند نهایی حذف نمی‌شود؛ برای فاکتور و دریافت endpoint حذف وجود ندارد.
+static object LoadingBody(SalesLoading l) => new
+{
+    l.Id, l.LoadingNumber, l.SalesOrderId,
+    orderNumber = l.SalesOrder?.OrderNumber,
+    l.FromWarehouseId, fromWarehouseName = l.FromWarehouse?.Name,
+    l.TransitWarehouseId, transitWarehouseName = l.TransitWarehouse?.Name,
+    l.Notes, l.CreatedAt,
+    lines = l.Lines.OrderBy(x => x.Id).Select(x => new
+    {
+        x.Id, x.SalesOrderLineId, x.ProductId,
+        productCode = x.Product?.Code, productName = x.Product?.Name,
+        baseUnit = x.Product?.Unit,
+        x.StockBatchId, batchCode = x.StockBatch?.BatchCode,
+        expiryDate = x.StockBatch?.ExpiryDate,
+        x.Quantity, x.DeliveredQuantity, x.ReturnedToWarehouseQuantity,
+        onVehicleQuantity = x.Quantity - x.DeliveredQuantity
+            - x.ReturnedToWarehouseQuantity
+    })
+};
+
+static object DeliveryBody(SalesDelivery d) => new
+{
+    d.Id, d.DeliveryNumber, d.SalesOrderId,
+    orderNumber = d.SalesOrder?.OrderNumber,
+    d.CustomerId, customerCode = d.Customer?.Code,
+    customerName = d.Customer?.Name,
+    d.ReceiverName, d.Notes, d.DeliveredAt,
+    invoiceId = d.Invoice?.Id, invoiceNumber = d.Invoice?.InvoiceNumber,
+    lines = d.Lines.OrderBy(x => x.Id).Select(x => new
+    {
+        x.Id, x.SalesOrderLineId, x.SalesLoadingLineId, x.ProductId,
+        productCode = x.Product?.Code, productName = x.Product?.Name,
+        baseUnit = x.Product?.Unit,
+        x.StockBatchId, batchCode = x.StockBatch?.BatchCode,
+        expiryDate = x.StockBatch?.ExpiryDate, x.Quantity
+    })
+};
+
+static object InvoiceBody(InvoiceSummary s) => new
+{
+    s.Invoice.Id, s.Invoice.InvoiceNumber,
+    s.Invoice.CustomerId, customerCode = s.Invoice.Customer?.Code,
+    customerName = s.Invoice.Customer?.Name,
+    s.Invoice.SalesOrderId, orderNumber = s.Invoice.SalesOrder?.OrderNumber,
+    s.Invoice.SalesDeliveryId,
+    deliveryNumber = s.Invoice.SalesDelivery?.DeliveryNumber,
+    s.Invoice.IssuedAt, s.Invoice.DueDate, s.Invoice.PaymentTermsDays,
+    s.Invoice.Subtotal, s.Invoice.LineDiscountTotal,
+    s.Invoice.OrderDiscountTotal,
+    discountTotal = s.Invoice.LineDiscountTotal + s.Invoice.OrderDiscountTotal,
+    s.Invoice.TaxTotal, s.Invoice.GrandTotal,
+    amountPaid = s.AmountPaid, amountRemaining = s.AmountRemaining,
+    status = s.Status, statusLabel = s.StatusLabel,
+    lines = s.Invoice.Lines.OrderBy(x => x.Id).Select(x => new
+    {
+        x.Id, x.SalesOrderLineId, x.ProductId,
+        productCode = x.Product?.Code, productName = x.Product?.Name,
+        baseUnit = x.Product?.Unit,
+        x.Quantity, x.UnitPrice, x.DiscountPercent, x.TaxRatePercent,
+        x.LineSubtotal, x.LineDiscountAmount, x.OrderDiscountAllocated,
+        x.LineTaxAmount, x.LineTotal
+    })
+};
+
+static object ReturnBody(SalesReturn r) => new
+{
+    r.Id, r.ReturnNumber, r.CustomerId,
+    customerCode = r.Customer?.Code, customerName = r.Customer?.Name,
+    r.SalesOrderId, orderNumber = r.SalesOrder?.OrderNumber,
+    r.SalesInvoiceId, invoiceNumber = r.SalesInvoice?.InvoiceNumber,
+    r.QuarantineWarehouseId,
+    quarantineWarehouseName = r.QuarantineWarehouse?.Name,
+    r.Status, statusLabel = SalesReturnStatuses.Label(r.Status),
+    r.Reason, r.Notes, r.CreatedAt,
+    r.CreditNoteNumber, r.CreditAmount,
+    r.InspectedAt, r.InspectedBy, r.InspectionNotes,
+    lines = r.Lines.OrderBy(x => x.Id).Select(x => new
+    {
+        x.Id, x.SalesOrderLineId, x.ProductId,
+        productCode = x.Product?.Code, productName = x.Product?.Name,
+        baseUnit = x.Product?.Unit,
+        x.StockBatchId, batchCode = x.StockBatch?.BatchCode,
+        expiryDate = x.StockBatch?.ExpiryDate,
+        x.Quantity, x.AcceptedQuantity, x.UnitPrice, x.CreditAmount
+    })
+};
+
+static object PaymentBody(CustomerPayment p) => new
+{
+    p.Id, p.PaymentNumber, p.CustomerId,
+    customerCode = p.Customer?.Code, customerName = p.Customer?.Name,
+    p.Amount, p.Method, methodLabel = PaymentMethods.Label(p.Method),
+    p.PaymentDate, p.Reference, p.Notes, p.CreatedAt,
+    p.IsReversed, p.ReversedAt, p.ReversalReason,
+    allocatedAmount = p.Allocations.Sum(a => a.Amount),
+    unallocatedAmount = p.IsReversed
+        ? 0m : p.Amount - p.Allocations.Sum(a => a.Amount),
+    allocations = p.Allocations.OrderBy(a => a.Id).Select(a => new
+    {
+        a.Id, a.SalesInvoiceId,
+        invoiceNumber = a.SalesInvoice?.InvoiceNumber, a.Amount
+    })
+};
+
+static IResult FulfillmentError(FulfillmentResult result)
+{
+    var body = new
+    {
+        error = result.Error,
+        order = result.Order is null ? null : OrderBody(result.Order)
+    };
+    return result.Status switch
+    {
+        FulfillmentStatus.NotFound => Results.NotFound(body),
+        FulfillmentStatus.Conflict => Results.Conflict(body),
+        _ => Results.BadRequest(body)
+    };
+}
+
+static bool IsFulfillmentError(FulfillmentResult result) =>
+    result.Status is FulfillmentStatus.BadRequest
+        or FulfillmentStatus.NotFound or FulfillmentStatus.Conflict;
+
+app.MapPost("/api/v1/orders/{id:int}/load", async (
+    int id, LoadOrderInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new LoadOrderInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.LoadOrderAsync(db, id,
+        new LoadOrderRequest(
+            input.Lines?.Select(l => new FulfillmentLineRequest(
+                l.OrderLineId, l.Quantity)).ToList(),
+            input.Notes, key));
+    if (IsFulfillmentError(result))
+        return FulfillmentError(result);
+    return Results.Ok(new
+    {
+        order = OrderBody(result.Order!),
+        loading = LoadingBody(result.Loading!)
+    });
+});
+
+app.MapPost("/api/v1/orders/{id:int}/deliver", async (
+    int id, DeliverOrderInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new DeliverOrderInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.DeliverOrderAsync(db, id,
+        new DeliverOrderRequest(
+            input.Lines?.Select(l => new FulfillmentLineRequest(
+                l.OrderLineId, l.Quantity)).ToList(),
+            input.ReceiverName, input.Notes, key));
+    if (IsFulfillmentError(result))
+        return FulfillmentError(result);
+    var summary = await FulfillmentService.SummarizeInvoiceAsync(
+        db, result.Invoice!);
+    return Results.Ok(new
+    {
+        order = OrderBody(result.Order!),
+        delivery = DeliveryBody(result.Delivery!),
+        invoice = InvoiceBody(summary)
+    });
+});
+
+app.MapPost("/api/v1/orders/{id:int}/complete", async (
+    int id, CompleteOrderInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new CompleteOrderInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.CompleteOrderAsync(db, id,
+        new CompleteOrderRequest(input.Reason, key));
+    return IsFulfillmentError(result)
+        ? FulfillmentError(result)
+        : Results.Ok(OrderBody(result.Order!));
+});
+
+app.MapPost("/api/v1/orders/{id:int}/returns", async (
+    int id, CreateReturnInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new CreateReturnInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.CreateReturnAsync(db, id,
+        new CreateReturnRequest(
+            input.Lines?.Select(l => new FulfillmentLineRequest(
+                l.OrderLineId, l.Quantity)).ToList(),
+            input.InvoiceId, input.Reason, input.Notes, key));
+    if (IsFulfillmentError(result))
+        return FulfillmentError(result);
+    return Results.Ok(new
+    {
+        order = OrderBody(result.Order!),
+        salesReturn = ReturnBody(result.Return!)
+    });
+});
+
+app.MapGet("/api/v1/orders/{id:int}/timeline", async (int id, HasebDbContext db) =>
+{
+    await OrderService.SyncExpiredOrderReservationsAsync(db);
+    var order = await OrderService.LoadOrderAsync(db, id);
+    if (order is null)
+        return Results.NotFound(new { error = "سفارش پیدا نشد." });
+    var events = await FulfillmentService.TimelineAsync(db, order);
+    return Results.Ok(new { orderId = id, orderNumber = order.OrderNumber, events });
+});
+
+app.MapGet("/api/v1/orders/{id:int}/documents", async (int id, HasebDbContext db) =>
+{
+    var order = await OrderService.LoadOrderAsync(db, id);
+    if (order is null)
+        return Results.NotFound(new { error = "سفارش پیدا نشد." });
+    var loadings = await db.SalesLoadings.AsNoTracking()
+        .Include(l => l.SalesOrder).Include(l => l.FromWarehouse)
+        .Include(l => l.TransitWarehouse)
+        .Include(l => l.Lines).ThenInclude(x => x.Product)
+        .Include(l => l.Lines).ThenInclude(x => x.StockBatch)
+        .Where(l => l.SalesOrderId == id).OrderBy(l => l.Id).ToListAsync();
+    var deliveries = await db.SalesDeliveries.AsNoTracking()
+        .Include(d => d.SalesOrder).Include(d => d.Customer).Include(d => d.Invoice)
+        .Include(d => d.Lines).ThenInclude(x => x.Product)
+        .Include(d => d.Lines).ThenInclude(x => x.StockBatch)
+        .Where(d => d.SalesOrderId == id).OrderBy(d => d.Id).ToListAsync();
+    var invoices = await db.SalesInvoices.AsNoTracking()
+        .Include(i => i.Customer).Include(i => i.SalesOrder)
+        .Include(i => i.SalesDelivery)
+        .Include(i => i.Lines).ThenInclude(x => x.Product)
+        .Where(i => i.SalesOrderId == id).OrderBy(i => i.Id).ToListAsync();
+    var summaries = await FulfillmentService.SummarizeInvoicesAsync(db, invoices);
+    var returns = await db.SalesReturns.AsNoTracking()
+        .Include(r => r.Customer).Include(r => r.SalesOrder)
+        .Include(r => r.SalesInvoice).Include(r => r.QuarantineWarehouse)
+        .Include(r => r.Lines).ThenInclude(x => x.Product)
+        .Include(r => r.Lines).ThenInclude(x => x.StockBatch)
+        .Where(r => r.SalesOrderId == id).OrderBy(r => r.Id).ToListAsync();
+    return Results.Ok(new
+    {
+        order = OrderBody(order),
+        loadings = loadings.Select(LoadingBody),
+        deliveries = deliveries.Select(DeliveryBody),
+        invoices = summaries.Select(InvoiceBody),
+        returns = returns.Select(ReturnBody)
+    });
+});
+
+app.MapGet("/api/v1/invoices", async (
+    int? customerId, int? orderId, string? status, string? search,
+    bool? overdueOnly, int? page, int? pageSize, HasebDbContext db) =>
+{
+    var query = db.SalesInvoices.AsNoTracking()
+        .Include(i => i.Customer).Include(i => i.SalesOrder)
+        .Include(i => i.SalesDelivery)
+        .Include(i => i.Lines).ThenInclude(x => x.Product)
+        .AsQueryable();
+    if (customerId is not null)
+        query = query.Where(i => i.CustomerId == customerId);
+    if (orderId is not null)
+        query = query.Where(i => i.SalesOrderId == orderId);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(i => i.InvoiceNumber.Contains(term)
+            || i.Customer!.Code.Contains(term) || i.Customer.Name.Contains(term)
+            || i.SalesOrder!.OrderNumber.Contains(term));
+    }
+    var invoices = await query.OrderByDescending(i => i.Id).ToListAsync();
+    var summaries = await FulfillmentService.SummarizeInvoicesAsync(db, invoices);
+    if (overdueOnly == true)
+        summaries = summaries
+            .Where(s => s.Status == InvoiceStatuses.Overdue).ToList();
+    if (!string.IsNullOrWhiteSpace(status))
+        summaries = summaries
+            .Where(s => s.Status == status.Trim()).ToList();
+    var total = summaries.Count;
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    return Results.Ok(new
+    {
+        items = summaries.Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize).Select(InvoiceBody),
+        total, page = safePage, pageSize = safePageSize,
+        overdueTotal = summaries
+            .Where(s => s.Status == InvoiceStatuses.Overdue)
+            .Sum(s => s.AmountRemaining),
+        overdueCount = summaries.Count(s => s.Status == InvoiceStatuses.Overdue),
+        openTotal = summaries.Sum(s => s.AmountRemaining)
+    });
+});
+
+app.MapGet("/api/v1/invoices/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var invoice = await FulfillmentService.LoadInvoiceAsync(db, id);
+    if (invoice is null)
+        return Results.NotFound(new { error = "فاکتور پیدا نشد." });
+    var summary = await FulfillmentService.SummarizeInvoiceAsync(db, invoice);
+    var allocations = await db.PaymentAllocations.AsNoTracking()
+        .Include(a => a.CustomerPayment)
+        .Where(a => a.SalesInvoiceId == id).OrderBy(a => a.Id).ToListAsync();
+    var creditApplications = await db.CustomerCreditApplications.AsNoTracking()
+        .Where(a => a.SalesInvoiceId == id).OrderBy(a => a.Id).ToListAsync();
+    return Results.Ok(new
+    {
+        invoice = InvoiceBody(summary),
+        paymentAllocations = allocations.Select(a => new
+        {
+            a.Id, a.CustomerPaymentId,
+            paymentNumber = a.CustomerPayment?.PaymentNumber,
+            a.Amount, isReversed = a.CustomerPayment?.IsReversed ?? false,
+            paymentDate = a.CustomerPayment?.PaymentDate
+        }),
+        creditApplications = creditApplications.Select(a => new
+        {
+            a.Id, a.SourceType, a.SourceId, a.Amount, a.CreatedAt
+        })
+    });
+});
+
+app.MapGet("/api/v1/returns", async (
+    int? customerId, int? orderId, string? status, HasebDbContext db) =>
+{
+    var query = db.SalesReturns.AsNoTracking()
+        .Include(r => r.Customer).Include(r => r.SalesOrder)
+        .Include(r => r.SalesInvoice).Include(r => r.QuarantineWarehouse)
+        .Include(r => r.Lines).ThenInclude(x => x.Product)
+        .Include(r => r.Lines).ThenInclude(x => x.StockBatch)
+        .AsQueryable();
+    if (customerId is not null)
+        query = query.Where(r => r.CustomerId == customerId);
+    if (orderId is not null)
+        query = query.Where(r => r.SalesOrderId == orderId);
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(r => r.Status == status.Trim());
+    var returns = await query.OrderByDescending(r => r.Id).ToListAsync();
+    return Results.Ok(new { items = returns.Select(ReturnBody), total = returns.Count });
+});
+
+app.MapGet("/api/v1/returns/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var salesReturn = await FulfillmentService.LoadReturnAsync(db, id);
+    return salesReturn is null
+        ? Results.NotFound(new { error = "سند مرجوعی پیدا نشد." })
+        : Results.Ok(ReturnBody(salesReturn));
+});
+
+app.MapPost("/api/v1/returns/{id:int}/approve", async (
+    int id, ApproveReturnInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new ApproveReturnInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.ApproveReturnAsync(db, id,
+        new ApproveReturnRequest(
+            input.Lines?.Select(l => new ApproveReturnLineRequest(
+                l.ReturnLineId, l.AcceptedQuantity)).ToList(),
+            input.InspectedBy, input.Notes, key));
+    if (IsFulfillmentError(result))
+        return FulfillmentError(result);
+    return Results.Ok(new
+    {
+        order = OrderBody(result.Order!),
+        salesReturn = ReturnBody(result.Return!)
+    });
+});
+
+app.MapGet("/api/v1/payments", async (
+    int? customerId, bool? includeReversed, HasebDbContext db) =>
+{
+    var query = db.CustomerPayments.AsNoTracking()
+        .Include(p => p.Customer)
+        .Include(p => p.Allocations).ThenInclude(a => a.SalesInvoice)
+        .AsQueryable();
+    if (customerId is not null)
+        query = query.Where(p => p.CustomerId == customerId);
+    if (includeReversed != true)
+        query = query.Where(p => !p.IsReversed);
+    var payments = await query.OrderByDescending(p => p.Id).ToListAsync();
+    return Results.Ok(new
+    {
+        items = payments.Select(PaymentBody), total = payments.Count
+    });
+});
+
+app.MapGet("/api/v1/payments/{id:int}", async (int id, HasebDbContext db) =>
+{
+    var payment = await FulfillmentService.LoadPaymentAsync(db, id);
+    return payment is null
+        ? Results.NotFound(new { error = "سند دریافت پیدا نشد." })
+        : Results.Ok(PaymentBody(payment));
+});
+
+app.MapPost("/api/v1/payments", async (
+    CreatePaymentInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.CreatePaymentAsync(db,
+        new CreatePaymentRequest(input.CustomerId, input.Amount, input.Method,
+            input.PaymentDate, input.Reference, input.Notes,
+            input.Allocations?.Select(a => new PaymentAllocationRequest(
+                a.InvoiceId, a.Amount)).ToList(), key));
+    if (IsFulfillmentError(result))
+        return FulfillmentError(result);
+    return result.Status == FulfillmentStatus.Replayed
+        ? Results.Ok(PaymentBody(result.Payment!))
+        : Results.Created($"/api/v1/payments/{result.Payment!.Id}",
+            PaymentBody(result.Payment));
+});
+
+app.MapPost("/api/v1/payments/{id:int}/reverse", async (
+    int id, ReversePaymentInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new ReversePaymentInput();
+    var key = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await FulfillmentService.ReversePaymentAsync(db, id,
+        new ReversePaymentRequest(input.Reason, key));
+    return IsFulfillmentError(result)
+        ? FulfillmentError(result)
+        : Results.Ok(PaymentBody(result.Payment!));
+});
+
+app.MapPost("/api/v1/customers/{id:int}/apply-credit", async (
+    int id, ApplyCreditInput input, HasebDbContext db) =>
+{
+    var result = await FulfillmentService.ApplyCreditAsync(db, id,
+        new ApplyCreditRequest(input.InvoiceId, input.Amount,
+            input.IdempotencyKey));
+    if (IsFulfillmentError(result))
+        return FulfillmentError(result);
+    var summary = await FulfillmentService.SummarizeInvoiceAsync(
+        db, result.Invoice!);
+    return Results.Ok(InvoiceBody(summary));
+});
+
+app.MapGet("/api/v1/customers/{id:int}/statement", async (
+    int id, HasebDbContext db) =>
+{
+    var balance = await CustomerService.GetBalanceAsync(db, id);
+    if (balance is null)
+        return Results.NotFound(new { error = "مشتری پیدا نشد." });
+    var entries = await FulfillmentService.StatementAsync(db, id);
+    var invoices = await db.SalesInvoices.AsNoTracking()
+        .Include(i => i.Customer).Include(i => i.SalesOrder)
+        .Include(i => i.SalesDelivery)
+        .Include(i => i.Lines).ThenInclude(x => x.Product)
+        .Where(i => i.CustomerId == id).OrderBy(i => i.Id).ToListAsync();
+    var summaries = await FulfillmentService.SummarizeInvoicesAsync(db, invoices);
+    var payments = await db.CustomerPayments.AsNoTracking()
+        .Include(p => p.Customer)
+        .Include(p => p.Allocations).ThenInclude(a => a.SalesInvoice)
+        .Where(p => p.CustomerId == id).OrderBy(p => p.Id).ToListAsync();
+    var returns = await db.SalesReturns.AsNoTracking()
+        .Include(r => r.Customer).Include(r => r.SalesOrder)
+        .Include(r => r.SalesInvoice).Include(r => r.QuarantineWarehouse)
+        .Include(r => r.Lines).ThenInclude(x => x.Product)
+        .Include(r => r.Lines).ThenInclude(x => x.StockBatch)
+        .Where(r => r.CustomerId == id).OrderBy(r => r.Id).ToListAsync();
+    return Results.Ok(new
+    {
+        balance,
+        entries,
+        invoices = summaries.Select(InvoiceBody),
+        payments = payments.Select(PaymentBody),
+        returns = returns.Select(ReturnBody)
+    });
+});
+
+app.MapGet("/api/v1/reports/overdue-invoices", async (HasebDbContext db) =>
+{
+    var invoices = await db.SalesInvoices.AsNoTracking()
+        .Include(i => i.Customer).Include(i => i.SalesOrder)
+        .Include(i => i.SalesDelivery)
+        .Include(i => i.Lines).ThenInclude(x => x.Product)
+        .Where(i => i.DueDate < DateTime.UtcNow)
+        .OrderBy(i => i.DueDate).ToListAsync();
+    var summaries = await FulfillmentService.SummarizeInvoicesAsync(db, invoices);
+    var overdue = summaries
+        .Where(s => s.Status == InvoiceStatuses.Overdue).ToList();
+    return Results.Ok(new
+    {
+        items = overdue.Select(InvoiceBody),
+        total = overdue.Count,
+        overdueTotal = overdue.Sum(s => s.AmountRemaining)
+    });
+});
+
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
     bool TrackBatch = true, bool TrackExpiry = true, int? ShelfLifeDays = null,
-    List<UnitConversionInput>? UnitConversions = null);
+    List<UnitConversionInput>? UnitConversions = null,
+    decimal? TaxRatePercent = null);
 record UnitConversionInput(string UnitName, decimal FactorToBase,
     bool IsDefaultForPurchase = false, bool IsDefaultForSale = false);
 record MinimumStockInput(decimal MinimumQuantity);
@@ -1517,3 +2020,26 @@ record ConfirmOrderInput(bool CreditApproved = false,
     string? IdempotencyKey = null);
 record CancelOrderInput(string? Reason = null, string? IdempotencyKey = null);
 record ReReserveOrderInput(string? IdempotencyKey = null);
+record FulfillmentLineInput(int OrderLineId, decimal Quantity);
+record LoadOrderInput(List<FulfillmentLineInput>? Lines = null,
+    string? Notes = null, string? IdempotencyKey = null);
+record DeliverOrderInput(List<FulfillmentLineInput>? Lines = null,
+    string? ReceiverName = null, string? Notes = null,
+    string? IdempotencyKey = null);
+record CompleteOrderInput(string? Reason = null, string? IdempotencyKey = null);
+record CreateReturnInput(List<FulfillmentLineInput>? Lines = null,
+    int? InvoiceId = null, string? Reason = null, string? Notes = null,
+    string? IdempotencyKey = null);
+record ApproveReturnLineInput(int ReturnLineId, decimal AcceptedQuantity);
+record ApproveReturnInput(List<ApproveReturnLineInput>? Lines = null,
+    string? InspectedBy = null, string? Notes = null,
+    string? IdempotencyKey = null);
+record PaymentAllocationInput(int InvoiceId, decimal Amount);
+record CreatePaymentInput(int CustomerId, decimal Amount,
+    string? Method = null, DateTime? PaymentDate = null,
+    string? Reference = null, string? Notes = null,
+    List<PaymentAllocationInput>? Allocations = null,
+    string? IdempotencyKey = null);
+record ReversePaymentInput(string? Reason = null, string? IdempotencyKey = null);
+record ApplyCreditInput(int InvoiceId, decimal? Amount = null,
+    string? IdempotencyKey = null);
