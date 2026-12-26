@@ -38,6 +38,12 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<CustomerPayment> CustomerPayments => Set<CustomerPayment>();
     public DbSet<PaymentAllocation> PaymentAllocations => Set<PaymentAllocation>();
     public DbSet<CustomerCreditApplication> CustomerCreditApplications => Set<CustomerCreditApplication>();
+    public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<Role> Roles => Set<Role>();
+    public DbSet<Permission> Permissions => Set<Permission>();
+    public DbSet<UserRole> UserRoles => Set<UserRole>();
+    public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -653,6 +659,78 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(a => a.SalesInvoice).WithMany()
                 .HasForeignKey(a => a.SalesInvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // هویت و دسترسی (فاز A احراز هویت؛ سند طراحی auth-roles-audit-fa).
+        modelBuilder.Entity<AppUser>(entity =>
+        {
+            entity.HasKey(u => u.Id);
+            entity.Property(u => u.Username).HasMaxLength(50).IsRequired();
+            entity.Property(u => u.UsernameNormalized).HasMaxLength(50).IsRequired();
+            entity.HasIndex(u => u.UsernameNormalized).IsUnique();
+            entity.Property(u => u.DisplayName).HasMaxLength(200).IsRequired();
+            entity.Property(u => u.PasswordHash).HasMaxLength(500).IsRequired();
+        });
+
+        modelBuilder.Entity<Role>(entity =>
+        {
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Code).HasMaxLength(50).IsRequired();
+            entity.HasIndex(r => r.Code).IsUnique();
+            entity.Property(r => r.NameFa).HasMaxLength(100).IsRequired();
+            entity.Property(r => r.DescriptionFa).HasMaxLength(300);
+            entity.HasData(AuthSeed.Roles);
+        });
+
+        modelBuilder.Entity<Permission>(entity =>
+        {
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.Code).HasMaxLength(80).IsRequired();
+            entity.HasIndex(p => p.Code).IsUnique();
+            entity.Property(p => p.NameFa).HasMaxLength(150).IsRequired();
+            entity.Property(p => p.CategoryFa).HasMaxLength(80).IsRequired();
+            entity.HasData(AuthSeed.Permissions);
+        });
+
+        modelBuilder.Entity<UserRole>(entity =>
+        {
+            entity.HasKey(ur => new { ur.UserId, ur.RoleId });
+            entity.HasOne(ur => ur.User).WithMany()
+                .HasForeignKey(ur => ur.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(ur => ur.Role).WithMany()
+                .HasForeignKey(ur => ur.RoleId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RolePermission>(entity =>
+        {
+            entity.HasKey(rp => new { rp.RoleId, rp.PermissionId });
+            entity.HasOne(rp => rp.Role).WithMany()
+                .HasForeignKey(rp => rp.RoleId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(rp => rp.Permission).WithMany()
+                .HasForeignKey(rp => rp.PermissionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasData(AuthSeed.RolePermissions);
+        });
+
+        modelBuilder.Entity<RefreshToken>(entity =>
+        {
+            entity.HasKey(t => t.Id);
+            entity.Property(t => t.TokenHash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(t => t.TokenHash).IsUnique();
+            entity.HasIndex(t => t.FamilyId);
+            entity.HasIndex(t => t.UserId);
+            entity.Property(t => t.RevocationReason).HasMaxLength(40);
+            entity.Property(t => t.CreatedByIp).HasMaxLength(64);
+            entity.Property(t => t.UserAgent).HasMaxLength(300);
+            entity.HasOne(t => t.User).WithMany()
+                .HasForeignKey(t => t.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(t => t.ReplacedBy).WithMany()
+                .HasForeignKey(t => t.ReplacedByTokenId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

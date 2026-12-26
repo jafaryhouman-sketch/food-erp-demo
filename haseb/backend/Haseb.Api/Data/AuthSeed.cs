@@ -1,0 +1,208 @@
+using Haseb.Api.Models;
+
+namespace Haseb.Api.Data;
+
+/// <summary>
+/// کاتالوگ ثابت دسترسی‌ها، نقش‌های سیستمی و ماتریس پیش‌فرض نقش↔دسترسی
+/// (سند طراحی docs/design/auth-roles-audit-fa.md بخش‌های ۶ و ۷).
+/// شناسه‌ها ثابت و ترتیبی‌اند تا seed در Migration قطعی باشد؛ دسترسی تازه
+/// فقط به انتهای فهرست اضافه می‌شود و کد موجود هرگز تغییر نمی‌کند.
+/// </summary>
+public static class AuthSeed
+{
+    // (کد، نام فارسی، دسته)
+    private static readonly (string Code, string NameFa, string CategoryFa)[] PermissionCatalog =
+    [
+        ("products.view", "مشاهده کالاها", "کالاها"),
+        ("products.create", "ایجاد کالا", "کالاها"),
+        ("products.update", "ویرایش کالا", "کالاها"),
+        ("products.delete", "حذف کالا", "کالاها"),
+        ("inventory.view", "مشاهده موجودی و گردش انبار", "انبار"),
+        ("inventory.adjust", "ثبت گردش دستی انبار", "انبار"),
+        ("inventory.receive", "ثبت رسید ورود کالا", "انبار"),
+        ("inventory.minimum.update", "تنظیم حداقل موجودی", "انبار"),
+        ("inventory.alerts.view", "مشاهده هشدارهای انبار", "انبار"),
+        ("reservations.view", "مشاهده رزروها", "رزرو موجودی"),
+        ("reservations.create", "ایجاد رزرو", "رزرو موجودی"),
+        ("reservations.release", "آزادسازی رزرو", "رزرو موجودی"),
+        ("reservations.consume", "مصرف رزرو", "رزرو موجودی"),
+        ("warehouses.view", "مشاهده انبارها", "انبارها"),
+        ("warehouses.manage", "مدیریت انبارها", "انبارها"),
+        ("transfers.view", "مشاهده انتقال‌ها", "انتقال بین انبارها"),
+        ("transfers.create", "ایجاد انتقال", "انتقال بین انبارها"),
+        ("transfers.ship", "ارسال انتقال", "انتقال بین انبارها"),
+        ("transfers.receive", "دریافت انتقال", "انتقال بین انبارها"),
+        ("transfers.cancel", "لغو انتقال", "انتقال بین انبارها"),
+        ("quarantine.return", "ثبت برگشت به قرنطینه", "قرنطینه و ضایعات"),
+        ("quarantine.release", "آزادسازی از قرنطینه", "قرنطینه و ضایعات"),
+        ("inventory.writeoff", "ثبت ضایعات و کسری", "قرنطینه و ضایعات"),
+        ("customers.view", "مشاهده مشتریان", "مشتریان"),
+        ("customers.create", "ایجاد مشتری", "مشتریان"),
+        ("customers.update", "ویرایش مشتری", "مشتریان"),
+        ("customers.activate", "فعال/غیرفعال‌سازی مشتری", "مشتریان"),
+        ("customers.delete", "حذف مشتری", "مشتریان"),
+        ("customers.balance.view", "مانده و صورت‌حساب مشتری", "مشتریان"),
+        ("price-lists.view", "مشاهده لیست‌های قیمت", "لیست‌های قیمت"),
+        ("price-lists.manage", "مدیریت لیست‌های قیمت", "لیست‌های قیمت"),
+        ("orders.view", "مشاهده سفارش‌ها", "سفارش‌ها"),
+        ("orders.create", "ایجاد سفارش", "سفارش‌ها"),
+        ("orders.update", "ویرایش سفارش", "سفارش‌ها"),
+        ("orders.confirm", "تأیید سفارش", "سفارش‌ها"),
+        ("orders.cancel", "لغو سفارش", "سفارش‌ها"),
+        ("orders.re-reserve", "رزرو مجدد سفارش", "سفارش‌ها"),
+        ("orders.load", "بارگیری سفارش", "سفارش‌ها"),
+        ("orders.deliver", "تحویل سفارش", "سفارش‌ها"),
+        ("orders.complete", "تکمیل سفارش", "سفارش‌ها"),
+        ("orders.returns.create", "ثبت برگشت سفارش", "سفارش‌ها"),
+        ("orders.credit.approve", "تأیید عبور از سقف اعتبار", "تأییدها"),
+        ("orders.discount.approve", "تأیید تخفیف بالاتر از سقف", "تأییدها"),
+        ("invoices.view", "مشاهده فاکتورها", "فاکتورها"),
+        ("returns.view", "مشاهده برگشت‌ها", "برگشت‌ها"),
+        ("returns.approve", "تأیید و بازرسی برگشت", "برگشت‌ها"),
+        ("payments.view", "مشاهده پرداخت‌ها", "پرداخت‌ها"),
+        ("payments.create", "ثبت پرداخت", "پرداخت‌ها"),
+        ("payments.reverse", "برگشت پرداخت", "پرداخت‌ها"),
+        ("customers.credit.apply", "اعمال اعتبار مشتری روی فاکتور", "پرداخت‌ها"),
+        ("reports.overdue.view", "گزارش فاکتورهای سررسیدگذشته", "گزارش‌ها"),
+        ("users.manage", "مدیریت کاربران", "مدیریت سیستم"),
+        ("roles.manage", "مدیریت نقش‌ها و دسترسی‌ها", "مدیریت سیستم"),
+        ("audit.view", "مشاهده گزارش ممیزی", "مدیریت سیستم"),
+        ("settings.manage", "مدیریت تنظیمات سیستم", "مدیریت سیستم"),
+    ];
+
+    // (کد، نام فارسی، شرح)
+    private static readonly (string Code, string NameFa, string DescriptionFa)[] RoleCatalog =
+    [
+        ("system-admin", "مدیر سیستم", "همه‌ی دسترسی‌ها؛ مدیریت کاربران و نقش‌ها"),
+        ("sales-manager", "مدیر فروش", "مشتری، قیمت، سفارش و تأیید اعتبار/تخفیف"),
+        ("sales-rep", "کارشناس فروش / ویزیتور", "ثبت مشتری و سفارش، بدون تأیید استثنا"),
+        ("warehouse-manager", "مدیر انبار", "همه‌ی عملیات انبار، ضایعات و بازرسی برگشت"),
+        ("storekeeper", "انباردار", "رسید، گردش، رزرو، انتقال و بارگیری"),
+        ("distribution-manager", "مدیر توزیع", "بارگیری، تحویل، تکمیل و برگشت سفارش"),
+        ("driver", "راننده", "مشاهده و تحویل سفارش، ثبت برگشت"),
+        ("finance-manager", "مدیر مالی", "فاکتور، پرداخت، اعمال اعتبار و گزارش سررسید"),
+        ("operator", "اپراتور", "مشاهده و ثبت پایه‌ی سفارش"),
+    ];
+
+    // ماتریس پیش‌فرض؛ مدیر سیستم همه‌ی دسترسی‌ها را دارد.
+    private static readonly Dictionary<string, string[]> RoleMatrix = new()
+    {
+        ["sales-manager"] =
+        [
+            "products.view", "inventory.view", "inventory.alerts.view",
+            "customers.view", "customers.create", "customers.update",
+            "customers.activate", "customers.balance.view",
+            "price-lists.view", "price-lists.manage",
+            "orders.view", "orders.create", "orders.update", "orders.confirm",
+            "orders.cancel", "orders.re-reserve", "orders.complete",
+            "orders.returns.create", "orders.credit.approve",
+            "orders.discount.approve",
+            "invoices.view", "returns.view", "payments.view",
+            "reports.overdue.view",
+        ],
+        ["sales-rep"] =
+        [
+            "products.view", "inventory.view",
+            "customers.view", "customers.create", "customers.update",
+            "customers.balance.view",
+            "price-lists.view",
+            "orders.view", "orders.create", "orders.update", "orders.confirm",
+            "orders.cancel", "orders.re-reserve",
+            "invoices.view",
+        ],
+        ["warehouse-manager"] =
+        [
+            "products.view", "products.create", "products.update",
+            "inventory.view", "inventory.adjust", "inventory.receive",
+            "inventory.minimum.update", "inventory.alerts.view",
+            "reservations.view", "reservations.create", "reservations.release",
+            "reservations.consume",
+            "warehouses.view", "warehouses.manage",
+            "transfers.view", "transfers.create", "transfers.ship",
+            "transfers.receive", "transfers.cancel",
+            "quarantine.return", "quarantine.release", "inventory.writeoff",
+            "orders.view", "returns.view", "returns.approve",
+        ],
+        ["storekeeper"] =
+        [
+            "products.view",
+            "inventory.view", "inventory.adjust", "inventory.receive",
+            "inventory.alerts.view",
+            "reservations.view", "reservations.release", "reservations.consume",
+            "warehouses.view",
+            "transfers.view", "transfers.ship", "transfers.receive",
+            "quarantine.return",
+            "orders.view", "orders.load",
+        ],
+        ["distribution-manager"] =
+        [
+            "products.view", "inventory.view", "warehouses.view",
+            "transfers.view", "transfers.ship", "transfers.receive",
+            "customers.view",
+            "orders.view", "orders.load", "orders.deliver", "orders.complete",
+            "orders.returns.create",
+            "invoices.view", "returns.view",
+        ],
+        ["driver"] =
+        [
+            "customers.view",
+            "orders.view", "orders.deliver", "orders.returns.create",
+        ],
+        ["finance-manager"] =
+        [
+            "products.view", "price-lists.view",
+            "customers.view", "customers.balance.view", "customers.credit.apply",
+            "orders.view",
+            "invoices.view", "returns.view",
+            "payments.view", "payments.create", "payments.reverse",
+            "reports.overdue.view",
+        ],
+        ["operator"] =
+        [
+            "products.view", "inventory.view",
+            "customers.view",
+            "orders.view", "orders.create",
+            "invoices.view",
+        ],
+    };
+
+    public static Permission[] Permissions => PermissionCatalog
+        .Select((p, i) => new Permission
+        {
+            Id = i + 1, Code = p.Code, NameFa = p.NameFa, CategoryFa = p.CategoryFa
+        })
+        .ToArray();
+
+    public static Role[] Roles => RoleCatalog
+        .Select((r, i) => new Role
+        {
+            Id = i + 1, Code = r.Code, NameFa = r.NameFa,
+            DescriptionFa = r.DescriptionFa, IsSystem = true
+        })
+        .ToArray();
+
+    public static RolePermission[] RolePermissions
+    {
+        get
+        {
+            var permissionIdByCode = PermissionCatalog
+                .Select((p, i) => (p.Code, Id: i + 1))
+                .ToDictionary(x => x.Code, x => x.Id);
+            var result = new List<RolePermission>();
+            for (var i = 0; i < RoleCatalog.Length; i++)
+            {
+                var roleCode = RoleCatalog[i].Code;
+                var codes = roleCode == "system-admin"
+                    ? PermissionCatalog.Select(p => p.Code)
+                    : RoleMatrix[roleCode];
+                foreach (var code in codes)
+                    result.Add(new RolePermission
+                    {
+                        RoleId = i + 1,
+                        PermissionId = permissionIdByCode[code]
+                    });
+            }
+            return result.ToArray();
+        }
+    }
+}
