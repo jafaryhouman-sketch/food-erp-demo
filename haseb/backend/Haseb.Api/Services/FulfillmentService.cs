@@ -26,12 +26,19 @@ public record FulfillmentLineRequest(int OrderLineId, decimal Quantity);
 
 public record LoadOrderRequest(
     IReadOnlyList<FulfillmentLineRequest>? Lines = null,
-    string? Notes = null, string? IdempotencyKey = null);
+    string? Notes = null, string? IdempotencyKey = null,
+    // بارگیری سفر توزیع (فاز B): مقصد انبار در راه اختصاصی خودروی
+    // سفر است و سند به سفر/توقف وصل می‌شود؛ خالی یعنی بارگیری بدون
+    // سفر روی انبار در راه عمومی.
+    int? TransitWarehouseId = null, int? DistributionTripId = null,
+    int? TripStopId = null);
 
 public record DeliverOrderRequest(
     IReadOnlyList<FulfillmentLineRequest>? Lines = null,
     string? ReceiverName = null, string? Notes = null,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null,
+    // تحویل در توقف سفر توزیع (فاز B).
+    int? DistributionTripId = null, int? TripStopId = null);
 
 public record CompleteOrderRequest(
     string? Reason = null, string? IdempotencyKey = null);
@@ -39,7 +46,11 @@ public record CompleteOrderRequest(
 public record CreateReturnRequest(
     IReadOnlyList<FulfillmentLineRequest>? Lines = null,
     int? InvoiceId = null, string? Reason = null, string? Notes = null,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null,
+    // مرجوعی روی مسیر (فاز B): کالا اول روی خودرو می‌نشیند
+    // (OnVehicle) و با برگشت خودرو به قرنطینه منتقل می‌شود.
+    int? DistributionTripId = null, int? TripStopId = null,
+    int? VehicleWarehouseId = null);
 
 public record ApproveReturnLineRequest(int ReturnLineId, decimal AcceptedQuantity);
 
@@ -62,7 +73,12 @@ public record CreatePaymentRequest(
     int? TreasuryAccountId = null,
     // مشخصات چک دریافتی (فاز B مالی)؛ برای روش چک الزامی است و ردیف
     // دفتر فقط هنگام وصول چک ساخته می‌شود.
-    ChequeDetails? Cheque = null);
+    ChequeDetails? Cheque = null,
+    // وصول راننده (فاز B توزیع): وجه نزد راننده است و تا تحویل به
+    // خزانه (فاز C) حساب و ردیف دفتر ندارد، ولی مانده‌ی مشتری کم
+    // می‌شود.
+    bool PendingTreasuryHandover = false,
+    int? DistributionTripId = null, int? DriverId = null);
 
 public record ReversePaymentRequest(
     string? Reason = null, string? IdempotencyKey = null);
@@ -550,10 +566,26 @@ public static class FulfillmentService
                 }
             }
 
-            var transit = await InventoryService.ResolveTypedWarehouseAsync(
-                db, null, WarehouseTypes.Transit, "TRANSIT", ct);
-            if (transit is null || !transit.IsActive)
-                return Bad("انبار در راهِ فعالی برای بارگیری پیدا نشد.");
+            // مقصد بارگیری: انبار خودروی سفر (فاز B) یا انبار در راه
+            // عمومی برای بارگیری بدون سفر.
+            Warehouse? transit;
+            if (input.TransitWarehouseId is not null)
+            {
+                transit = await db.Warehouses.SingleOrDefaultAsync(
+                    w => w.Id == input.TransitWarehouseId, ct);
+                if (transit is null
+                    || transit.Type != WarehouseTypes.Transit
+                    || !transit.IsActive)
+                    return Bad(
+                        "انبار در راهِ خودرو برای بارگیری معتبر یا فعال نیست.");
+            }
+            else
+            {
+                transit = await InventoryService.ResolveTypedWarehouseAsync(
+                    db, null, WarehouseTypes.Transit, "TRANSIT", ct);
+                if (transit is null || !transit.IsActive)
+                    return Bad("انبار در راهِ فعالی برای بارگیری پیدا نشد.");
+            }
             var productIds = requested.Keys
                 .Select(id => order.Lines.Single(l => l.Id == id).ProductId)
                 .Distinct().ToList();
@@ -583,6 +615,8 @@ public static class FulfillmentService
                 SalesOrderId = order.Id,
                 FromWarehouseId = order.WarehouseId,
                 TransitWarehouseId = transit.Id,
+                DistributionTripId = input.DistributionTripId,
+                TripStopId = input.TripStopId,
                 Notes = Trimmed(input.Notes),
                 CreatedAt = DateTime.UtcNow,
                 IdempotencyKey = key
@@ -813,6 +847,8 @@ public static class FulfillmentService
                 SalesOrderId = order.Id,
                 CustomerId = order.CustomerId,
                 ReceiverName = Trimmed(input.ReceiverName),
+                DistributionTripId = input.DistributionTripId,
+                TripStopId = input.TripStopId,
                 Notes = Trimmed(input.Notes),
                 DeliveredAt = DateTime.UtcNow,
                 IdempotencyKey = key
@@ -1198,6 +1234,20 @@ public static class FulfillmentService
                 db, null, WarehouseTypes.Quarantine, "QUARANTINE", ct);
             if (quarantine is null || !quarantine.IsActive)
                 return Bad("انبار قرنطینه‌ی فعالی برای دریافت مرجوعی پیدا نشد.");
+            // مرجوعی روی مسیر (فاز B): مقصد فیزیکی فعلی انبار خودروست
+            // و قرنطینه مقصد نهایی پس از برگشت خودروست.
+            Warehouse? vehicleWarehouse = null;
+            if (input.VehicleWarehouseId is not null)
+            {
+                vehicleWarehouse = await db.Warehouses.SingleOrDefaultAsync(
+                    w => w.Id == input.VehicleWarehouseId, ct);
+                if (vehicleWarehouse is null
+                    || vehicleWarehouse.Type != WarehouseTypes.Transit
+                    || !vehicleWarehouse.IsActive)
+                    return Bad(
+                        "انبار خودرو برای مرجوعی روی مسیر معتبر یا فعال نیست.");
+            }
+            var receivingWarehouse = vehicleWarehouse ?? quarantine;
 
             // بچ‌های تحویل‌شده و مقدار مرجوع‌شده‌ی قبلی هر بچ برای سقف مرجوعی.
             // ردیابی‌شده خوانده می‌شود چون بچ آن روی گردش قرنطینه می‌نشیند و
@@ -1214,7 +1264,9 @@ public static class FulfillmentService
                 previousReturns
                     .Where(x => x.SalesOrderLineId == orderLineId
                         && x.StockBatchId == batchId)
-                    .Sum(x => x.SalesReturn!.Status == SalesReturnStatuses.Received
+                    .Sum(x => x.SalesReturn!.Status is
+                            SalesReturnStatuses.Received
+                            or SalesReturnStatuses.OnVehicle
                         ? x.Quantity
                         : x.AcceptedQuantity ?? 0m);
 
@@ -1224,7 +1276,12 @@ public static class FulfillmentService
                 SalesOrderId = order.Id,
                 SalesInvoiceId = invoice?.Id,
                 QuarantineWarehouseId = quarantine.Id,
-                Status = SalesReturnStatuses.Received,
+                DistributionTripId = input.DistributionTripId,
+                TripStopId = input.TripStopId,
+                VehicleWarehouseId = vehicleWarehouse?.Id,
+                Status = vehicleWarehouse is null
+                    ? SalesReturnStatuses.Received
+                    : SalesReturnStatuses.OnVehicle,
                 Reason = reason,
                 Notes = Trimmed(input.Notes),
                 CreatedAt = DateTime.UtcNow,
@@ -1269,11 +1326,12 @@ public static class FulfillmentService
                     var take = Math.Min(left, batch.Available);
                     left -= take;
                     var balance = await InventoryService.EnsureBalanceAsync(
-                        db, quarantine.Id, line.ProductId, batch.BatchId, ct);
+                        db, receivingWarehouse.Id, line.ProductId,
+                        batch.BatchId, ct);
                     balance.Quantity += take;
                     balance.UpdatedAt = DateTime.UtcNow;
                     var movement = InventoryService.NewMovement(line.Product!,
-                        quarantine, batch.Batch, "in",
+                        receivingWarehouse, batch.Batch, "in",
                         MovementTypes.ReturnToQuarantine, take, balance.Quantity,
                         $"مرجوعی مشتری از سفارش {order.OrderNumber}: {reason}",
                         take, line.Product!.Unit,
@@ -1511,6 +1569,9 @@ public static class FulfillmentService
         if (method == PaymentMethods.Cheque
             && input.TreasuryAccountId is not null)
             return Bad("برای دریافت چک حساب خزانه انتخاب نمی‌شود؛ حساب بانکی هنگام واگذاری/وصول چک تعیین می‌شود.");
+        if (input.PendingTreasuryHandover
+            && input.TreasuryAccountId is not null)
+            return Bad("وصول راننده تا تحویل به خزانه حساب خزانه ندارد؛ حساب هنگام تحویل وجه تعیین می‌شود.");
         if ((Trimmed(input.Reference)?.Length ?? 0) > 200
             || (Trimmed(input.Notes)?.Length ?? 0) > 1000)
             return Bad("مرجع یا یادداشت دریافت بیش از حد طولانی است.");
@@ -1586,7 +1647,8 @@ public static class FulfillmentService
             // پیش‌فرض فعال؛ قفل حساب پس از قفل مشتری گرفته می‌شود.
             // دریافت چک (فاز B) تا وصول حساب و ردیف دفتر ندارد.
             TreasuryAccount? treasuryAccount = null;
-            if (method != PaymentMethods.Cheque)
+            if (method != PaymentMethods.Cheque
+                && !input.PendingTreasuryHandover)
             {
                 var (resolved, accountError) =
                     await FinanceService.ResolveAndLockAccountAsync(
@@ -1610,6 +1672,9 @@ public static class FulfillmentService
                 Reference = Trimmed(input.Reference),
                 Notes = Trimmed(input.Notes),
                 TreasuryAccountId = treasuryAccount?.Id,
+                DistributionTripId = input.DistributionTripId,
+                DriverId = input.DriverId,
+                IsPendingTreasuryHandover = input.PendingTreasuryHandover,
                 CreatedAt = DateTime.UtcNow,
                 IdempotencyKey = key,
                 Allocations = allocations.Select(a => new PaymentAllocation
@@ -1630,6 +1695,11 @@ public static class FulfillmentService
                     db, payment, customer, input.Cheque!, actor, ct);
                 if (createError is not null)
                     return Conflict(createError);
+            }
+            else if (input.PendingTreasuryHandover)
+            {
+                // وصول راننده (فاز B): ردیف دفتر هنگام تحویل وجه به
+                // خزانه در فاز C ساخته می‌شود، نه هنگام وصول.
             }
             else
             {
