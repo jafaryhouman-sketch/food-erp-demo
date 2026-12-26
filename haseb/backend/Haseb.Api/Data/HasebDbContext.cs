@@ -44,6 +44,7 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<UserRole> UserRoles => Set<UserRole>();
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -732,6 +733,29 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasOne(t => t.ReplacedBy).WithMany()
                 .HasForeignKey(t => t.ReplacedByTokenId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // گزارش ممیزی فقط‌افزودنی با زنجیره‌ی هش (فاز B). هیچ رابطه‌ای به
+        // کاربر ندارد تا حذف/غیرفعال‌سازی کاربر سابقه را نشکند؛ trigger
+        // جلوگیری از UPDATE/DELETE در Migration ساخته می‌شود.
+        modelBuilder.Entity<AuditLog>(entity =>
+        {
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.ActorUsername).HasMaxLength(100).IsRequired();
+            entity.Property(a => a.ActorDisplayName).HasMaxLength(200);
+            entity.Property(a => a.Action).HasMaxLength(100).IsRequired();
+            entity.Property(a => a.EntityType).HasMaxLength(100).IsRequired();
+            entity.Property(a => a.EntityId).HasMaxLength(100);
+            entity.Property(a => a.Outcome).HasMaxLength(20).IsRequired();
+            entity.Property(a => a.Reason).HasMaxLength(1000);
+            entity.Property(a => a.IpAddress).HasMaxLength(64);
+            entity.Property(a => a.CorrelationId).HasMaxLength(64);
+            entity.Property(a => a.PrevHash).HasMaxLength(64).IsRequired();
+            entity.Property(a => a.Hash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(a => a.OccurredAtUtc);
+            entity.HasIndex(a => a.ActorUserId);
+            entity.HasIndex(a => a.Action);
+            entity.HasIndex(a => new { a.EntityType, a.EntityId });
         });
 
     }
