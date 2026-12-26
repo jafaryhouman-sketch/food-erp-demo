@@ -27,7 +27,8 @@ public record CustomerBalance(
     decimal CreditLimit, int PaymentTermsDays,
     decimal OpenInvoiceTotal, decimal ReturnCreditTotal, decimal PaymentTotal,
     decimal Receivables, decimal Balance, decimal AvailableCredit,
-    DateTime AsOfUtc);
+    DateTime AsOfUtc, decimal ConfirmedOrderExposure = 0,
+    decimal CreditExposure = 0);
 
 public record PriceListRequest(
     string? Code, string? Name, string? Description = null,
@@ -264,16 +265,17 @@ public static class CustomerService
         return new CustomerResult(CustomerStatus.Ok, await LoadAsync(db, id, ct));
     }
 
-    // مشتری دارای سابقه (سفارش/فاکتور/دریافت در فازهای B و C) حذف فیزیکی
-    // نمی‌شود و باید غیرفعال شود؛ این متد تنها جای این بررسی است تا فازهای
-    // بعد همان‌جا جدول‌های اسناد را اضافه کنند. در فاز A هنوز سندی وجود
-    // ندارد، پس حذف مشتری بدون سابقه مجاز است.
+    // مشتری دارای سابقه‌ی سفارش (فاز B؛ فاکتور/دریافت در فاز C) حذف فیزیکی
+    // نمی‌شود و باید غیرفعال شود تا تاریخچه‌ی فروش حفظ شود.
     public static async Task<CustomerResult> DeleteAsync(
         HasebDbContext db, int id, CancellationToken ct = default)
     {
         var customer = await db.Customers.SingleOrDefaultAsync(c => c.Id == id, ct);
         if (customer is null)
             return new CustomerResult(CustomerStatus.NotFound, Error: "مشتری پیدا نشد.");
+        if (await db.SalesOrders.AnyAsync(o => o.CustomerId == id, ct))
+            return new CustomerResult(CustomerStatus.Conflict,
+                Error: "این مشتری سابقه‌ی سفارش دارد و قابل حذف نیست؛ به‌جای حذف، مشتری را غیرفعال کنید.");
         db.Customers.Remove(customer);
         await db.SaveChangesAsync(ct);
         return new CustomerResult(CustomerStatus.Ok);
@@ -292,13 +294,18 @@ public static class CustomerService
         const decimal returnCredits = 0m;
         const decimal payments = 0m;
         var receivables = openInvoices - returnCredits - payments;
+        // مواجهه‌ی اعتباری (سند طراحی بخش ۴): مانده‌ی بدهی + سفارش‌های
+        // تأییدشده‌ی هنوز فاکتورنشده؛ اعتبار قابل استفاده از همین کم می‌شود.
+        var confirmedExposure = await OrderService.ConfirmedExposureAsync(
+            db, customerId, ct: ct);
+        var creditExposure = receivables + confirmedExposure;
         return new CustomerBalance(
             customer.Id, customer.Code, customer.Name,
             customer.CreditLimit, customer.PaymentTermsDays,
             openInvoices, returnCredits, payments,
             receivables, receivables,
-            customer.CreditLimit - receivables,
-            DateTime.UtcNow);
+            customer.CreditLimit - creditExposure,
+            DateTime.UtcNow, confirmedExposure, creditExposure);
     }
 
     // ---- لیست قیمت ----

@@ -44,12 +44,21 @@ if (alertThresholds.NearExpiryDays is < 0 or > 3650
 
 // تنظیمات فروش (چرخه‌ی مشتری و سفارش، سند طراحی customer-order-cycle-fa):
 //   Sales:DefaultPaymentTermsDays  مهلت پرداخت پیش‌فرض مشتری تازه، پیش‌فرض ۳۰ روز
-// سقف تخفیف و نرخ مالیات در فازهای B و C به همین بخش اضافه می‌شوند.
+//   Sales:MaxDiscountPercent       سقف تخفیف بدون تأیید مدیر، پیش‌فرض ۱۰٪ (فاز B)
+//   Sales:TaxRatePercent           نرخ مالیات بر ارزش افزوده، پیش‌فرض ۱۰٪ (فاز B)
 var defaultPaymentTermsDays = builder.Configuration
     .GetValue("Sales:DefaultPaymentTermsDays", 30);
 if (defaultPaymentTermsDays is < 0 or > CustomerService.MaxPaymentTermsDays)
     throw new InvalidOperationException(
         "مهلت پرداخت پیش‌فرض (Sales:DefaultPaymentTermsDays) باید بین ۰ تا ۳۶۵ روز باشد.");
+var salesSettings = new SalesSettings(
+    builder.Configuration.GetValue("Sales:MaxDiscountPercent", 10m),
+    builder.Configuration.GetValue("Sales:TaxRatePercent", 10m),
+    reservationLifetimeHours);
+if (salesSettings.MaxDiscountPercent is < 0 or > 100
+    || salesSettings.TaxRatePercent is < 0 or > 100)
+    throw new InvalidOperationException(
+        "تنظیمات فروش معتبر نیست؛ Sales:MaxDiscountPercent و Sales:TaxRatePercent باید بین ۰ تا ۱۰۰ باشند.");
 
 var app = builder.Build();
 
@@ -70,7 +79,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" }));
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory", "customers", "price-lists" } }));
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory", "customers", "price-lists", "orders" } }));
 
 // کالاها
 app.MapGet("/api/v1/products", async (HasebDbContext db) =>
@@ -1014,6 +1023,8 @@ static object CustomerBody(Customer c, CustomerBalance? balance = null) => new
     priceListName = c.PriceList?.Name, c.IsActive,
     c.CreatedAt, c.UpdatedAt,
     receivables = balance?.Receivables ?? 0m,
+    confirmedOrderExposure = balance?.ConfirmedOrderExposure ?? 0m,
+    creditExposure = balance?.CreditExposure ?? 0m,
     balance = balance?.Balance ?? 0m,
     availableCredit = balance?.AvailableCredit ?? c.CreditLimit
 };
@@ -1255,6 +1266,192 @@ app.MapDelete("/api/v1/price-lists/{id:int}/items/{itemId:int}", async (
         : CustomerError(result.Status, result.Error);
 });
 
+
+// سفارش فروش (فاز B چرخه‌ی مشتری و سفارش): پیش‌نویس با عکس‌برداری قیمت،
+// تأیید با کنترل اعتبار و سقف تخفیف و رزرو FEFO وصل به سفارش، لغو با
+// آزادسازی رزرو و رزرو مجدد پس از انقضا/کمبود. سند طراحی بخش‌های ۳ تا ۶.
+static object OrderBody(SalesOrder o) => new
+{
+    o.Id, o.OrderNumber, o.CustomerId,
+    customerCode = o.Customer?.Code, customerName = o.Customer?.Name,
+    o.WarehouseId, warehouseName = o.Warehouse?.Name,
+    o.Status, statusLabel = SalesOrderStatuses.Label(o.Status),
+    allowedTransitions = SalesOrderStatuses.AllowedTransitions(o.Status),
+    o.Notes, o.OrderDiscountPercent, o.OrderDiscountAmount, o.TaxRatePercent,
+    o.Subtotal, o.LineDiscountTotal, o.OrderDiscountTotal,
+    discountTotal = o.LineDiscountTotal + o.OrderDiscountTotal,
+    o.TaxTotal, o.GrandTotal,
+    o.CreditApproved, o.CreditApprovalReason,
+    o.DiscountApproved, o.DiscountApprovalReason, o.ApprovedBy,
+    o.ReservationId, o.NeedsReReservation,
+    reservationStatus = o.Reservation?.Status,
+    reservationStatusLabel = o.Reservation is null
+        ? null : ReservationService.StatusLabel(o.Reservation.Status),
+    reservationExpiresAt = o.Reservation?.ExpiresAt,
+    o.CreatedAt, o.UpdatedAt, o.ConfirmedAt, o.CancelledAt, o.CancelReason,
+    lines = o.Lines.OrderBy(l => l.SortOrder).ThenBy(l => l.Id).Select(l => new
+    {
+        l.Id, l.ProductId,
+        productCode = l.Product?.Code, productName = l.Product?.Name,
+        baseUnit = l.Product?.Unit,
+        l.Quantity, l.Unit, l.BaseQuantity, l.UnitPrice,
+        l.PriceSource,
+        priceSourceLabel = l.PriceSource == "ManualOverride"
+            ? "قیمت دستی" : PriceSources.Label(l.PriceSource),
+        l.PriceListId, l.IsPriceOverridden,
+        l.DiscountPercent, l.TaxRatePercent,
+        l.LineSubtotal, l.LineDiscountAmount, l.OrderDiscountAllocated,
+        l.LineTaxAmount, l.LineTotal,
+        l.DeliveredQuantity, l.ReturnedQuantity
+    })
+};
+
+static IResult OrderError(OrderResult result)
+{
+    var body = new
+    {
+        error = result.Error,
+        requiresCreditApproval = result.RequiresCreditApproval,
+        requiresDiscountApproval = result.RequiresDiscountApproval,
+        creditLimit = result.CreditLimit,
+        creditExposure = result.CreditExposure,
+        maxDiscountPercent = result.MaxDiscountPercent,
+        shortages = result.Shortages,
+        order = result.Order is null ? null : OrderBody(result.Order)
+    };
+    return result.Status switch
+    {
+        OrderResultStatus.NotFound => Results.NotFound(body),
+        OrderResultStatus.Conflict => Results.Conflict(body),
+        _ => Results.BadRequest(body)
+    };
+}
+
+static OrderRequest ToOrderRequest(OrderInput input, string? idempotencyKey) => new(
+    input.CustomerId, input.WarehouseId,
+    input.Lines?.Select(l => new OrderLineRequest(
+        l.ProductId, l.Quantity, l.Unit, l.UnitPrice, l.DiscountPercent)).ToList(),
+    input.OrderDiscountPercent, input.OrderDiscountAmount, input.Notes,
+    idempotencyKey);
+
+app.MapGet("/api/v1/orders", async (
+    string? status, int? customerId, int? warehouseId, string? search,
+    bool? needsReReservation, int? page, int? pageSize, HasebDbContext db) =>
+{
+    if (!string.IsNullOrWhiteSpace(status) && !SalesOrderStatuses.IsValid(status.Trim()))
+        return Results.BadRequest(new { error = "وضعیت سفارش معتبر نیست." });
+    // خواندن تنبل: رزرو منقضی سفارش را به تأییدشده (بدون رزرو) برمی‌گرداند.
+    await OrderService.SyncExpiredOrderReservationsAsync(db);
+    var query = db.SalesOrders.AsNoTracking()
+        .Include(o => o.Customer).Include(o => o.Warehouse)
+        .Include(o => o.Reservation)
+        .Include(o => o.Lines).ThenInclude(l => l.Product)
+        .AsQueryable();
+    if (!string.IsNullOrWhiteSpace(status))
+        query = query.Where(o => o.Status == status.Trim());
+    if (customerId is not null)
+        query = query.Where(o => o.CustomerId == customerId);
+    if (warehouseId is not null)
+        query = query.Where(o => o.WarehouseId == warehouseId);
+    if (needsReReservation is not null)
+        query = query.Where(o => o.NeedsReReservation == needsReReservation
+            && o.Status == SalesOrderStatuses.Confirmed);
+    if (!string.IsNullOrWhiteSpace(search))
+    {
+        var term = search.Trim();
+        query = query.Where(o => o.OrderNumber.Contains(term)
+            || o.Customer!.Code.Contains(term) || o.Customer.Name.Contains(term));
+    }
+    var total = await query.CountAsync();
+    var safePage = Math.Max(1, page ?? 1);
+    var safePageSize = Math.Clamp(pageSize ?? 100, 1, 500);
+    var orders = await query.OrderByDescending(o => o.Id)
+        .Skip((safePage - 1) * safePageSize).Take(safePageSize).ToListAsync();
+    return Results.Ok(new
+    {
+        items = orders.Select(OrderBody), total,
+        page = safePage, pageSize = safePageSize,
+        maxDiscountPercent = salesSettings.MaxDiscountPercent,
+        taxRatePercent = salesSettings.TaxRatePercent
+    });
+});
+
+app.MapGet("/api/v1/orders/{id:int}", async (int id, HasebDbContext db) =>
+{
+    await OrderService.SyncExpiredOrderReservationsAsync(db);
+    var order = await OrderService.LoadOrderAsync(db, id);
+    return order is null
+        ? Results.NotFound(new { error = "سفارش پیدا نشد." })
+        : Results.Ok(OrderBody(order));
+});
+
+app.MapPost("/api/v1/orders", async (
+    OrderInput input, HttpRequest request, HasebDbContext db) =>
+{
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await OrderService.CreateDraftAsync(
+        db, ToOrderRequest(input, idempotencyKey), salesSettings);
+    if (result.Order is null || result.Status is OrderResultStatus.BadRequest
+            or OrderResultStatus.NotFound or OrderResultStatus.Conflict)
+        return OrderError(result);
+    return result.Status == OrderResultStatus.Replayed
+        ? Results.Ok(OrderBody(result.Order))
+        : Results.Created($"/api/v1/orders/{result.Order.Id}", OrderBody(result.Order));
+});
+
+app.MapPut("/api/v1/orders/{id:int}", async (
+    int id, OrderInput input, HasebDbContext db) =>
+{
+    var result = await OrderService.UpdateDraftAsync(
+        db, id, ToOrderRequest(input, null), salesSettings);
+    return result.Order is null || result.Status is OrderResultStatus.BadRequest
+            or OrderResultStatus.NotFound or OrderResultStatus.Conflict
+        ? OrderError(result)
+        : Results.Ok(OrderBody(result.Order));
+});
+
+app.MapPost("/api/v1/orders/{id:int}/confirm", async (
+    int id, ConfirmOrderInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new ConfirmOrderInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await OrderService.ConfirmAsync(db, id, new ConfirmOrderRequest(
+        input.CreditApproved, input.CreditApprovalReason,
+        input.DiscountApproved, input.DiscountApprovalReason,
+        input.ApprovedBy, idempotencyKey), salesSettings);
+    return result.Status is OrderResultStatus.Ok or OrderResultStatus.Replayed
+        ? Results.Ok(OrderBody(result.Order!))
+        : OrderError(result);
+});
+
+app.MapPost("/api/v1/orders/{id:int}/cancel", async (
+    int id, CancelOrderInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new CancelOrderInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await OrderService.CancelAsync(db, id,
+        new CancelOrderRequest(input.Reason, idempotencyKey));
+    return result.Status is OrderResultStatus.Ok or OrderResultStatus.Replayed
+        ? Results.Ok(OrderBody(result.Order!))
+        : OrderError(result);
+});
+
+app.MapPost("/api/v1/orders/{id:int}/re-reserve", async (
+    int id, ReReserveOrderInput? input, HttpRequest request, HasebDbContext db) =>
+{
+    input ??= new ReReserveOrderInput();
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault()
+        ?? input.IdempotencyKey;
+    var result = await OrderService.ReReserveAsync(db, id,
+        new ReReserveOrderRequest(idempotencyKey), salesSettings);
+    return result.Status is OrderResultStatus.Ok or OrderResultStatus.Replayed
+        ? Results.Ok(OrderBody(result.Order!))
+        : OrderError(result);
+});
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -1307,3 +1504,16 @@ record PriceListInput(string? Code, string? Name, string? Description = null,
     bool IsActive = true, bool IsDefault = false, string? IdempotencyKey = null);
 record PriceListItemInput(int ProductId, decimal UnitPrice,
     DateOnly? EffectiveFrom = null, DateOnly? EffectiveTo = null);
+
+record OrderInput(int CustomerId, int? WarehouseId = null,
+    List<OrderLineInput>? Lines = null, decimal OrderDiscountPercent = 0,
+    decimal OrderDiscountAmount = 0, string? Notes = null,
+    string? IdempotencyKey = null);
+record OrderLineInput(int ProductId, decimal Quantity, string? Unit = null,
+    decimal? UnitPrice = null, decimal DiscountPercent = 0);
+record ConfirmOrderInput(bool CreditApproved = false,
+    string? CreditApprovalReason = null, bool DiscountApproved = false,
+    string? DiscountApprovalReason = null, string? ApprovedBy = null,
+    string? IdempotencyKey = null);
+record CancelOrderInput(string? Reason = null, string? IdempotencyKey = null);
+record ReReserveOrderInput(string? IdempotencyKey = null);
