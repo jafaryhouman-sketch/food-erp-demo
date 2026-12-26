@@ -75,13 +75,16 @@ public static class InventoryService
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            // گردش‌های یک کالا پشت سر هم اجرا می‌شوند تا دو خروج هم‌زمان
-            // نتوانند هر دو از موجودی یکسان کم کنند (جلوگیری از فروش بیش از موجودی).
+            var warehouse = await EnsureDefaultWarehouseAsync(db, cancellationToken);
+
+            // قفل به‌ازای انبار + کالا است (سند طراحی بخش ۴) تا تخصیص و خروج
+            // هم‌زمان روی بچ‌های یک کالا در یک انبار با هم تداخل نکنند.
             if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
             {
+                var lockKey = unchecked(warehouse.Id * 1000003 ^ productId);
                 await db.Database.ExecuteSqlRawAsync(
                     "SELECT pg_advisory_xact_lock({0}, {1})",
-                    new object[] { AdvisoryLockNamespace, productId },
+                    new object[] { AdvisoryLockNamespace, lockKey },
                     cancellationToken);
             }
 
@@ -111,14 +114,36 @@ public static class InventoryService
                 await db.SaveChangesAsync(cancellationToken);
             }
 
+            // فاز ۱: گردش دستی روی انبار اصلی و بچ قدیمی/سیستمی کالا ثبت می‌شود
+            // تا داده با مدل جدید سازگار بماند؛ رسید بچ‌محور فاز ۲ است.
+            var batch = await EnsureSystemBatchAsync(db, product, cancellationToken);
+            var balance = await db.InventoryBalances.SingleOrDefaultAsync(
+                b => b.WarehouseId == warehouse.Id && b.ProductId == productId
+                    && b.StockBatchId == batch.Id, cancellationToken);
+            if (balance is null)
+            {
+                balance = new InventoryBalance
+                {
+                    WarehouseId = warehouse.Id,
+                    ProductId = productId,
+                    StockBatchId = batch.Id,
+                    Quantity = inventory.Quantity
+                };
+                db.InventoryBalances.Add(balance);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
             var newBalance = normalizedType == "in"
-                ? inventory.Quantity + quantity
-                : inventory.Quantity - quantity;
+                ? balance.Quantity + quantity
+                : balance.Quantity - quantity;
 
             if (newBalance < 0)
                 return new MovementResult(MovementStatus.BadRequest,
-                    Error: "موجودی کافی نیست.", Available: inventory.Quantity);
+                    Error: "موجودی کافی نیست.", Available: balance.Quantity);
 
+            balance.Quantity = newBalance;
+            balance.UpdatedAt = DateTime.UtcNow;
+            // جدول موجودی قدیمی در دوره گذار با مجموع مانده‌ها همگام می‌ماند.
             inventory.Quantity = newBalance;
             inventory.UpdatedAt = DateTime.UtcNow;
 
@@ -126,9 +151,16 @@ public static class InventoryService
             {
                 ProductId = productId,
                 Type = normalizedType,
+                MovementType = normalizedType == "in"
+                    ? MovementTypes.AdjustmentIn
+                    : MovementTypes.AdjustmentOut,
+                WarehouseId = warehouse.Id,
+                StockBatchId = batch.Id,
                 Quantity = quantity,
                 BalanceAfter = newBalance,
                 Description = description?.Trim(),
+                OriginalQuantity = quantity,
+                OriginalUnit = product.Unit,
                 IdempotencyKey = normalizedKey,
                 CreatedAt = DateTime.UtcNow
             };
@@ -168,16 +200,95 @@ public static class InventoryService
         var inventory = await db.Inventories
             .SingleOrDefaultAsync(i => i.ProductId == productId, cancellationToken);
 
-        if (hasMovements || (inventory is not null && inventory.Quantity != 0))
+        var hasBalance = await db.InventoryBalances
+            .AnyAsync(b => b.ProductId == productId && b.Quantity != 0, cancellationToken);
+        if (hasMovements || hasBalance || (inventory is not null && inventory.Quantity != 0))
             return DeleteProductStatus.Conflict;
 
-        // رکورد موجودی صفر بدون هیچ گردشی، سابقه محسوب نمی‌شود و همراه کالا حذف می‌شود.
+        // رکوردهای صفر و بدون سابقه، سابقه محسوب نمی‌شوند و همراه کالا حذف می‌شوند.
+        db.InventoryBalances.RemoveRange(
+            await db.InventoryBalances.Where(b => b.ProductId == productId).ToListAsync(cancellationToken));
+        db.WarehouseProductSettings.RemoveRange(
+            await db.WarehouseProductSettings.Where(x => x.ProductId == productId).ToListAsync(cancellationToken));
+        db.ProductUnitConversions.RemoveRange(
+            await db.ProductUnitConversions.Where(x => x.ProductId == productId).ToListAsync(cancellationToken));
+        db.StockBatches.RemoveRange(
+            await db.StockBatches.Where(b => b.ProductId == productId).ToListAsync(cancellationToken));
         if (inventory is not null)
             db.Inventories.Remove(inventory);
 
         db.Products.Remove(product);
         await db.SaveChangesAsync(cancellationToken);
         return DeleteProductStatus.Deleted;
+    }
+
+    // انبار اصلی پیش‌فرض؛ در PostgreSQL با Migration ساخته می‌شود و اینجا برای
+    // دیتابیس تازه و تست‌ها تضمین می‌شود.
+    public static async Task<Warehouse> EnsureDefaultWarehouseAsync(
+        HasebDbContext db, CancellationToken cancellationToken = default)
+    {
+        var warehouse = await db.Warehouses
+            .Where(w => w.Code == "MAIN")
+            .OrderBy(w => w.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (warehouse is not null)
+            return warehouse;
+
+        var company = await db.Companies.OrderBy(c => c.Id).FirstOrDefaultAsync(cancellationToken);
+        if (company is null)
+        {
+            company = new Company { Name = "شرکت پیش‌فرض" };
+            db.Companies.Add(company);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        var branch = await db.Branches
+            .Where(b => b.CompanyId == company.Id)
+            .OrderBy(b => b.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (branch is null)
+        {
+            branch = new Branch { CompanyId = company.Id, Name = "شعبه اصلی" };
+            db.Branches.Add(branch);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        warehouse = new Warehouse
+        {
+            BranchId = branch.Id,
+            Code = "MAIN",
+            Name = "انبار اصلی",
+            Type = WarehouseTypes.Main
+        };
+        db.Warehouses.AddRange(
+            warehouse,
+            new Warehouse { BranchId = branch.Id, Code = "QUARANTINE", Name = "انبار قرنطینه", Type = WarehouseTypes.Quarantine },
+            new Warehouse { BranchId = branch.Id, Code = "TRANSIT", Name = "انبار در راه", Type = WarehouseTypes.Transit });
+        await db.SaveChangesAsync(cancellationToken);
+        return warehouse;
+    }
+
+    // بچ قدیمی/سیستمی کالا برای دوره گذار فاز ۱.
+    private static async Task<StockBatch> EnsureSystemBatchAsync(
+        HasebDbContext db, Product product, CancellationToken cancellationToken)
+    {
+        var batch = await db.StockBatches
+            .Where(b => b.ProductId == product.Id && (b.IsLegacy || b.BatchCode == "SYSTEM"))
+            .OrderBy(b => b.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (batch is not null)
+            return batch;
+
+        batch = new StockBatch
+        {
+            ProductId = product.Id,
+            BatchCode = product.TrackBatch ? "LEGACY" : "SYSTEM",
+            IsLegacy = product.TrackBatch,
+            ReceivedAt = DateTime.UtcNow
+        };
+        db.StockBatches.Add(batch);
+        await db.SaveChangesAsync(cancellationToken);
+        return batch;
     }
 
     private static Task<StockMovement?> FindByIdempotencyKeyAsync(
