@@ -1251,11 +1251,10 @@ doc for exact formulas.
 ## Distribution + fleet — Phase A (fleet master data)
 
 Design: `docs/design/distribution-fleet-fa.md`. Trips, stop delivery
-and driver collection are built in Phase B (next section); treasury
-handover, trip closing and vehicle-stock reconciliation (Phase C) are
-designed there but **not built yet**; route optimization and live GPS
-remain deferred — only coordinate fields are stored, with no external
-map dependency.
+and driver collection are built in Phase B and treasury handover, trip
+closing and vehicle-stock reconciliation in Phase C (next sections);
+route optimization and live GPS remain deferred — only coordinate
+fields are stored, with no external map dependency.
 
 - Vehicles (`Vehicles`): unique normalized plate (Persian/Arabic digits
   and separators normalized, display plate kept as entered), type
@@ -1342,7 +1341,7 @@ reimplemented in parallel.
   invoices, but cash/card/cheque stays with the driver as
   `PendingHandover` — the payment has
   `IsPendingTreasuryHandover = true`, no treasury account and no
-  treasury ledger entry until Phase C handover. Driver balance =
+  treasury ledger entry until the Phase C handover. Driver balance =
   pending collections whose payment was not reversed, split by
   cash/card/cheque (`GET /api/v1/distribution/driver-balances`,
   `/drivers/{id}/balance`, driver-only `/my-balance`).
@@ -1373,10 +1372,78 @@ reimplemented in parallel.
   new permissions and updates the driver role matrix (removing its
   generic order permissions). Verified on real PostgreSQL including
   upgrading a Phase A database with existing data.
-- Phase C must build on: `DriverCollection.Status`
-  (`PendingHandover → HandedOver`, with `HandedOverAt/By` and
-  `TreasuryAccountId` already present), payments flagged
-  `IsPendingTreasuryHandover` (post the treasury entry at handover
-  with source `CustomerPayment`), vehicle-warehouse leftovers after
-  trip completion (failed/partial remainders stay as stock in
-  `VEH-{id}`), and `OnVehicle` returns awaiting warehouse receipt.
+- Phase C builds on: `DriverCollection.Status`
+  (`PendingHandover → HandedOver`), payments flagged
+  `IsPendingTreasuryHandover`, vehicle-warehouse leftovers after trip
+  completion, and `OnVehicle` returns awaiting warehouse receipt.
+
+## Trip closing + reconciliation — Phase C
+
+Design: `docs/design/distribution-fleet-fa.md` sections 5–7 and 11.
+A `Completed` trip is operationally done but financially open; it
+becomes `Closed` only through the closing checklist — manual
+transition to `Closed` is rejected with 409 Persian.
+
+- Closing checklist (`GET /api/v1/distribution/trips/{id}/closing`):
+  stop counts, vehicle stock by batch (with expiry/expired flag),
+  pending driver collections split cash/card/cheque, Persian blockers
+  and `canClose`, past disposition/handover documents and the trip
+  summary (orders, delivered/partial/failed, returns, collected by
+  method, shortage quantity, distance, fuel). A trip cannot close
+  with unexplained vehicle stock, unhanded collections or `OnVehicle`
+  returns still awaiting quarantine receipt.
+- Vehicle-stock disposition (`TripStockDispositions` + lines):
+  return leftover stock to the main warehouse or quarantine
+  (`POST .../vehicle-stock-return`, number `VRT-000001`,
+  `distribution.trips.close`) as a paired transfer-out/transfer-in
+  (or return-to-quarantine) movement per batch with the disposition
+  as reference; expired batches cannot return to sellable main stock.
+  Shortage (`POST .../shortage`, number `SHT-000001`,
+  `distribution.shortages.approve`) needs a mandatory reason, records
+  the approver from the token and posts an adjustment-out movement.
+  Quantities above the vehicle balance are 409; both documents are
+  idempotent and never edit balances directly.
+- Driver handover (`DriverHandovers` + lines, number `HND-000001`,
+  `POST .../handover`, `distribution.handovers.create`): cash/card
+  collections post treasury ledger entries sourced from the same
+  `CustomerPayment` (the customer balance already dropped at
+  collection and is not double-counted), cheques are handed to
+  finance and keep the existing cheque lifecycle (ledger entry only
+  when the cheque clears). Handing over more than collected is
+  rejected; handing over less needs a variance reason and posts a
+  «کسری تحویل وجه راننده» expense document so the treasury balance
+  reconciles to the actual cash. Each collection appears in exactly
+  one handover (unique index); replays are idempotent and the driver
+  balance reaches zero.
+- Close (`POST .../close`, `distribution.trips.close`): records
+  manual distance km and an optional fuel expense document (category
+  «سوخت و حمل», paid from a chosen or default treasury account,
+  linked on the trip), then sets `Closed` with closer identity and
+  closing notes. Blocked closes return 409 with the checklist.
+- Performance report (`GET /api/v1/distribution/reports/performance`,
+  `distribution.reports.view`): per-driver and per-vehicle trips,
+  closed trips, delivered/failed stops, success rate, collected
+  total, shortage quantity, distance and fuel over a date range,
+  with totals. Alerts (`GET /api/v1/distribution/alerts`): trip not
+  completed from a previous day, vehicle stock leftover, driver cash
+  not handed over and settled-but-unclosed trips, with configurable
+  thresholds `Distribution:UnclosedTripAlertHours` (default 12) and
+  `Distribution:PendingCollectionAlertHours` (default 24).
+- Permissions: 4 new codes appended (catalog now 114):
+  `distribution.trips.close`, `distribution.shortages.approve`,
+  `distribution.handovers.create`, `distribution.reports.view`.
+  Distribution manager has all four; warehouse manager returns stock
+  and approves shortages; finance manager/operator receive handovers
+  (manager also views reports); the driver has none of them.
+  Sensitive operations are hash-chain audited.
+- Frontend: Persian RTL closing panel in the trip detail
+  (`frontend/src/TripsPage.tsx`) with checklist, per-batch return and
+  shortage forms, handover form with variance handling, close form
+  (km/fuel), performance report and distribution alerts; actions are
+  permission-gated and dates are Jalali.
+- Migration `DistributionPhaseC` creates the disposition/handover
+  tables, adds closing columns to trips, seeds the new permissions,
+  role-matrix rows and the variance expense category. Verified
+  end-to-end on real PostgreSQL (66/66 HTTP checks) including
+  upgrading a Phase B database with existing data (110 → 114
+  permissions, trips/collections preserved).

@@ -142,6 +142,13 @@ public static class AuthSeed
         ("distribution.my-trips.deliver", "ثبت تحویل، تحویل ناموفق و مرجوعی در سفر خودم", "سفر توزیع"),
         ("distribution.my-trips.collect", "ثبت وصول وجه از مشتری در سفر خودم", "سفر توزیع"),
         ("distribution.collections.view", "مشاهده مانده‌ی وصول راننده‌ها", "سفر توزیع"),
+        // بستن سفر و تسویه فاز C؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
+        // تأیید کسری موجودی خودرو و تحویل وجه از برنامه‌ریزی سفر جداست
+        // تا سازنده و تأییدکننده‌ی مغایرت یکی نباشند.
+        ("distribution.trips.close", "برگشت موجودی خودرو و بستن و تسویه‌ی سفر", "سفر توزیع"),
+        ("distribution.shortages.approve", "ثبت و تأیید کسری موجودی خودرو", "سفر توزیع"),
+        ("distribution.handovers.create", "تحویل وجه و چک راننده به خزانه", "سفر توزیع"),
+        ("distribution.reports.view", "گزارش عملکرد راننده و خودرو و هشدارهای توزیع", "سفر توزیع"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -220,6 +227,10 @@ public static class AuthSeed
             "fleet.vehicles.view", "fleet.drivers.view", "fleet.routes.view",
             // مشاهده و بارگیری سفر با انبار هم هست؛ برنامه‌ریزی با توزیع است.
             "distribution.trips.view", "distribution.trips.load",
+            // برگشت موجودی خودرو به انبار و تأیید کسری آن با مدیر انبار
+            // هم هست (عملیات موجودی)؛ بستن مالی سفر با مدیر توزیع است.
+            "distribution.trips.close",
+            "distribution.shortages.approve",
         ],
         ["storekeeper"] =
         [
@@ -258,6 +269,12 @@ public static class AuthSeed
             "distribution.trips.load",
             "distribution.trips.override-capacity",
             "distribution.collections.view",
+            // بستن سفر، تأیید کسری و گزارش عملکرد با مدیر توزیع است؛
+            // تحویل وجه را مالی می‌گیرد ولی مدیر توزیع هم می‌تواند ثبت کند.
+            "distribution.trips.close",
+            "distribution.shortages.approve",
+            "distribution.handovers.create",
+            "distribution.reports.view",
         ],
         ["driver"] =
         [
@@ -300,6 +317,9 @@ public static class AuthSeed
             "finance.dashboard.view", "finance.alerts.view",
             // مانده‌ی وصول راننده‌ها برای تحویل وجه به خزانه (فاز C).
             "distribution.trips.view", "distribution.collections.view",
+            // تحویل وجه/چک راننده به خزانه و گزارش توزیع با مدیر مالی.
+            "distribution.handovers.create",
+            "distribution.reports.view",
         ],
         ["finance-operator"] =
         [
@@ -317,6 +337,8 @@ public static class AuthSeed
             // کارشناس مالی هشدارهای مالی را می‌بیند تا سررسیدها را پیگیری
             // کند؛ داشبورد مدیریتی (سود و شاخص‌ها) با مدیر و مشاهده‌گر است.
             "finance.alerts.view",
+            // کارشناس مالی تحویل وجه راننده به خزانه را ثبت می‌کند.
+            "distribution.handovers.create",
         ],
         ["finance-viewer"] =
         [

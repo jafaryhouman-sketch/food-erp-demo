@@ -68,6 +68,13 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<DistributionTrip> DistributionTrips => Set<DistributionTrip>();
     public DbSet<TripStop> TripStops => Set<TripStop>();
     public DbSet<DriverCollection> DriverCollections => Set<DriverCollection>();
+    public DbSet<TripStockDisposition> TripStockDispositions =>
+        Set<TripStockDisposition>();
+    public DbSet<TripStockDispositionLine> TripStockDispositionLines =>
+        Set<TripStockDispositionLine>();
+    public DbSet<DriverHandover> DriverHandovers => Set<DriverHandover>();
+    public DbSet<DriverHandoverLine> DriverHandoverLines =>
+        Set<DriverHandoverLine>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1410,6 +1417,11 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasDefaultValue(TripStatuses.Planned);
             entity.Property(t => t.Notes).HasMaxLength(1000);
             entity.Property(t => t.CancelReason).HasMaxLength(500);
+            entity.Property(t => t.DistanceKm).HasPrecision(18, 2);
+            entity.Property(t => t.ClosingNotes).HasMaxLength(1000);
+            entity.Property(t => t.CloseIdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(t => t.CloseIdempotencyKey).IsUnique()
+                .HasFilter("\"CloseIdempotencyKey\" IS NOT NULL");
             entity.Property(t => t.IdempotencyKey).HasMaxLength(100);
             entity.HasIndex(t => t.TripNumber).IsUnique()
                 .HasFilter("\"TripNumber\" <> ''");
@@ -1496,6 +1508,91 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(c => c.TreasuryAccount).WithMany()
                 .HasForeignKey(c => c.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // بستن سفر و تسویه (فاز C توزیع): سند تعیین‌تکلیف موجودی خودرو
+        // و سند تحویل وجه راننده به خزانه؛ هر دو فقط‌افزودنی و ضدتکرار.
+        modelBuilder.Entity<TripStockDisposition>(entity =>
+        {
+            entity.HasKey(d => d.Id);
+            entity.Property(d => d.DocumentNumber).HasMaxLength(30)
+                .IsRequired();
+            entity.Property(d => d.Type).HasMaxLength(30).IsRequired();
+            entity.Property(d => d.Reason).HasMaxLength(1000);
+            entity.Property(d => d.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(d => d.DocumentNumber).IsUnique()
+                .HasFilter("\"DocumentNumber\" <> ''");
+            entity.HasIndex(d => d.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(d => new { d.DistributionTripId, d.Type });
+            entity.HasOne(d => d.DistributionTrip).WithMany()
+                .HasForeignKey(d => d.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(d => d.Lines)
+                .WithOne(l => l.TripStockDisposition)
+                .HasForeignKey(l => l.TripStockDispositionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TripStockDispositionLine>(entity =>
+        {
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.Quantity).HasPrecision(18, 3);
+            entity.Property(l => l.Destination).HasMaxLength(20)
+                .IsRequired();
+            entity.HasOne(l => l.Product).WithMany()
+                .HasForeignKey(l => l.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.StockBatch).WithMany()
+                .HasForeignKey(l => l.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(l => l.DestinationWarehouse).WithMany()
+                .HasForeignKey(l => l.DestinationWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DriverHandover>(entity =>
+        {
+            entity.HasKey(h => h.Id);
+            entity.Property(h => h.HandoverNumber).HasMaxLength(30)
+                .IsRequired();
+            entity.Property(h => h.ExpectedCashCardAmount)
+                .HasPrecision(18, 2);
+            entity.Property(h => h.ActualAmount).HasPrecision(18, 2);
+            entity.Property(h => h.VarianceAmount).HasPrecision(18, 2);
+            entity.Property(h => h.ChequeAmount).HasPrecision(18, 2);
+            entity.Property(h => h.VarianceReason).HasMaxLength(1000);
+            entity.Property(h => h.Notes).HasMaxLength(1000);
+            entity.Property(h => h.IdempotencyKey).HasMaxLength(100);
+            entity.HasIndex(h => h.HandoverNumber).IsUnique()
+                .HasFilter("\"HandoverNumber\" <> ''");
+            entity.HasIndex(h => h.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(h => new { h.DistributionTripId, h.DriverId });
+            entity.HasOne(h => h.DistributionTrip).WithMany()
+                .HasForeignKey(h => h.DistributionTripId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(h => h.Driver).WithMany()
+                .HasForeignKey(h => h.DriverId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(h => h.TreasuryAccount).WithMany()
+                .HasForeignKey(h => h.TreasuryAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(h => h.Lines).WithOne(l => l.DriverHandover)
+                .HasForeignKey(l => l.DriverHandoverId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DriverHandoverLine>(entity =>
+        {
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.Amount).HasPrecision(18, 2);
+            entity.Property(l => l.Method).HasMaxLength(20).IsRequired();
+            // هر وصول راننده حداکثر در یک سند تحویل وجه می‌آید.
+            entity.HasIndex(l => l.DriverCollectionId).IsUnique();
+            entity.HasOne(l => l.DriverCollection).WithMany()
+                .HasForeignKey(l => l.DriverCollectionId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
