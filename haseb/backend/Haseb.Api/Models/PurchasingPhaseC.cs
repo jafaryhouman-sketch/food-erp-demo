@@ -29,6 +29,10 @@ public class SupplierPayment
     // دلیل تأیید پرداخت فاکتور دارای مغایرت؛ فقط وقتی دست‌کم یک فاکتور
     // تخصیص‌یافته وضعیت تطبیق «دارای مغایرت» داشته باشد پر می‌شود.
     public string? VarianceApprovalReason { get; set; }
+    // حساب خزانه‌ی پرداخت (فاز A مالی)؛ پرداخت‌های پیش از خزانه‌داری
+    // خالی‌اند و ردیف دفتر ندارند. پرداخت تازه بدون انتخاب حساب روی
+    // حساب پیش‌فرض می‌نشیند و ردیف دفتر منفی می‌سازد.
+    public int? TreasuryAccountId { get; set; }
     public int? CreatedByUserId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? IdempotencyKey { get; set; }
@@ -43,6 +47,7 @@ public class SupplierPayment
     public string? ReverseIdempotencyKey { get; set; }
 
     public Supplier? Supplier { get; set; }
+    public TreasuryAccount? TreasuryAccount { get; set; }
     public List<SupplierPaymentAllocation> Allocations { get; set; } = new();
 }
 
