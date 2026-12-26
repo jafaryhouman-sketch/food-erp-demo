@@ -117,6 +117,19 @@ public static class AuthSeed
         // finance-reports-fa بخش ۶)؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
         ("finance.dashboard.view", "مشاهده داشبورد مدیریتی و مغایرت‌گیری مالی", "داشبورد مدیریتی"),
         ("finance.alerts.view", "مشاهده هشدارهای مالی", "داشبورد مدیریتی"),
+        // توزیع و ناوگان فاز A (سند طراحی distribution-fleet-fa بخش ۷)؛
+        // فقط به انتهای کاتالوگ اضافه شده‌اند. راننده هیچ‌کدام را ندارد؛
+        // دسترسی «سفرهای من» در فاز B با کد جدا و محدود به سفر خودش می‌آید.
+        ("fleet.vehicles.view", "مشاهده خودروها", "ناوگان"),
+        ("fleet.vehicles.manage", "ساخت و ویرایش خودرو و تغییر وضعیت آن", "ناوگان"),
+        ("fleet.vehicles.delete", "حذف خودرو", "ناوگان"),
+        ("fleet.drivers.view", "مشاهده راننده‌ها", "ناوگان"),
+        ("fleet.drivers.manage", "ساخت و ویرایش راننده و فعال/غیرفعال‌سازی آن", "ناوگان"),
+        ("fleet.drivers.delete", "حذف راننده", "ناوگان"),
+        ("fleet.routes.view", "مشاهده مسیرهای توزیع", "مسیرهای توزیع"),
+        ("fleet.routes.manage", "ساخت و ویرایش مسیر توزیع و فعال/غیرفعال‌سازی آن", "مسیرهای توزیع"),
+        ("fleet.routes.delete", "حذف مسیر توزیع", "مسیرهای توزیع"),
+        ("fleet.routes.assign", "انتساب مشتری به مسیر توزیع", "مسیرهای توزیع"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -155,6 +168,9 @@ public static class AuthSeed
             "orders.discount.approve",
             "invoices.view", "returns.view", "payments.view",
             "reports.overdue.view",
+            // مسیر توزیع با فروش هم هست: مشاهده و انتساب مشتری.
+            "fleet.vehicles.view",
+            "fleet.routes.view", "fleet.routes.assign",
         ],
         ["sales-rep"] =
         [
@@ -165,6 +181,7 @@ public static class AuthSeed
             "orders.view", "orders.create", "orders.update", "orders.confirm",
             "orders.cancel", "orders.re-reserve",
             "invoices.view",
+            "fleet.routes.view",
         ],
         ["warehouse-manager"] =
         [
@@ -186,6 +203,8 @@ public static class AuthSeed
             "purchase-invoices.view",
             // برگشت کالا خروج انبار است؛ تأیید بستانکاری با خرید/مالی است.
             "purchase-returns.view", "purchase-returns.create",
+            // مشاهده‌ی ناوگان برای هماهنگی بارگیری؛ مدیریت با توزیع است.
+            "fleet.vehicles.view", "fleet.drivers.view", "fleet.routes.view",
         ],
         ["storekeeper"] =
         [
@@ -200,6 +219,7 @@ public static class AuthSeed
             "suppliers.view", "purchase-orders.view",
             "purchase-receipts.view", "purchase-receipts.create",
             "purchase-returns.view", "purchase-returns.create",
+            "fleet.vehicles.view",
         ],
         ["distribution-manager"] =
         [
@@ -209,6 +229,13 @@ public static class AuthSeed
             "orders.view", "orders.load", "orders.deliver", "orders.complete",
             "orders.returns.create",
             "invoices.view", "returns.view",
+            // مدیریت کامل ناوگان و مسیرها با مدیر توزیع است (فاز A).
+            "fleet.vehicles.view", "fleet.vehicles.manage",
+            "fleet.vehicles.delete",
+            "fleet.drivers.view", "fleet.drivers.manage",
+            "fleet.drivers.delete",
+            "fleet.routes.view", "fleet.routes.manage",
+            "fleet.routes.delete", "fleet.routes.assign",
         ],
         ["driver"] =
         [
