@@ -166,6 +166,10 @@ public static class AuthSeed
         ],
     };
 
+    // کدهای کاتالوگ برای ساخت policy هر دسترسی در Program.cs (فاز B).
+    public static IReadOnlyList<string> PermissionCodes =>
+        PermissionCatalog.Select(p => p.Code).ToArray();
+
     public static Permission[] Permissions => PermissionCatalog
         .Select((p, i) => new Permission
         {
