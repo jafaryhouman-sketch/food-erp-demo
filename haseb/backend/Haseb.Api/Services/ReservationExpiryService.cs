@@ -34,6 +34,10 @@ public class ReservationExpiryService(
             var db = scope.ServiceProvider.GetRequiredService<HasebDbContext>();
             var expired = await ReservationService.ExpireOverdueAsync(
                 db, cancellationToken: cancellationToken);
+            // سفارش‌های رزروشده‌ای که رزروشان منقضی شد به «تأییدشده (بدون
+            // رزرو)» برمی‌گردند و پرچم رزرو مجدد می‌گیرند (فاز B سفارش).
+            await OrderService.SyncExpiredOrderReservationsAsync(
+                db, cancellationToken);
             if (expired > 0)
                 logger.LogInformation(
                     "رزرو منقضی آزاد شد: {Count} رزرو", expired);
