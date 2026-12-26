@@ -43,7 +43,10 @@ type OrderLine = {
   isPriceOverridden: boolean; discountPercent: number; taxRatePercent: number
   lineSubtotal: number; lineDiscountAmount: number; orderDiscountAllocated: number
   lineTaxAmount: number; lineTotal: number
-  deliveredQuantity: number; returnedQuantity: number
+  loadedQuantity?: number; deliveredQuantity: number; returnedQuantity: number
+  remainingCancelledQuantity?: number
+  remainingToLoadQuantity?: number; loadedUndeliveredQuantity?: number
+  returnableQuantity?: number
 }
 type SalesOrder = {
   id: number; orderNumber: string; customerId: number
@@ -61,6 +64,7 @@ type SalesOrder = {
   reservationStatusLabel?: string | null; reservationExpiresAt?: string | null
   createdAt: string; confirmedAt?: string | null
   cancelledAt?: string | null; cancelReason?: string | null
+  completedAt?: string | null; completionReason?: string | null
   lines: OrderLine[]
 }
 type OrderLineForm = {
@@ -76,6 +80,113 @@ const orderStatusLabels: Record<string, string> = {
   PartiallyDelivered: 'تحویل جزئی', Delivered: 'تحویل‌شده',
   Completed: 'تکمیل‌شده', Cancelled: 'لغوشده',
 }
+
+// بارگیری، تحویل، فاکتور، مرجوعی و وصول (فاز C چرخه‌ی مشتری و سفارش)
+type InvoiceLine = {
+  id: number; salesOrderLineId: number; productId: number
+  productCode?: string; productName?: string; baseUnit?: string
+  quantity: number; unitPrice: number; discountPercent: number
+  taxRatePercent: number; lineSubtotal: number; lineDiscountAmount: number
+  orderDiscountAllocated: number; lineTaxAmount: number; lineTotal: number
+}
+type SalesInvoice = {
+  id: number; invoiceNumber: string; customerId: number
+  customerCode?: string; customerName?: string
+  salesOrderId: number; orderNumber?: string
+  salesDeliveryId: number; deliveryNumber?: string
+  issuedAt: string; dueDate: string; paymentTermsDays: number
+  subtotal: number; lineDiscountTotal: number; orderDiscountTotal: number
+  discountTotal: number; taxTotal: number; grandTotal: number
+  amountPaid: number; amountRemaining: number
+  status: string; statusLabel: string; lines: InvoiceLine[]
+}
+type PaymentAllocation = {
+  id: number; salesInvoiceId: number; invoiceNumber?: string; amount: number
+}
+type CustomerPayment = {
+  id: number; paymentNumber: string; customerId: number
+  customerCode?: string; customerName?: string
+  amount: number; method: string; methodLabel: string
+  paymentDate: string; reference?: string | null; notes?: string | null
+  isReversed: boolean; reversedAt?: string | null
+  reversalReason?: string | null
+  allocatedAmount: number; unallocatedAmount: number
+  allocations: PaymentAllocation[]
+}
+type SalesReturnLine = {
+  id: number; salesOrderLineId: number; productId: number
+  productCode?: string; productName?: string; baseUnit?: string
+  stockBatchId: number; batchCode?: string; expiryDate?: string | null
+  quantity: number; acceptedQuantity?: number | null
+  unitPrice: number; creditAmount: number
+}
+type SalesReturn = {
+  id: number; returnNumber: string; customerId: number
+  customerCode?: string; customerName?: string
+  salesOrderId: number; orderNumber?: string
+  salesInvoiceId?: number | null; invoiceNumber?: string | null
+  status: string; statusLabel: string; reason: string
+  notes?: string | null; createdAt: string
+  creditNoteNumber?: string | null; creditAmount: number
+  inspectedAt?: string | null; inspectedBy?: string | null
+  lines: SalesReturnLine[]
+}
+type LoadingLine = {
+  id: number; salesOrderLineId: number; productId: number
+  productCode?: string; productName?: string; baseUnit?: string
+  batchCode?: string; expiryDate?: string | null
+  quantity: number; deliveredQuantity: number
+  returnedToWarehouseQuantity: number; onVehicleQuantity: number
+}
+type SalesLoading = {
+  id: number; loadingNumber: string; salesOrderId: number
+  orderNumber?: string; fromWarehouseName?: string
+  transitWarehouseName?: string; notes?: string | null; createdAt: string
+  lines: LoadingLine[]
+}
+type SalesDelivery = {
+  id: number; deliveryNumber: string; salesOrderId: number
+  orderNumber?: string; customerName?: string
+  receiverName?: string | null; notes?: string | null; deliveredAt: string
+  invoiceId?: number | null; invoiceNumber?: string | null
+  lines: { id: number; productName?: string; batchCode?: string; quantity: number; baseUnit?: string }[]
+}
+type OrderDocuments = {
+  order: SalesOrder; loadings: SalesLoading[]; deliveries: SalesDelivery[]
+  invoices: SalesInvoice[]; returns: SalesReturn[]
+}
+type TimelineEvent = {
+  at: string; type: string; title: string
+  description?: string | null; documentNumber?: string | null
+}
+type StatementEntry = {
+  date: string; type: string; typeLabel: string; documentNumber: string
+  description?: string | null; debit: number; credit: number
+  runningBalance: number
+}
+type CustomerStatement = {
+  balance: {
+    customerId: number; customerCode: string; customerName: string
+    creditLimit: number; paymentTermsDays: number
+    openInvoiceTotal: number; returnCreditTotal: number; paymentTotal: number
+    balance: number; availableCredit: number
+    confirmedOrderExposure: number; creditExposure: number
+    unappliedCredit: number; overdueInvoiceTotal: number
+    overdueInvoiceCount: number
+  }
+  entries: StatementEntry[]
+  invoices: SalesInvoice[]
+  payments: CustomerPayment[]
+  returns: SalesReturn[]
+}
+const invoiceStatusLabels: Record<string, string> = {
+  Unpaid: 'پرداخت‌نشده', PartiallyPaid: 'پرداخت جزئی',
+  Paid: 'تسویه‌شده', Overdue: 'سررسیدگذشته',
+}
+const paymentMethodLabels: Record<string, string> = {
+  Cash: 'نقد', Card: 'کارت', Cheque: 'چک', Transfer: 'حواله/کارت‌به‌کارت', Other: 'سایر',
+}
+
 type CustomerForm = {
   code: string; name: string; type: string; contactName: string; phone: string
   city: string; address: string; taxId: string; creditLimit: string
@@ -166,7 +277,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance'>('products')
   const [inventory, setInventory] = useState<InventoryRow[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
   const [movementProductId, setMovementProductId] = useState('')
@@ -311,6 +422,28 @@ export default function App() {
   const [salesMaxDiscount, setSalesMaxDiscount] = useState(10)
   const orderCreateKey = useRef<string | null>(null)
   const orderActionKeys = useRef<Record<string, string>>({})
+
+  // فاکتور، وصول و مرجوعی (فاز C چرخه‌ی مشتری و سفارش)
+  const [invoices, setInvoices] = useState<SalesInvoice[]>([])
+  const [invoiceSearch, setInvoiceSearch] = useState('')
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('')
+  const [invoiceOverdueOnly, setInvoiceOverdueOnly] = useState(false)
+  const [selectedInvoice, setSelectedInvoice] = useState<SalesInvoice | null>(null)
+  const [payments, setPayments] = useState<CustomerPayment[]>([])
+  const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([])
+  const [financeActionId, setFinanceActionId] = useState<number | null>(null)
+  const [orderDocuments, setOrderDocuments] = useState<OrderDocuments | null>(null)
+  const [orderTimeline, setOrderTimeline] = useState<TimelineEvent[]>([])
+  const [statementCustomerId, setStatementCustomerId] = useState('')
+  const [statement, setStatement] = useState<CustomerStatement | null>(null)
+  const [paymentCustomerId, setPaymentCustomerId] = useState('')
+  const [paymentAmount, setPaymentAmount] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState('Cash')
+  const [paymentDate, setPaymentDate] = useState('')
+  const [paymentReference, setPaymentReference] = useState('')
+  const [paymentAllocations, setPaymentAllocations] = useState<Record<number, string>>({})
+  const [paymentSaving, setPaymentSaving] = useState(false)
+  const paymentCreateKey = useRef<string | null>(null)
 
   async function loadProducts() {
     try {
@@ -1600,6 +1733,271 @@ export default function App() {
     } finally { setOrderActionId(null) }
   }
 
+
+  // ---- فاز C: بارگیری، تحویل، مرجوعی، فاکتور و وصول ----
+
+  async function loadOrderDocuments(orderId: number) {
+    try {
+      const [docsResponse, timelineResponse] = await Promise.all([
+        fetch(`/api/v1/orders/${orderId}/documents`),
+        fetch(`/api/v1/orders/${orderId}/timeline`),
+      ])
+      if (docsResponse.ok) setOrderDocuments(await docsResponse.json())
+      if (timelineResponse.ok)
+        setOrderTimeline((await timelineResponse.json()).events as TimelineEvent[])
+    } catch { /* اسناد و خط زمانی مکمل جزئیات‌اند؛ خطای اصلی جدا نمایش داده می‌شود */ }
+  }
+
+  function selectOrder(order: SalesOrder) {
+    setSelectedOrder(order)
+    setOrderDocuments(null); setOrderTimeline([])
+    void loadOrderDocuments(order.id)
+  }
+
+  // مقدار هر ردیف برای بارگیری/تحویل/مرجوعی از کاربر گرفته می‌شود؛
+  // پیش‌فرض همه‌ی باقی‌مانده‌ی همان عملیات است و صفر یعنی این ردیف نه.
+  function promptLineQuantities(
+    order: SalesOrder, title: string,
+    remainingOf: (line: OrderLine) => number,
+  ): { orderLineId: number; quantity: number }[] | null {
+    const lines: { orderLineId: number; quantity: number }[] = []
+    for (const line of order.lines) {
+      const remaining = remainingOf(line)
+      if (remaining <= 0) continue
+      const answer = window.prompt(
+        `${title} — «${line.productName}» (باقی‌مانده ${money(remaining)} ${line.baseUnit || ''}):`,
+        String(remaining))
+      if (answer === null) return null
+      const quantity = Number(answer)
+      if (!(quantity >= 0)) { setError('مقدار واردشده معتبر نیست.'); return null }
+      if (quantity > 0) lines.push({ orderLineId: line.id, quantity })
+    }
+    if (lines.length === 0) { setError('مقداری برای این عملیات انتخاب نشد.'); return null }
+    return lines
+  }
+
+  async function orderFulfillmentAction(
+    order: SalesOrder, action: 'load' | 'deliver' | 'complete' | 'returns',
+    body: Record<string, unknown>, successMessage: string,
+  ) {
+    setOrderActionId(order.id); setError('')
+    try {
+      const response = await fetch(`/api/v1/orders/${order.id}/${action}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': newIdempotencyKey(action),
+        },
+        body: JSON.stringify(body),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok) {
+        if (result?.order) setSelectedOrder(result.order as SalesOrder)
+        throw new Error(result?.error || 'عملیات انجام نشد.')
+      }
+      const updated = (result.order || result) as SalesOrder
+      setSelectedOrder(updated)
+      await loadOrders()
+      await loadOrderDocuments(order.id)
+      window.alert(successMessage)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای عملیات سفارش')
+      loadOrders().catch(() => undefined)
+    } finally { setOrderActionId(null) }
+  }
+
+  async function loadOrderGoods(order: SalesOrder) {
+    const lines = promptLineQuantities(order, 'بارگیری',
+      l => l.remainingToLoadQuantity ?? (l.baseQuantity - (l.loadedQuantity || 0)))
+    if (!lines) return
+    if (!window.confirm(`بارگیری سفارش ${order.orderNumber} ثبت شود؟ کالا از رزرو مصرف و به انبار در راهِ خودرو منتقل می‌شود.`)) return
+    await orderFulfillmentAction(order, 'load', { lines },
+      'بارگیری ثبت شد؛ کالا روی خودرو (انبار در راه) است.')
+  }
+
+  async function deliverOrderGoods(order: SalesOrder) {
+    const lines = promptLineQuantities(order, 'تحویل',
+      l => l.loadedUndeliveredQuantity ?? ((l.loadedQuantity || 0) - l.deliveredQuantity))
+    if (!lines) return
+    const receiverName = window.prompt('نام گیرنده‌ی کالا (اختیاری):') || null
+    if (!window.confirm(`تحویل سفارش ${order.orderNumber} ثبت و فاکتور همین تحویل صادر شود؟`)) return
+    await orderFulfillmentAction(order, 'deliver', { lines, receiverName },
+      'تحویل ثبت و فاکتور صادر شد؛ جزئیات در اسناد سفارش و صفحه‌ی فاکتورها و وصول است.')
+  }
+
+  async function returnOrderGoods(order: SalesOrder) {
+    const lines = promptLineQuantities(order, 'مرجوعی',
+      l => l.returnableQuantity ?? (l.deliveredQuantity - l.returnedQuantity))
+    if (!lines) return
+    const reason = window.prompt('دلیل مرجوعی (الزامی):')
+    if (!reason) return
+    if (!window.confirm('مرجوعی در قرنطینه دریافت شود؟ بستانکاری پس از تأیید بررسی صادر می‌شود.')) return
+    await orderFulfillmentAction(order, 'returns', { lines, reason },
+      'مرجوعی در قرنطینه دریافت شد؛ برای بستانکاری، بررسی آن را در صفحه‌ی فاکتورها و وصول تأیید کنید.')
+  }
+
+  async function completeOrder(order: SalesOrder) {
+    const hasRemaining = order.lines.some(
+      l => l.deliveredQuantity + (l.remainingCancelledQuantity || 0) < l.baseQuantity)
+    let reason: string | null = null
+    if (hasRemaining) {
+      reason = window.prompt(
+        'سفارش باقی‌مانده‌ی تحویل‌نشده دارد؛ دلیل لغو باقی‌مانده را وارد کنید (کالای روی خودرو به انبار برمی‌گردد و رزرو آزاد می‌شود):')
+      if (!reason) return
+    } else if (!window.confirm(`سفارش ${order.orderNumber} تکمیل شود؟`)) return
+    await orderFulfillmentAction(order, 'complete', { reason },
+      'سفارش تکمیل شد.')
+  }
+
+  async function loadFinance() {
+    const params = new URLSearchParams({ pageSize: '500' })
+    if (invoiceSearch.trim()) params.set('search', invoiceSearch.trim())
+    if (invoiceStatusFilter) params.set('status', invoiceStatusFilter)
+    if (invoiceOverdueOnly) params.set('overdueOnly', 'true')
+    const [invoiceResponse, paymentResponse, returnResponse, customerResponse] =
+      await Promise.all([
+        fetch(`/api/v1/invoices?${params.toString()}`),
+        fetch('/api/v1/payments?includeReversed=true'),
+        fetch('/api/v1/returns'),
+        fetch('/api/v1/customers?pageSize=500'),
+      ])
+    const invoiceBody = await invoiceResponse.json().catch(() => null)
+    if (!invoiceResponse.ok)
+      throw new Error(invoiceBody?.error || 'دریافت فهرست فاکتورها ناموفق بود.')
+    const list = invoiceBody.items as SalesInvoice[]
+    setInvoices(list)
+    setSelectedInvoice(previous => previous
+      ? list.find(i => i.id === previous.id) || previous : previous)
+    if (paymentResponse.ok)
+      setPayments((await paymentResponse.json()).items as CustomerPayment[])
+    if (returnResponse.ok)
+      setSalesReturns((await returnResponse.json()).items as SalesReturn[])
+    if (customerResponse.ok)
+      setCustomers((await customerResponse.json()).items as Customer[])
+    setApiConnected(true)
+  }
+
+  async function approveReturn(salesReturn: SalesReturn) {
+    const lines: { returnLineId: number; acceptedQuantity: number }[] = []
+    for (const line of salesReturn.lines) {
+      const answer = window.prompt(
+        `بررسی مرجوعی ${salesReturn.returnNumber} — مقدار پذیرفته‌شده‌ی «${line.productName}» از ${money(line.quantity)} ${line.baseUnit || ''}:`,
+        String(line.quantity))
+      if (answer === null) return
+      const acceptedQuantity = Number(answer)
+      if (!(acceptedQuantity >= 0)) { setError('مقدار پذیرفته‌شده معتبر نیست.'); return }
+      lines.push({ returnLineId: line.id, acceptedQuantity })
+    }
+    const inspectedBy = window.prompt('نام بررسی‌کننده (اختیاری):') || null
+    if (!window.confirm('بستانکاری به مقدار پذیرفته‌شده صادر و روی فاکتورهای باز مشتری اعمال شود؟ کالا در قرنطینه می‌ماند.')) return
+    setFinanceActionId(salesReturn.id); setError('')
+    try {
+      const response = await fetch(`/api/v1/returns/${salesReturn.id}/approve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': newIdempotencyKey('approve-return'),
+        },
+        body: JSON.stringify({ lines, inspectedBy }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'تأیید بررسی مرجوعی انجام نشد.')
+      await loadFinance()
+      window.alert(body.salesReturn?.creditNoteNumber
+        ? `بستانکاری ${body.salesReturn.creditNoteNumber} به مبلغ ${money(body.salesReturn.creditAmount)} تومان صادر شد.`
+        : 'مرجوعی در بررسی رد شد و بستانکاری صادر نشد.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای بررسی مرجوعی')
+    } finally { setFinanceActionId(null) }
+  }
+
+  async function reversePayment(payment: CustomerPayment) {
+    const reason = window.prompt(
+      `دلیل برگشت دریافت ${payment.paymentNumber} (${money(payment.amount)} تومان) را وارد کنید؛ سند حذف نمی‌شود و با سند برگشتی اصلاح می‌شود:`)
+    if (!reason) return
+    setFinanceActionId(payment.id); setError('')
+    try {
+      const response = await fetch(`/api/v1/payments/${payment.id}/reverse`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': newIdempotencyKey('reverse-payment'),
+        },
+        body: JSON.stringify({ reason }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'برگشت دریافت انجام نشد.')
+      await loadFinance()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای برگشت دریافت')
+    } finally { setFinanceActionId(null) }
+  }
+
+  const paymentCustomerInvoices = invoices.filter(
+    i => i.customerId === Number(paymentCustomerId) && i.amountRemaining > 0)
+  const paymentAllocatedTotal = Object.entries(paymentAllocations)
+    .reduce((sum, [, value]) => sum + (Number(value) || 0), 0)
+
+  async function savePayment(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!paymentCustomerId) { setError('مشتری دریافت را انتخاب کنید.'); return }
+    const amount = Number(paymentAmount)
+    if (!(amount > 0)) { setError('مبلغ دریافت باید مثبت باشد.'); return }
+    const allocations = Object.entries(paymentAllocations)
+      .map(([invoiceId, value]) => ({
+        invoiceId: Number(invoiceId), amount: Number(value) || 0,
+      }))
+      .filter(a => a.amount > 0)
+    if (allocations.reduce((s, a) => s + a.amount, 0) > amount) {
+      setError('جمع تخصیص‌ها نمی‌تواند از مبلغ دریافت بیشتر باشد.'); return
+    }
+    const unallocated = amount - allocations.reduce((s, a) => s + a.amount, 0)
+    if (!window.confirm(
+      `دریافت ${money(amount)} تومان ثبت شود؟${unallocated > 0 ? ` ${money(unallocated)} تومان آن پیش‌دریافت مشتری می‌ماند و روی فاکتورهای بعدی اعمال می‌شود.` : ''}`))
+      return
+    setPaymentSaving(true); setError('')
+    if (!paymentCreateKey.current)
+      paymentCreateKey.current = newIdempotencyKey('payment')
+    try {
+      const response = await fetch('/api/v1/payments', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': paymentCreateKey.current,
+        },
+        body: JSON.stringify({
+          customerId: Number(paymentCustomerId), amount,
+          method: paymentMethod,
+          paymentDate: paymentDate
+            ? new Date(paymentDate).toISOString() : null,
+          reference: paymentReference || null, allocations,
+        }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'ثبت دریافت انجام نشد.')
+      paymentCreateKey.current = null
+      setPaymentAmount(''); setPaymentReference(''); setPaymentAllocations({})
+      await loadFinance()
+      window.alert(`دریافت ${body.paymentNumber} ثبت شد.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای ثبت دریافت')
+    } finally { setPaymentSaving(false) }
+  }
+
+  async function loadStatement(customerId: string) {
+    setStatementCustomerId(customerId)
+    setStatement(null)
+    if (!customerId) return
+    try {
+      const response = await fetch(`/api/v1/customers/${customerId}/statement`)
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'دریافت صورتحساب مشتری ناموفق بود.')
+      setStatement(body as CustomerStatement)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطای صورتحساب مشتری')
+    }
+  }
+
   return (
     <div className="app-shell" dir="rtl">
       <aside className="sidebar">
@@ -1617,6 +2015,7 @@ export default function App() {
           <button className={`nav-item ${activePage === 'orders' ? 'selected' : ''}`} onClick={() => { setActivePage('orders'); setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>↗</span> فروش و سفارش‌ها</button>
           <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>
           <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>
+          <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>
           <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([loadProducts(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>
           <div className="nav-item"><span>⇄</span> تأمین‌کنندگان</div>
           <div className="nav-item"><span>◫</span> گزارش‌ها</div>
@@ -1634,7 +2033,7 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
@@ -1835,7 +2234,7 @@ export default function App() {
                       <td>{order.reservationId ? <>#{money(order.reservationId)}<br /><small>{order.reservationStatusLabel || ''}</small></> : '—'}</td>
                       <td>
                         <div className="row-actions">
-                          <button title="جزئیات" onClick={() => setSelectedOrder(order)}>◫</button>
+                          <button title="جزئیات" onClick={() => selectOrder(order)}>◫</button>
                           {order.status === 'Draft' && <button title="ویرایش پیش‌نویس" onClick={() => openEditOrder(order)}>✎</button>}
                           {order.status === 'Draft' && <button title="تأیید و رزرو" disabled={orderActionId === order.id} onClick={() => confirmOrder(order)}>✓</button>}
                           {order.status === 'Confirmed' && <button title="رزرو مجدد" disabled={orderActionId === order.id} onClick={() => reReserveOrder(order)}>↻</button>}
@@ -1870,6 +2269,20 @@ export default function App() {
                   {selectedOrder.status === 'Draft' && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => confirmOrder(selectedOrder)}>تأیید و رزرو موجودی</button>}
                   {selectedOrder.status === 'Confirmed' && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => reReserveOrder(selectedOrder)}>رزرو مجدد</button>}
                   {['Draft', 'Confirmed', 'Reserved'].includes(selectedOrder.status) && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => cancelOrder(selectedOrder)}>لغو سفارش</button>}
+                  {['Reserved', 'Loaded', 'PartiallyDelivered'].includes(selectedOrder.status)
+                    && selectedOrder.lines.some(l => (l.remainingToLoadQuantity ?? 0) > 0)
+                    && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => loadOrderGoods(selectedOrder)}>بارگیری</button>}
+                  {['Loaded', 'PartiallyDelivered'].includes(selectedOrder.status)
+                    && selectedOrder.lines.some(l => (l.loadedUndeliveredQuantity ?? 0) > 0)
+                    && <button className="primary-button" disabled={orderActionId === selectedOrder.id} onClick={() => deliverOrderGoods(selectedOrder)}>تحویل و صدور فاکتور</button>}
+                  {['PartiallyDelivered', 'Delivered', 'Completed'].includes(selectedOrder.status)
+                    && selectedOrder.lines.some(l => (l.returnableQuantity ?? 0) > 0)
+                    && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => returnOrderGoods(selectedOrder)}>ثبت مرجوعی</button>}
+                  {['Loaded', 'PartiallyDelivered', 'Delivered'].includes(selectedOrder.status)
+                    && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => completeOrder(selectedOrder)}>تکمیل سفارش</button>}
+                  {(selectedOrder.status === 'Loaded' || selectedOrder.status === 'PartiallyDelivered')
+                    && selectedOrder.needsReReservation
+                    && <button className="secondary-button" disabled={orderActionId === selectedOrder.id} onClick={() => reReserveOrder(selectedOrder)}>رزرو مجدد باقی‌مانده</button>}
                 </div>
               </div>
               {selectedOrder.status === 'Confirmed' && selectedOrder.needsReReservation && (
@@ -1891,6 +2304,7 @@ export default function App() {
                     <tr>
                       <th>کالا</th><th>مقدار</th><th>قیمت واحد پایه</th><th>منبع قیمت</th>
                       <th>تخفیف ردیف</th><th>مالیات</th><th>جمع ردیف</th>
+                      <th>بارگیری / تحویل / مرجوعی</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1903,6 +2317,9 @@ export default function App() {
                         <td>{money(line.discountPercent)}٪ ({money(line.lineDiscountAmount)} تومان)</td>
                         <td>{money(line.taxRatePercent)}٪ ({money(line.lineTaxAmount)} تومان)</td>
                         <td className="price-cell">{money(line.lineTotal)} <small>تومان</small></td>
+                        <td>{money(line.loadedQuantity || 0)} / {money(line.deliveredQuantity)} / {money(line.returnedQuantity)} {line.baseUnit}
+                          {(line.remainingCancelledQuantity || 0) > 0 ? <><br /><small>باقی‌مانده‌ی لغوشده: {money(line.remainingCancelledQuantity || 0)}</small></> : null}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1915,8 +2332,455 @@ export default function App() {
                 </span>
                 <strong>جمع نهایی: {money(selectedOrder.grandTotal)} تومان</strong>
               </div>
+              {orderDocuments && orderDocuments.order.id === selectedOrder.id && (
+                <>
+                  <div className="table-heading">
+                    <div>
+                      <h2>اسناد سفارش</h2>
+                      <span>بارگیری، تحویل، فاکتور و مرجوعی‌های این سفارش؛ سند نهایی حذف نمی‌شود.</span>
+                    </div>
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr><th>سند</th><th>شماره</th><th>تاریخ</th><th>جزئیات</th><th>مبلغ / وضعیت</th></tr>
+                      </thead>
+                      <tbody>
+                        {orderDocuments.loadings.map(l => (
+                          <tr key={`load-${l.id}`}>
+                            <td>بارگیری</td>
+                            <td><span className="product-code">{l.loadingNumber}</span></td>
+                            <td>{new Date(l.createdAt).toLocaleString('fa-IR')}</td>
+                            <td>{l.lines.map(x => `${x.productName} ${money(x.quantity)} ${x.baseUnit || ''} (بچ ${x.batchCode || '—'}، روی خودرو ${money(x.onVehicleQuantity)})`).join('؛ ')}</td>
+                            <td>{l.fromWarehouseName} ← {l.transitWarehouseName}</td>
+                          </tr>
+                        ))}
+                        {orderDocuments.deliveries.map(d => (
+                          <tr key={`deliver-${d.id}`}>
+                            <td>تحویل</td>
+                            <td><span className="product-code">{d.deliveryNumber}</span></td>
+                            <td>{new Date(d.deliveredAt).toLocaleString('fa-IR')}</td>
+                            <td>{d.lines.map(x => `${x.productName} ${money(x.quantity)} ${x.baseUnit || ''} (بچ ${x.batchCode || '—'})`).join('؛ ')}{d.receiverName ? ` — گیرنده: ${d.receiverName}` : ''}</td>
+                            <td>{d.invoiceNumber ? `فاکتور ${d.invoiceNumber}` : '—'}</td>
+                          </tr>
+                        ))}
+                        {orderDocuments.invoices.map(i => (
+                          <tr key={`invoice-${i.id}`}>
+                            <td>فاکتور</td>
+                            <td><span className="product-code">{i.invoiceNumber}</span></td>
+                            <td>{new Date(i.issuedAt).toLocaleDateString('fa-IR')} — موعد {new Date(i.dueDate).toLocaleDateString('fa-IR')}</td>
+                            <td>جمع {money(i.grandTotal)} — پرداخت‌شده {money(i.amountPaid)} — مانده {money(i.amountRemaining)} تومان</td>
+                            <td><span className={`status ${i.status === 'Paid' ? 'status-active' : 'status-inactive'}`}><i /> {i.statusLabel}</span></td>
+                          </tr>
+                        ))}
+                        {orderDocuments.returns.map(r => (
+                          <tr key={`return-${r.id}`}>
+                            <td>مرجوعی</td>
+                            <td><span className="product-code">{r.returnNumber}</span></td>
+                            <td>{new Date(r.createdAt).toLocaleString('fa-IR')}</td>
+                            <td>{r.reason} — {r.lines.map(x => `${x.productName} ${money(x.quantity)} ${x.baseUnit || ''} (بچ ${x.batchCode || '—'})`).join('؛ ')}</td>
+                            <td>{r.statusLabel}{r.creditNoteNumber ? ` — ${r.creditNoteNumber}: ${money(r.creditAmount)} تومان` : ''}</td>
+                          </tr>
+                        ))}
+                        {orderDocuments.loadings.length + orderDocuments.deliveries.length
+                          + orderDocuments.invoices.length + orderDocuments.returns.length === 0 && (
+                          <tr><td colSpan={5} className="empty-state">هنوز سندی برای این سفارش ثبت نشده است؛ پس از بارگیری و تحویل، اسناد اینجا دیده می‌شوند.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+              {orderTimeline.length > 0 && (
+                <>
+                  <div className="table-heading">
+                    <div>
+                      <h2>خط زمانی سفارش</h2>
+                      <span>از ثبت سفارش تا وصول؛ هر رویداد با سند خودش.</span>
+                    </div>
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr><th>زمان</th><th>رویداد</th><th>سند</th><th>توضیح</th></tr>
+                      </thead>
+                      <tbody>
+                        {orderTimeline.map((event, index) => (
+                          <tr key={`${event.type}-${index}`}>
+                            <td>{new Date(event.at).toLocaleString('fa-IR')}</td>
+                            <td className="product-name">{event.title}</td>
+                            <td>{event.documentNumber ? <span className="product-code">{event.documentNumber}</span> : '—'}</td>
+                            <td>{event.description || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </section>
           )}
+        </section> : activePage === 'finance' ? <section className="page-content">
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">چرخه‌ی مشتری و سفارش</div>
+              <h1>فاکتورها و وصول</h1>
+              <p>فاکتور فقط از تحویل صادر می‌شود و حذف نمی‌شود؛ دریافت می‌تواند جزئی و میان چند فاکتور تخصیص یابد و اضافه‌پرداخت پیش‌دریافت مشتری می‌ماند. مرجوعی پس از تأیید بررسی بستانکاری می‌شود.</p>
+            </div>
+            <button className="refresh-button" title="به‌روزرسانی" onClick={() => { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}>↻</button>
+          </div>
+
+          <section className="stats-grid">
+            <article className="stat-card">
+              <div className="stat-icon violet">▦</div>
+              <div><span>مانده‌ی فاکتورهای فهرست (تومان)</span><strong>{money(invoices.reduce((s, i) => s + i.amountRemaining, 0))}</strong></div>
+            </article>
+            <article className="stat-card">
+              <div className="stat-icon orange">!</div>
+              <div><span>سررسیدگذشته (تومان)</span><strong>{money(invoices.filter(i => i.status === 'Overdue').reduce((s, i) => s + i.amountRemaining, 0))}</strong></div>
+            </article>
+            <article className="stat-card">
+              <div className="stat-icon green">✓</div>
+              <div><span>مرجوعی در انتظار بررسی</span><strong>{money(salesReturns.filter(r => r.status === 'Received').length)}</strong></div>
+            </article>
+          </section>
+
+          {error && <div className="alert">{error}</div>}
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>فهرست فاکتورها</h2>
+                <span>{money(invoices.length)} فاکتور؛ وضعیت پرداخت از تخصیص دریافت و بستانکاری محاسبه می‌شود.</span>
+              </div>
+              <div className="table-actions">
+                <div className="search-box">
+                  <span>⌕</span>
+                  <input value={invoiceSearch} onChange={(e) => setInvoiceSearch(e.target.value)} placeholder="جست‌وجوی شماره فاکتور، سفارش یا مشتری..." />
+                </div>
+                <select aria-label="فیلتر وضعیت فاکتور" value={invoiceStatusFilter} onChange={(e) => setInvoiceStatusFilter(e.target.value)}>
+                  <option value="">همه وضعیت‌ها</option>
+                  {Object.entries(invoiceStatusLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                <label className="active-toggle">
+                  <input type="checkbox" checked={invoiceOverdueOnly} onChange={(e) => setInvoiceOverdueOnly(e.target.checked)} />
+                  فقط سررسیدگذشته‌ها
+                </label>
+                <button className="refresh-button" title="جست‌وجو و به‌روزرسانی" onClick={() => { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}>↻</button>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>شماره فاکتور</th><th>مشتری</th><th>سفارش / تحویل</th>
+                    <th>صدور / موعد</th><th>جمع کل</th><th>پرداخت‌شده</th>
+                    <th>مانده</th><th>وضعیت</th><th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr><td colSpan={9} className="empty-state">در حال دریافت اطلاعات...</td></tr>
+                  ) : invoices.length === 0 ? (
+                    <tr><td colSpan={9} className="empty-state">
+                      <div className="empty-icon">▦</div>
+                      <strong>فاکتوری پیدا نشد</strong>
+                      <span>فاکتور با تحویل سفارش صادر می‌شود؛ اول از صفحه‌ی سفارش‌ها بارگیری و تحویل را انجام دهید.</span>
+                    </td></tr>
+                  ) : invoices.map((invoice) => (
+                    <tr key={invoice.id} className={selectedInvoice?.id === invoice.id ? 'row-highlight' : ''}>
+                      <td><span className="product-code">{invoice.invoiceNumber}</span></td>
+                      <td className="product-name">{invoice.customerName || '—'}{invoice.customerCode ? <><br /><small>{invoice.customerCode}</small></> : null}</td>
+                      <td>{invoice.orderNumber || '—'}<br /><small>{invoice.deliveryNumber || ''}</small></td>
+                      <td>{new Date(invoice.issuedAt).toLocaleDateString('fa-IR')}<br /><small>موعد {new Date(invoice.dueDate).toLocaleDateString('fa-IR')} ({money(invoice.paymentTermsDays)} روز)</small></td>
+                      <td className="price-cell">{money(invoice.grandTotal)} <small>تومان</small></td>
+                      <td className="price-cell">{money(invoice.amountPaid)} <small>تومان</small></td>
+                      <td className="price-cell">{money(invoice.amountRemaining)} <small>تومان</small></td>
+                      <td>
+                        <span className={`status ${invoice.status === 'Paid' ? 'status-active' : 'status-inactive'}`}>
+                          <i /> {invoice.statusLabel}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <button title="جزئیات فاکتور" onClick={() => setSelectedInvoice(invoice)}>◫</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {selectedInvoice && (
+            <section className="table-card">
+              <div className="table-heading">
+                <div>
+                  <h2>جزئیات فاکتور {selectedInvoice.invoiceNumber}</h2>
+                  <span>
+                    {selectedInvoice.customerName} — سفارش {selectedInvoice.orderNumber} — تحویل {selectedInvoice.deliveryNumber} —
+                    صدور {new Date(selectedInvoice.issuedAt).toLocaleDateString('fa-IR')}، موعد {new Date(selectedInvoice.dueDate).toLocaleDateString('fa-IR')} — {selectedInvoice.statusLabel}
+                  </span>
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>کالا</th><th>مقدار تحویل</th><th>قیمت واحد</th>
+                      <th>تخفیف</th><th>مالیات</th><th>جمع ردیف</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedInvoice.lines.map((line) => (
+                      <tr key={line.id}>
+                        <td className="product-name">{line.productName || '—'}{line.productCode ? <><br /><small>{line.productCode}</small></> : null}</td>
+                        <td>{money(line.quantity)} {line.baseUnit}</td>
+                        <td className="price-cell">{money(line.unitPrice)} <small>تومان</small></td>
+                        <td>{money(line.lineDiscountAmount + line.orderDiscountAllocated)} تومان</td>
+                        <td>{money(line.taxRatePercent)}٪ ({money(line.lineTaxAmount)} تومان)</td>
+                        <td className="price-cell">{money(line.lineTotal)} <small>تومان</small></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-footer">
+                <span>
+                  جمع خام {money(selectedInvoice.subtotal)} — تخفیف {money(selectedInvoice.discountTotal)} —
+                  مالیات {money(selectedInvoice.taxTotal)} — پرداخت‌شده {money(selectedInvoice.amountPaid)} تومان
+                </span>
+                <strong>جمع فاکتور: {money(selectedInvoice.grandTotal)} تومان — مانده: {money(selectedInvoice.amountRemaining)} تومان</strong>
+              </div>
+            </section>
+          )}
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>ثبت دریافت وجه از مشتری</h2>
+                <span>مبلغ را میان فاکتورهای باز مشتری تخصیص دهید؛ باقی‌مانده‌ی تخصیص‌نیافته پیش‌دریافت می‌ماند و روی فاکتورهای بعدی اعمال می‌شود.</span>
+              </div>
+            </div>
+            <form onSubmit={savePayment}>
+              <div className="table-actions">
+                <select aria-label="مشتری دریافت" value={paymentCustomerId}
+                  onChange={(e) => { setPaymentCustomerId(e.target.value); setPaymentAllocations({}) }}>
+                  <option value="">مشتری را انتخاب کنید</option>
+                  {customers.map(c => (
+                    <option key={c.id} value={c.id}>{c.code} — {c.name} (مانده {money(c.balance)} تومان)</option>
+                  ))}
+                </select>
+                <input aria-label="مبلغ دریافت" type="number" min="0" step="any"
+                  value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)}
+                  placeholder="مبلغ دریافت (تومان)" />
+                <select aria-label="روش دریافت" value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}>
+                  {Object.entries(paymentMethodLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                <input aria-label="تاریخ دریافت" type="date" value={paymentDate}
+                  onChange={(e) => setPaymentDate(e.target.value)} />
+                <input aria-label="مرجع دریافت" value={paymentReference}
+                  onChange={(e) => setPaymentReference(e.target.value)}
+                  placeholder="مرجع (شماره چک/پیگیری)" />
+                <button className="primary-button" type="submit" disabled={paymentSaving}>
+                  ثبت دریافت
+                </button>
+              </div>
+              {paymentCustomerId && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr><th>فاکتور باز</th><th>موعد</th><th>مانده</th><th>مبلغ تخصیص</th></tr>
+                    </thead>
+                    <tbody>
+                      {paymentCustomerInvoices.length === 0 ? (
+                        <tr><td colSpan={4} className="empty-state">این مشتری فاکتور بازی در فهرست ندارد؛ کل مبلغ پیش‌دریافت ثبت می‌شود.</td></tr>
+                      ) : paymentCustomerInvoices.map((invoice) => (
+                        <tr key={invoice.id}>
+                          <td><span className="product-code">{invoice.invoiceNumber}</span> <small>{invoice.statusLabel}</small></td>
+                          <td>{new Date(invoice.dueDate).toLocaleDateString('fa-IR')}</td>
+                          <td className="price-cell">{money(invoice.amountRemaining)} <small>تومان</small></td>
+                          <td>
+                            <input aria-label={`تخصیص به ${invoice.invoiceNumber}`}
+                              type="number" min="0" step="any"
+                              value={paymentAllocations[invoice.id] || ''}
+                              onChange={(e) => setPaymentAllocations(previous => ({
+                                ...previous, [invoice.id]: e.target.value,
+                              }))}
+                              placeholder="۰" />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="table-footer">
+                    <span>جمع تخصیص: {money(paymentAllocatedTotal)} تومان</span>
+                    <span>پیش‌دریافت (تخصیص‌نیافته): {money(Math.max(0, (Number(paymentAmount) || 0) - paymentAllocatedTotal))} تومان</span>
+                  </div>
+                </div>
+              )}
+            </form>
+          </section>
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>دریافت‌های مشتریان</h2>
+                <span>{money(payments.length)} سند دریافت؛ اصلاح دریافت اشتباه با برگشت سند است، نه حذف.</span>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>شماره دریافت</th><th>مشتری</th><th>تاریخ / روش</th>
+                    <th>مبلغ</th><th>تخصیص</th><th>پیش‌دریافت</th><th>وضعیت</th><th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.length === 0 ? (
+                    <tr><td colSpan={8} className="empty-state">هنوز دریافتی ثبت نشده است.</td></tr>
+                  ) : payments.map((payment) => (
+                    <tr key={payment.id}>
+                      <td><span className="product-code">{payment.paymentNumber}</span></td>
+                      <td className="product-name">{payment.customerName || '—'}</td>
+                      <td>{new Date(payment.paymentDate).toLocaleDateString('fa-IR')} — {payment.methodLabel}
+                        {payment.reference ? <><br /><small>مرجع: {payment.reference}</small></> : null}</td>
+                      <td className="price-cell">{money(payment.amount)} <small>تومان</small></td>
+                      <td>{payment.allocations.length === 0 ? '—'
+                        : payment.allocations.map(a => `${a.invoiceNumber}: ${money(a.amount)}`).join('؛ ')}</td>
+                      <td className="price-cell">{money(payment.unallocatedAmount)} <small>تومان</small></td>
+                      <td>{payment.isReversed
+                        ? <span className="severity-badge severity-warning">برگشت‌خورده{payment.reversalReason ? `: ${payment.reversalReason}` : ''}</span>
+                        : <span className="status status-active"><i /> معتبر</span>}</td>
+                      <td>
+                        <div className="row-actions">
+                          {!payment.isReversed && (
+                            <button title="برگشت دریافت" className="delete-action"
+                              disabled={financeActionId === payment.id}
+                              onClick={() => reversePayment(payment)}>⌫</button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>مرجوعی‌های مشتریان</h2>
+                <span>کالای مرجوعی در قرنطینه است و قابل فروش نیست؛ بستانکاری پس از تأیید بررسی و به مقدار پذیرفته‌شده صادر می‌شود.</span>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>شماره مرجوعی</th><th>مشتری / سفارش</th><th>دلیل</th>
+                    <th>ردیف‌ها</th><th>وضعیت</th><th>بستانکاری</th><th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {salesReturns.length === 0 ? (
+                    <tr><td colSpan={7} className="empty-state">هنوز مرجوعی‌ای ثبت نشده است؛ از جزئیات سفارش تحویل‌شده «ثبت مرجوعی» را بزنید.</td></tr>
+                  ) : salesReturns.map((salesReturn) => (
+                    <tr key={salesReturn.id}>
+                      <td><span className="product-code">{salesReturn.returnNumber}</span></td>
+                      <td className="product-name">{salesReturn.customerName || '—'}<br /><small>{salesReturn.orderNumber || ''}</small></td>
+                      <td>{salesReturn.reason}</td>
+                      <td>{salesReturn.lines.map(l => `${l.productName} ${money(l.quantity)} ${l.baseUnit || ''} (بچ ${l.batchCode || '—'}${l.acceptedQuantity != null ? `، پذیرفته ${money(l.acceptedQuantity)}` : ''})`).join('؛ ')}</td>
+                      <td>{salesReturn.statusLabel}</td>
+                      <td className="price-cell">{salesReturn.creditNoteNumber
+                        ? <>{salesReturn.creditNoteNumber}<br />{money(salesReturn.creditAmount)} <small>تومان</small></>
+                        : '—'}</td>
+                      <td>
+                        <div className="row-actions">
+                          {salesReturn.status === 'Received' && (
+                            <button title="تأیید بررسی و صدور بستانکاری"
+                              disabled={financeActionId === salesReturn.id}
+                              onClick={() => approveReturn(salesReturn)}>✓</button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="table-card">
+            <div className="table-heading">
+              <div>
+                <h2>صورتحساب مشتری</h2>
+                <span>مانده‌ی محاسبه‌ای از فاکتورها، بستانکاری مرجوعی و دریافت‌ها؛ اعتبار قابل استفاده از سقف اعتبار کم می‌شود.</span>
+              </div>
+              <div className="table-actions">
+                <select aria-label="مشتری صورتحساب" value={statementCustomerId}
+                  onChange={(e) => loadStatement(e.target.value)}>
+                  <option value="">مشتری را انتخاب کنید</option>
+                  {customers.map(c => (
+                    <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {statement && (
+              <>
+                <section className="stats-grid">
+                  <article className="stat-card">
+                    <div className="stat-icon violet">▦</div>
+                    <div><span>مانده‌ی مشتری (تومان)</span><strong>{money(statement.balance.balance)}</strong></div>
+                  </article>
+                  <article className="stat-card">
+                    <div className="stat-icon green">✓</div>
+                    <div><span>اعتبار قابل استفاده از {money(statement.balance.creditLimit)} (تومان)</span><strong>{money(statement.balance.availableCredit)}</strong></div>
+                  </article>
+                  <article className="stat-card">
+                    <div className="stat-icon orange">!</div>
+                    <div><span>سررسیدگذشته / پیش‌دریافت (تومان)</span><strong>{money(statement.balance.overdueInvoiceTotal)} / {money(statement.balance.unappliedCredit)}</strong></div>
+                  </article>
+                </section>
+                <div className="table-footer">
+                  <span>
+                    جمع فاکتورها {money(statement.balance.openInvoiceTotal)} — بستانکاری مرجوعی {money(statement.balance.returnCreditTotal)} —
+                    دریافت‌ها {money(statement.balance.paymentTotal)} — سفارش فاکتورنشده {money(statement.balance.confirmedOrderExposure)} تومان
+                  </span>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr><th>تاریخ</th><th>سند</th><th>شرح</th><th>بدهکار</th><th>بستانکار</th><th>مانده‌ی جاری</th></tr>
+                    </thead>
+                    <tbody>
+                      {statement.entries.length === 0 ? (
+                        <tr><td colSpan={6} className="empty-state">برای این مشتری هنوز سند مالی ثبت نشده است.</td></tr>
+                      ) : statement.entries.map((entry, index) => (
+                        <tr key={`${entry.documentNumber}-${index}`}>
+                          <td>{new Date(entry.date).toLocaleDateString('fa-IR')}</td>
+                          <td>{entry.typeLabel} <span className="product-code">{entry.documentNumber}</span></td>
+                          <td>{entry.description || '—'}</td>
+                          <td className="price-cell">{entry.debit > 0 ? money(entry.debit) : '—'}</td>
+                          <td className="price-cell">{entry.credit > 0 ? money(entry.credit) : '—'}</td>
+                          <td className="price-cell">{money(entry.runningBalance)} <small>تومان</small></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
         </section> : activePage === 'customers' ? <section className="page-content">
           <div className="page-heading">
             <div>
