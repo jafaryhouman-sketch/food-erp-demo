@@ -74,13 +74,21 @@ public class SalesOrder
     public decimal TaxTotal { get; set; }
     public decimal GrandTotal { get; set; }
 
-    // تأیید مدیر برای عبور از سقف اعتبار یا سقف تخفیف؛ تا آمدن احراز هویت،
-    // پرچم + دلیل + نام تأییدکننده ثبت می‌شود (سند طراحی بخش ۱).
+    // تأیید عبور از سقف اعتبار یا سقف تخفیف (فاز B احراز هویت): هویت
+    // تأییدکننده از توکن گرفته می‌شود، نه از بدنه‌ی درخواست؛ ApprovedBy
+    // فقط عکس‌برداری نام نمایشی همان کاربر است.
     public bool CreditApproved { get; set; }
     public string? CreditApprovalReason { get; set; }
+    public int? CreditApprovedByUserId { get; set; }
     public bool DiscountApproved { get; set; }
     public string? DiscountApprovalReason { get; set; }
+    public int? DiscountApprovedByUserId { get; set; }
     public string? ApprovedBy { get; set; }
+    public int? ApprovedByUserId { get; set; }
+    public DateTime? ApprovedAtUtc { get; set; }
+    // سازنده و تأییدکننده‌ی سفارش برای تفکیک وظایف و ممیزی.
+    public int? CreatedByUserId { get; set; }
+    public int? ConfirmedByUserId { get; set; }
 
     // رزرو موجودی وصل به سفارش (همان StockReservation موجود، نه مدل موازی).
     public int? ReservationId { get; set; }
