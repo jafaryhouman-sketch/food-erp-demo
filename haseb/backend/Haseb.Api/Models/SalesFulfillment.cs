@@ -213,7 +213,11 @@ public class SalesReturn
     public string? CreditNoteNumber { get; set; }
     public decimal CreditAmount { get; set; }
     public DateTime? InspectedAt { get; set; }
+    // عکس‌برداری نام نمایشی بازرس؛ هویت واقعی در InspectedByUserId است و
+    // از توکن می‌آید (فاز B). ثبت‌کننده‌ی مرجوعی در CreatedByUserId.
     public string? InspectedBy { get; set; }
+    public int? InspectedByUserId { get; set; }
+    public int? CreatedByUserId { get; set; }
     public string? InspectionNotes { get; set; }
     public string? ApproveIdempotencyKey { get; set; }
 
@@ -265,6 +269,7 @@ public class CustomerPayment
 
     public bool IsReversed { get; set; }
     public DateTime? ReversedAt { get; set; }
+    public int? ReversedByUserId { get; set; }
     public string? ReversalReason { get; set; }
     public string? ReverseIdempotencyKey { get; set; }
 
