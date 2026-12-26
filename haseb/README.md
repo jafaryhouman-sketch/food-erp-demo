@@ -115,3 +115,52 @@ Remaining: Phase 2 batch-aware receipts and FEFO issue, Phase 3
 reservations, Phase 4 transfers/quarantine, Phase 5 alerts/UI. The legacy
 `Inventories` table is removed in a later migration after reconciliation is
 trusted in production.
+
+## Warehouse / batch model — Phase 2 (batch receipts and FEFO issue)
+
+Phase 2 implemented (no new migration needed; the Phase 1 schema already
+carried every field):
+
+- `POST /api/v1/inventory/receipts`: batch-based goods receipt into a chosen
+  warehouse with batch code, production/expiry dates, unit cost and supplier
+  placeholder. Batch code is required for batch-tracked products and expiry
+  date for expiry-tracked products (Persian validation errors). Receiving an
+  already-expired batch into the main warehouse is rejected; it may only go
+  to quarantine with a stated reason. A second receipt of the same
+  product + batch code + expiry reuses the same batch record. Unit
+  conversion applies on receipt (e.g. 2 cartons × 12 = 24 pieces) and the
+  movement keeps both the original quantity/unit and the base-unit quantity.
+  Idempotency keys are honored exactly like manual movements.
+- Stock-out (`POST /api/v1/inventory/movements` with `type: "out"`) now
+  allocates FEFO across batches in the warehouse: nearest expiry first,
+  no-expiry (LEGACY) batches last, expired batches and reserved quantity
+  excluded from available stock. A multi-batch issue writes one immutable
+  movement line per batch; the response carries all `lines`, and replaying
+  the same idempotency key returns the same lines without changing stock.
+  A specific `stockBatchId` may be chosen; choosing an expired batch is
+  rejected. Manual movements also accept `warehouseId` and `unit`.
+- Products expose `trackBatch`, `trackExpiry`, `shelfLifeDays` and
+  `unitConversions` on create/update/read, with validation (positive factor,
+  no duplicate conversion unit, conversion unit different from base unit).
+- `GET /api/v1/inventory/batches?expiringWithinDays=30` lists batches with
+  stock that are expired or near expiry. Balances now include production
+  date and unit cost; movement history includes warehouse and batch.
+- Frontend (Persian RTL): batch receipt form with warehouse selector, unit
+  selector from the product's conversions, batch/expiry fields shown when
+  the product tracks them; warehouse selector on manual movements; stock
+  by batch table with near-expiry/expired indication; batch tracking and
+  unit-conversion fields in the product form. Stable idempotency key per
+  submission attempt, server errors shown to the user.
+- Verified against real PostgreSQL starting from a post-Phase-1 database:
+  21/21 checks passed, including 2-carton receipt = 24 pieces, FEFO split
+  across batches with LEGACY untouched, expired stock excluded from
+  available quantity, expired receipt quarantine rule, idempotent receipt
+  and issue replays, and 10 concurrent outs against stock 6 yielding
+  exactly 6 successes. Backend and test projects build; `dotnet test`
+  execution still cannot complete in the preparation environment
+  (testhost connection timeout), so CI remains the place to confirm the
+  official test run once the workflow file is applied.
+
+Remaining: Phase 3 reservations, Phase 4 transfers/quarantine returns,
+Phase 5 alerts/UI completion, warehouse management endpoints, and removing
+the legacy `Inventories` table after reconciliation is trusted.
