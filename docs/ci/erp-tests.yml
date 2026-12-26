@@ -10,6 +10,8 @@
 #   ۲) ساخت بک‌اند .NET و اجرای تست‌های خودکار آن
 #   ۳) نصب و ساخت فرانت‌اند React
 #   ۴) معتبر بودن فایل‌های Docker Compose توسعه و تولید
+#   ۵) بالا آوردن کل سیستم با Docker و تست دود سرتاسری
+#      (ورود مدیر تا فاکتور و وصول و پشتیبان‌گیری)
 name: ERP Automated Tests
 
 on:
@@ -89,3 +91,56 @@ jobs:
       - name: Validate prod compose
         working-directory: haseb
         run: docker compose -f docker-compose.prod.yml config --quiet
+
+  docker-smoke:
+    name: تست دود سرتاسری (Docker)
+    runs-on: ubuntu-latest
+    # رمزهای ساختگی مخصوص CI؛ هیچ راز واقعی‌ای نیست و دیتابیس موقت است.
+    env:
+      POSTGRES_DB: haseb
+      POSTGRES_USER: haseb
+      POSTGRES_PASSWORD: ci-smoke-db-password
+      HASEB_JWT_SIGNING_KEY: ci-smoke-signing-key-at-least-32-characters
+      HASEB_ADMIN_USERNAME: admin
+      HASEB_ADMIN_PASSWORD: Ci-Smoke-Admin-123
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write CI env file
+        working-directory: haseb
+        run: |
+          cat > .env <<ENVEOF
+          POSTGRES_DB=$POSTGRES_DB
+          POSTGRES_USER=$POSTGRES_USER
+          POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+          HASEB_JWT_SIGNING_KEY=$HASEB_JWT_SIGNING_KEY
+          HASEB_ADMIN_USERNAME=$HASEB_ADMIN_USERNAME
+          HASEB_ADMIN_PASSWORD=$HASEB_ADMIN_PASSWORD
+          ENVEOF
+      - name: Start full stack
+        working-directory: haseb
+        run: docker compose up -d --build
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health/ready; then exit 0; fi
+            sleep 5
+          done
+          echo "API پس از ۵ دقیقه آماده نشد"
+          exit 1
+      - name: Run end-to-end smoke test
+        working-directory: haseb
+        env:
+          HASEB_SMOKE_NEW_PASSWORD: Ci-Smoke-Admin-456
+        run: bash scripts/smoke-test.sh
+      - name: Show logs on failure
+        if: failure()
+        working-directory: haseb
+        run: |
+          docker compose ps
+          docker compose logs --tail=100 api
+          docker compose logs --tail=50 db
+          docker compose logs --tail=50 web
+      - name: Stop stack
+        if: always()
+        working-directory: haseb
+        run: docker compose down -v
