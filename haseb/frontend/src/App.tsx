@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 
 type Product = {
@@ -45,6 +45,9 @@ export default function App() {
   const [movementQuantity, setMovementQuantity] = useState('')
   const [movementDescription, setMovementDescription] = useState('')
   const [movementSaving, setMovementSaving] = useState(false)
+  // کلید Idempotency یک تلاش ثبت گردش؛ در تلاش دوباره با همان ورودی‌ها ثابت می‌ماند
+  // تا ثبت دوباره موجودی را دوبار تغییر ندهد و با تغییر ورودی یا موفقیت، تازه می‌شود.
+  const movementIdempotencyKey = useRef<string | null>(null)
   const [minimumDrafts, setMinimumDrafts] = useState<Record<number, string>>({})
   const [inventorySearch, setInventorySearch] = useState('')
   const [onlyLowStock, setOnlyLowStock] = useState(false)
@@ -106,6 +109,10 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    movementIdempotencyKey.current = null
+  }, [movementProductId, movementType, movementQuantity, movementDescription])
+
   async function saveMovement(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const quantity = Number(movementQuantity)
@@ -115,13 +122,20 @@ export default function App() {
     }
     setMovementSaving(true)
     setError('')
+    if (!movementIdempotencyKey.current) {
+      movementIdempotencyKey.current = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `movement-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    }
     try {
       const response = await fetch('/api/v1/inventory/movements', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ productId: Number(movementProductId), type: movementType, quantity, description: movementDescription }),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': movementIdempotencyKey.current },
+        body: JSON.stringify({ productId: Number(movementProductId), type: movementType, quantity, description: movementDescription, idempotencyKey: movementIdempotencyKey.current }),
       })
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error || 'ثبت گردش انبار ناموفق بود.')
+      movementIdempotencyKey.current = null
       setMovementQuantity('')
       setMovementDescription('')
       await loadInventory()
@@ -218,7 +232,10 @@ export default function App() {
       const response = await fetch(`/api/v1/products/${product.id}`, {
         method: 'DELETE',
       })
-      if (!response.ok) throw new Error('حذف کالا انجام نشد.')
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error || 'حذف کالا انجام نشد.')
+      }
       await loadProducts()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطای حذف کالا')
