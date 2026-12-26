@@ -1,7 +1,14 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.RateLimiting;
 using Haseb.Api.Data;
 using Haseb.Api.Models;
 using Haseb.Api.Services;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddEndpointsApiExplorer();
@@ -60,6 +67,121 @@ if (salesSettings.MaxDiscountPercent is < 0 or > 100
     throw new InvalidOperationException(
         "تنظیمات فروش معتبر نیست؛ Sales:MaxDiscountPercent و Sales:TaxRatePercent باید بین ۰ تا ۱۰۰ باشند.");
 
+// احراز هویت فاز A (سند طراحی docs/design/auth-roles-audit-fa.md):
+// توکن دسترسی JWT کوتاه‌عمر + refresh token چرخان. کلید امضا فقط از محیط
+// می‌آید و هیچ مقدار پیش‌فرضی در کد ندارد؛ بیرون از Development نبودنش
+// برنامه را متوقف می‌کند. در Development برای نشکستن گردش کار Codespaces
+// کلید موقت همان اجرا ساخته و هشدار لاگ می‌شود.
+var jwtSigningKey = builder.Configuration["HASEB_JWT_SIGNING_KEY"];
+if (string.IsNullOrWhiteSpace(jwtSigningKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException(
+            "کلید امضای JWT تنظیم نشده است. متغیر HASEB_JWT_SIGNING_KEY را با یک مقدار تصادفی " +
+            "دست‌کم ۳۲ نویسه‌ای تنظیم کنید (راهنمای ساخت در haseb/README.md).");
+    jwtSigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+    Console.WriteLine(
+        "[haseb] هشدار: HASEB_JWT_SIGNING_KEY تنظیم نشده است؛ کلید موقت توسعه ساخته شد " +
+        "و توکن‌ها بعد از ری‌استارت باطل می‌شوند.");
+}
+else if (jwtSigningKey.Length < 32)
+{
+    throw new InvalidOperationException(
+        "کلید امضای JWT (HASEB_JWT_SIGNING_KEY) باید دست‌کم ۳۲ نویسه باشد.");
+}
+
+var authSettings = new AuthSettings(
+    SigningKey: jwtSigningKey,
+    Issuer: builder.Configuration.GetValue("Auth:Issuer", "haseb-api")!,
+    Audience: builder.Configuration.GetValue("Auth:Audience", "haseb-clients")!,
+    AccessTokenMinutes: builder.Configuration.GetValue("Auth:AccessTokenMinutes", 15),
+    RefreshTokenDays: builder.Configuration.GetValue("Auth:RefreshTokenDays", 14),
+    MaxFailedLogins: builder.Configuration.GetValue("Auth:MaxFailedLogins", 5),
+    LockoutMinutes: builder.Configuration.GetValue("Auth:LockoutMinutes", 15),
+    MinPasswordLength: builder.Configuration.GetValue("Auth:MinPasswordLength", 10));
+if (authSettings.AccessTokenMinutes is < 5 or > 120
+    || authSettings.RefreshTokenDays is < 1 or > 90
+    || authSettings.MaxFailedLogins is < 3 or > 20
+    || authSettings.LockoutMinutes is < 1 or > 1440
+    || authSettings.MinPasswordLength is < 8 or > 64)
+    throw new InvalidOperationException(
+        "تنظیمات احراز هویت معتبر نیست؛ Auth:AccessTokenMinutes باید بین ۵ تا ۱۲۰، " +
+        "Auth:RefreshTokenDays بین ۱ تا ۹۰، Auth:MaxFailedLogins بین ۳ تا ۲۰، " +
+        "Auth:LockoutMinutes بین ۱ تا ۱۴۴۰ و Auth:MinPasswordLength بین ۸ تا ۶۴ باشد.");
+var refreshCookieSecure = builder.Configuration
+    .GetValue<bool?>("Auth:RefreshCookieSecure");
+
+builder.Services.AddSingleton(authSettings);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<AuthService>();
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = authSettings.Issuer,
+            ValidateAudience = true,
+            ValidAudience = authSettings.Audience,
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1),
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(authSettings.SigningKey)),
+            NameClaimType = "name",
+            RoleClaimType = "role",
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnChallenge = async context =>
+            {
+                context.HandleResponse();
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    error = "برای این عملیات باید وارد شوید.",
+                    code = "unauthorized"
+                });
+            },
+            OnForbidden = async context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    error = "دسترسی لازم برای این عملیات را ندارید.",
+                    code = "forbidden"
+                });
+            },
+        };
+    });
+builder.Services.AddAuthorization();
+
+// محدودیت نرخ ورود per-IP در کنار قفل حساب: ۱۰ تلاش در دقیقه.
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy("auth-login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }));
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode =
+            StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(new
+        {
+            error = "تلاش‌های ورود بیش از حد مجاز است؛ یک دقیقه دیگر دوباره تلاش کنید.",
+            code = "too_many_login_attempts"
+        }, cancellationToken);
+    };
+});
+
 var app = builder.Build();
 
 // Swagger فقط در محیط توسعه باز است، نه در Production.
@@ -69,6 +191,10 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<HasebDbContext>();
@@ -76,10 +202,162 @@ using (var scope = app.Services.CreateScope())
     // Migration اولیه به‌صورت idempotent نوشته شده تا روی دیتابیس قبلی
     // (ساخته‌شده با EnsureCreated و بدون جدول تاریخچه Migration) هم بدون حذف داده اجرا شود.
     await db.Database.MigrateAsync();
+
+    // مدیر اولیه فقط وقتی هیچ کاربری نیست و متغیرهای محیطی تنظیم‌اند ساخته
+    // می‌شود؛ هیچ رمز پیش‌فرضی در کد نیست (سند طراحی، بخش ۱۰).
+    var auth = scope.ServiceProvider.GetRequiredService<AuthService>();
+    var (bootstrapStatus, bootstrapDetail) = await auth.BootstrapAdminAsync(
+        app.Configuration["HASEB_ADMIN_USERNAME"],
+        app.Configuration["HASEB_ADMIN_PASSWORD"],
+        app.Configuration["HASEB_ADMIN_DISPLAY_NAME"]);
+    switch (bootstrapStatus)
+    {
+        case BootstrapStatus.Created:
+            app.Logger.LogInformation(
+                "مدیر اولیه «{Username}» از متغیرهای محیطی ساخته شد؛ در اولین ورود تغییر رمز اجباری است.",
+                bootstrapDetail);
+            break;
+        case BootstrapStatus.NotConfigured:
+            app.Logger.LogWarning(
+                "هیچ کاربری در سیستم نیست و HASEB_ADMIN_USERNAME/HASEB_ADMIN_PASSWORD تنظیم نشده‌اند؛ " +
+                "ورود ممکن نیست تا وقتی مدیر اولیه با متغیر محیطی ساخته شود.");
+            break;
+        case BootstrapStatus.Invalid:
+            app.Logger.LogError(
+                "مدیر اولیه ساخته نشد: {Detail} متغیرهای HASEB_ADMIN_USERNAME و " +
+                "HASEB_ADMIN_PASSWORD را اصلاح و برنامه را دوباره اجرا کنید.",
+                bootstrapDetail);
+            break;
+    }
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" }));
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments" } }));
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments" } }));
+
+const string RefreshCookieName = "haseb_refresh";
+
+// احراز هویت (فاز A): ورود، تازه‌سازی نشست، خروج، تغییر رمز و پروفایل.
+// وب refresh token را در کوکی HttpOnly می‌گیرد؛ موبایل با
+// clientType="mobile" آن را در بدنه‌ی پاسخ می‌گیرد.
+app.MapPost("/api/v1/auth/login", async (LoginInput input, AuthService auth, HttpContext context) =>
+{
+    var result = await auth.LoginAsync(input.Username, input.Password,
+        context.Connection.RemoteIpAddress?.ToString(),
+        context.Request.Headers.UserAgent.ToString());
+    if (result.Status != AuthStatus.Ok) return AuthError(result);
+    return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
+}).RequireRateLimiting("auth-login");
+
+app.MapPost("/api/v1/auth/refresh", async (RefreshInput input, AuthService auth, HttpContext context) =>
+{
+    var presented = !string.IsNullOrWhiteSpace(input.RefreshToken)
+        ? input.RefreshToken
+        : context.Request.Cookies[RefreshCookieName];
+    var result = await auth.RefreshAsync(presented,
+        context.Connection.RemoteIpAddress?.ToString(),
+        context.Request.Headers.UserAgent.ToString());
+    if (result.Status != AuthStatus.Ok)
+    {
+        ClearRefreshCookie(context, refreshCookieSecure);
+        return AuthError(result);
+    }
+    return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
+});
+
+app.MapPost("/api/v1/auth/logout", async (RefreshInput input, AuthService auth, HttpContext context) =>
+{
+    var presented = !string.IsNullOrWhiteSpace(input.RefreshToken)
+        ? input.RefreshToken
+        : context.Request.Cookies[RefreshCookieName];
+    await auth.LogoutAsync(presented);
+    ClearRefreshCookie(context, refreshCookieSecure);
+    return Results.NoContent();
+});
+
+app.MapGet("/api/v1/auth/me", async (AuthService auth, ClaimsPrincipal principal) =>
+{
+    var profile = await auth.GetProfileAsync(CurrentUserId(principal));
+    return profile is null
+        ? Results.Json(new { error = "نشست معتبر نیست؛ دوباره وارد شوید.", code = "unauthorized" },
+            statusCode: StatusCodes.Status401Unauthorized)
+        : Results.Ok(UserProfileBody(profile));
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/auth/change-password", async (
+    ChangePasswordInput input, AuthService auth, HttpContext context,
+    ClaimsPrincipal principal) =>
+{
+    var result = await auth.ChangePasswordAsync(CurrentUserId(principal),
+        input.CurrentPassword, input.NewPassword,
+        context.Connection.RemoteIpAddress?.ToString(),
+        context.Request.Headers.UserAgent.ToString());
+    if (result.Status != AuthStatus.Ok) return AuthError(result);
+    return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
+}).RequireAuthorization();
+
+static int CurrentUserId(ClaimsPrincipal principal) =>
+    int.TryParse(principal.FindFirstValue("sub"), out var id) ? id : 0;
+
+static object UserProfileBody(UserProfile profile) => new
+{
+    id = profile.Id,
+    username = profile.Username,
+    displayName = profile.DisplayName,
+    mustChangePassword = profile.MustChangePassword,
+    roles = profile.Roles.Select(r => new { code = r.Code, name = r.NameFa }),
+    permissions = profile.Permissions,
+};
+
+static IResult AuthError<T>(AuthResult<T> result) => result.Status switch
+{
+    AuthStatus.Locked => Results.Json(
+        new { error = result.Error, code = result.Code },
+        statusCode: StatusCodes.Status423Locked),
+    AuthStatus.Unauthorized => Results.Json(
+        new { error = result.Error, code = result.Code },
+        statusCode: StatusCodes.Status401Unauthorized),
+    _ => Results.BadRequest(new { error = result.Error, code = result.Code }),
+};
+
+// وب: refresh token فقط در کوکی HttpOnly و در بدنه نمی‌آید.
+// موبایل (clientType="mobile"): در بدنه برمی‌گردد تا در انبار امن نگه دارد.
+static IResult TokenResponse(HttpContext context, TokenPair pair,
+    string? clientType, bool? cookieSecure)
+{
+    var isMobile = string.Equals(clientType, "mobile",
+        StringComparison.OrdinalIgnoreCase);
+    if (!isMobile)
+    {
+        context.Response.Cookies.Append(RefreshCookieName, pair.RefreshToken,
+            new CookieOptions
+            {
+                HttpOnly = true,
+                SameSite = SameSiteMode.Lax,
+                Path = "/api/v1/auth",
+                Expires = pair.RefreshTokenExpiresAtUtc,
+                Secure = cookieSecure ?? context.Request.IsHttps,
+            });
+    }
+    var body = new Dictionary<string, object?>
+    {
+        ["tokenType"] = "Bearer",
+        ["accessToken"] = pair.AccessToken,
+        ["accessTokenExpiresAtUtc"] = pair.AccessTokenExpiresAtUtc,
+        ["refreshTokenExpiresAtUtc"] = pair.RefreshTokenExpiresAtUtc,
+        ["user"] = UserProfileBody(pair.User),
+    };
+    if (isMobile) body["refreshToken"] = pair.RefreshToken;
+    return Results.Ok(body);
+}
+
+static void ClearRefreshCookie(HttpContext context, bool? cookieSecure) =>
+    context.Response.Cookies.Delete(RefreshCookieName, new CookieOptions
+    {
+        HttpOnly = true,
+        SameSite = SameSiteMode.Lax,
+        Path = "/api/v1/auth",
+        Secure = cookieSecure ?? context.Request.IsHttps,
+    });
 
 // کالاها
 app.MapGet("/api/v1/products", async (HasebDbContext db) =>
@@ -2043,3 +2321,9 @@ record CreatePaymentInput(int CustomerId, decimal Amount,
 record ReversePaymentInput(string? Reason = null, string? IdempotencyKey = null);
 record ApplyCreditInput(int InvoiceId, decimal? Amount = null,
     string? IdempotencyKey = null);
+
+record LoginInput(string? Username = null, string? Password = null,
+    string? ClientType = null);
+record RefreshInput(string? RefreshToken = null, string? ClientType = null);
+record ChangePasswordInput(string? CurrentPassword = null,
+    string? NewPassword = null, string? ClientType = null);
