@@ -2,6 +2,7 @@ bin/
 obj/
 node_modules/
 .env
+.env.production
 .vscode/
 .idea/
 dist/
