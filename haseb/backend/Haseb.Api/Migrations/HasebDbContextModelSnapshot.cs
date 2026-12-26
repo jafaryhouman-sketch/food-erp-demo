@@ -1007,6 +1007,69 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "سفارش‌های خرید",
                             Code = "purchase-orders.complete",
                             NameFa = "تکمیل و بستن باقی‌مانده سفارش خرید"
+                        },
+                        new
+                        {
+                            Id = 67,
+                            CategoryFa = "رسیدهای خرید",
+                            Code = "purchase-receipts.view",
+                            NameFa = "مشاهده رسیدهای خرید"
+                        },
+                        new
+                        {
+                            Id = 68,
+                            CategoryFa = "رسیدهای خرید",
+                            Code = "purchase-receipts.create",
+                            NameFa = "ثبت رسید خرید"
+                        },
+                        new
+                        {
+                            Id = 69,
+                            CategoryFa = "رسیدهای خرید",
+                            Code = "purchase-orders.over-receive",
+                            NameFa = "تأیید بیش‌دریافت سفارش خرید"
+                        },
+                        new
+                        {
+                            Id = 70,
+                            CategoryFa = "رسیدهای خرید",
+                            Code = "purchase-receipts.without-order",
+                            NameFa = "ثبت رسید خرید بدون سفارش"
+                        },
+                        new
+                        {
+                            Id = 71,
+                            CategoryFa = "فاکتورهای خرید",
+                            Code = "purchase-invoices.view",
+                            NameFa = "مشاهده فاکتورهای خرید"
+                        },
+                        new
+                        {
+                            Id = 72,
+                            CategoryFa = "فاکتورهای خرید",
+                            Code = "purchase-invoices.create",
+                            NameFa = "ثبت و نهایی‌کردن فاکتور خرید"
+                        },
+                        new
+                        {
+                            Id = 73,
+                            CategoryFa = "فاکتورهای خرید",
+                            Code = "purchase-invoices.reverse",
+                            NameFa = "ثبت سند برگشتی فاکتور خرید"
+                        },
+                        new
+                        {
+                            Id = 74,
+                            CategoryFa = "فاکتورهای خرید",
+                            Code = "purchase-invoices.match.approve",
+                            NameFa = "تأیید استثنای تطبیق سه‌جانبه فاکتور خرید"
+                        },
+                        new
+                        {
+                            Id = 75,
+                            CategoryFa = "تأمین‌کنندگان",
+                            Code = "suppliers.balance.view",
+                            NameFa = "مانده و بدهی تأمین‌کننده"
                         });
                 });
 
@@ -1200,6 +1263,246 @@ namespace Haseb.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("ProductUnitConversions");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseInvoice", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("DiscountTotal")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("DocumentType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("Invoice");
+
+                    b.Property<DateOnly>("DueDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("GrandTotal")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("InvoiceNumber")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateOnly>("IssueDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("MatchExceptionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("MatchStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("Matched");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<int>("PaymentTermsDays")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("PriceTolerancePercent")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
+
+                    b.Property<int?>("PurchaseOrderId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ReversalOfInvoiceId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ReversalReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ReverseIdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("Finalized");
+
+                    b.Property<decimal>("Subtotal")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("SupplierId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SupplierInvoiceNumber")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<decimal>("TaxTotal")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DueDate");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("InvoiceNumber")
+                        .IsUnique()
+                        .HasFilter("\"InvoiceNumber\" <> ''");
+
+                    b.HasIndex("PurchaseOrderId");
+
+                    b.HasIndex("ReversalOfInvoiceId");
+
+                    b.HasIndex("SupplierId", "Status");
+
+                    b.HasIndex("SupplierId", "SupplierInvoiceNumber")
+                        .IsUnique()
+                        .HasFilter("\"DocumentType\" = 'Invoice'");
+
+                    b.ToTable("PurchaseInvoices");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseInvoiceLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("BaseQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("BaseUnitCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("ConversionFactorToBase")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<decimal>("DiscountPercent")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
+
+                    b.Property<bool>("HasVariance")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("InvoicedBaseQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("LineDiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("LineSubtotal")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("LineTaxAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("LineTotal")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("OrderedBaseQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("OrderedBaseUnitCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PurchaseInvoiceId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PurchaseOrderLineId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PurchaseReceiptLineId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("QuantityVariance")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("ReceivedBaseQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("TaxRatePercent")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
+
+                    b.Property<string>("Unit")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<decimal>("UnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("UnitCostVariancePercent")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("PurchaseOrderLineId");
+
+                    b.HasIndex("PurchaseReceiptLineId");
+
+                    b.HasIndex("PurchaseInvoiceId", "SortOrder");
+
+                    b.ToTable("PurchaseInvoiceLines");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.PurchaseOrder", b =>
@@ -1425,6 +1728,189 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("PurchaseOrderId", "SortOrder");
 
                     b.ToTable("PurchaseOrderLines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseReceipt", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("IsOverReceipt")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("OverReceiptReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<int?>("PurchaseOrderId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("ReceiptDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("ReceiptNumber")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("SupplierId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("WarehouseId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WithoutOrderReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("PurchaseOrderId");
+
+                    b.HasIndex("ReceiptNumber")
+                        .IsUnique()
+                        .HasFilter("\"ReceiptNumber\" <> ''");
+
+                    b.HasIndex("WarehouseId");
+
+                    b.HasIndex("SupplierId", "ReceiptDate");
+
+                    b.ToTable("PurchaseReceipts");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseReceiptLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("BaseQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("BaseUnitCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<string>("BatchCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<decimal>("ConversionFactorToBase")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<decimal>("CostVarianceAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateOnly?>("ExpiryDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("OrderedBaseUnitCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("ProductionDate")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("PurchaseOrderLineId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PurchaseReceiptId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<int?>("QuarantineWarehouseId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("RejectedBaseQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<string>("RejectedDisposition")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("None");
+
+                    b.Property<decimal>("RejectedQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<int?>("RejectedStockMovementId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("StockBatchId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("StockMovementId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Unit")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<decimal>("UnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("WarehouseId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("PurchaseOrderLineId");
+
+                    b.HasIndex("QuarantineWarehouseId");
+
+                    b.HasIndex("StockBatchId");
+
+                    b.HasIndex("WarehouseId");
+
+                    b.HasIndex("PurchaseReceiptId", "SortOrder");
+
+                    b.ToTable("PurchaseReceiptLines");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.RefreshToken", b =>
@@ -2035,6 +2521,51 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 67
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 68
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 69
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 70
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 71
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 72
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 73
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 74
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 75
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -2360,6 +2891,21 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 4,
+                            PermissionId = 67
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 68
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 71
+                        },
+                        new
+                        {
                             RoleId = 5,
                             PermissionId = 1
                         },
@@ -2442,6 +2988,16 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 5,
                             PermissionId = 61
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 67
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 68
                         },
                         new
                         {
@@ -2605,6 +3161,36 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 8,
+                            PermissionId = 67
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 71
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 72
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 73
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 74
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 75
+                        },
+                        new
+                        {
                             RoleId = 9,
                             PermissionId = 1
                         },
@@ -2710,6 +3296,51 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 10,
+                            PermissionId = 67
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 68
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 69
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 70
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 71
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 72
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 73
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 74
+                        },
+                        new
+                        {
+                            RoleId = 10,
+                            PermissionId = 75
+                        },
+                        new
+                        {
                             RoleId = 11,
                             PermissionId = 1
                         },
@@ -2752,6 +3383,26 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 11,
                             PermissionId = 63
+                        },
+                        new
+                        {
+                            RoleId = 11,
+                            PermissionId = 67
+                        },
+                        new
+                        {
+                            RoleId = 11,
+                            PermissionId = 71
+                        },
+                        new
+                        {
+                            RoleId = 11,
+                            PermissionId = 72
+                        },
+                        new
+                        {
+                            RoleId = 11,
+                            PermissionId = 75
                         });
                 });
 
@@ -4147,6 +4798,64 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Product");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseInvoice", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.PurchaseOrder", "PurchaseOrder")
+                        .WithMany()
+                        .HasForeignKey("PurchaseOrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.PurchaseInvoice", "ReversalOfInvoice")
+                        .WithMany()
+                        .HasForeignKey("ReversalOfInvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.Supplier", "Supplier")
+                        .WithMany()
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("PurchaseOrder");
+
+                    b.Navigation("ReversalOfInvoice");
+
+                    b.Navigation("Supplier");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseInvoiceLine", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.PurchaseInvoice", "PurchaseInvoice")
+                        .WithMany("Lines")
+                        .HasForeignKey("PurchaseInvoiceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.PurchaseOrderLine", "PurchaseOrderLine")
+                        .WithMany()
+                        .HasForeignKey("PurchaseOrderLineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.PurchaseReceiptLine", "PurchaseReceiptLine")
+                        .WithMany()
+                        .HasForeignKey("PurchaseReceiptLineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Product");
+
+                    b.Navigation("PurchaseInvoice");
+
+                    b.Navigation("PurchaseOrderLine");
+
+                    b.Navigation("PurchaseReceiptLine");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.PurchaseOrder", b =>
                 {
                     b.HasOne("Haseb.Api.Models.Supplier", "Supplier")
@@ -4183,6 +4892,78 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Product");
 
                     b.Navigation("PurchaseOrder");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseReceipt", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.PurchaseOrder", "PurchaseOrder")
+                        .WithMany()
+                        .HasForeignKey("PurchaseOrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.Supplier", "Supplier")
+                        .WithMany()
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.Warehouse", "Warehouse")
+                        .WithMany()
+                        .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("PurchaseOrder");
+
+                    b.Navigation("Supplier");
+
+                    b.Navigation("Warehouse");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseReceiptLine", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.PurchaseOrderLine", "PurchaseOrderLine")
+                        .WithMany()
+                        .HasForeignKey("PurchaseOrderLineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.PurchaseReceipt", "PurchaseReceipt")
+                        .WithMany("Lines")
+                        .HasForeignKey("PurchaseReceiptId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.Warehouse", null)
+                        .WithMany()
+                        .HasForeignKey("QuarantineWarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.StockBatch", "StockBatch")
+                        .WithMany()
+                        .HasForeignKey("StockBatchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Haseb.Api.Models.Warehouse", "Warehouse")
+                        .WithMany()
+                        .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+
+                    b.Navigation("PurchaseOrderLine");
+
+                    b.Navigation("PurchaseReceipt");
+
+                    b.Navigation("StockBatch");
+
+                    b.Navigation("Warehouse");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.RefreshToken", b =>
@@ -4741,7 +5522,17 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Items");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseInvoice", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.PurchaseOrder", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PurchaseReceipt", b =>
                 {
                     b.Navigation("Lines");
                 });

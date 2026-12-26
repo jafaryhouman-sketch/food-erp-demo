@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch, hasPermission } from './api'
+import {
+  InvoicesTab, ReceiptForm, ReceiptsTab, SupplierPayableView,
+  ThreeWayMatchView,
+} from './PurchasingDocuments'
 
-// خرید و تأمین‌کنندگان (فاز A؛ سند طراحی
+// خرید و تأمین‌کنندگان (فازهای A و B؛ سند طراحی
 // docs/design/purchasing-suppliers-fa.md). این صفحه فقط وقتی دیده می‌شود
-// که کاربر دست‌کم یکی از دسترسی‌های مشاهده‌ی تأمین‌کننده/سفارش خرید را
-// داشته باشد؛ سرور در هر درخواست دوباره دسترسی را بررسی می‌کند و
-// مخفی‌بودن دکمه جای آن را نمی‌گیرد. سفارش خرید به‌تنهایی موجودی را زیاد
-// نمی‌کند؛ رسید خرید در فاز B می‌آید.
+// که کاربر دست‌کم یکی از دسترسی‌های مشاهده‌ی خرید را داشته باشد؛ سرور در
+// هر درخواست دوباره دسترسی را بررسی می‌کند و مخفی‌بودن دکمه جای آن را
+// نمی‌گیرد. سفارش خرید به‌تنهایی موجودی را زیاد نمی‌کند؛ ورود کالا فقط
+// با رسید خرید است و فاکتور تأمین‌کننده روی ردیف‌های رسید ثبت می‌شود.
 
 type Supplier = {
   id: number; code: string; name: string
@@ -33,6 +37,7 @@ type PurchaseOrderLine = {
   id: number; productId: number
   productCode?: string | null; productName?: string | null
   baseUnit?: string | null
+  trackBatch?: boolean | null; trackExpiry?: boolean | null
   quantity: number; unit: string; conversionFactorToBase: number
   baseQuantity: number; unitCost: number; baseUnitCost: number
   discountPercent: number; taxRatePercent: number
@@ -105,8 +110,13 @@ function newKey(prefix: string) {
 export default function PurchasingPage() {
   const canSuppliers = hasPermission('suppliers.view')
   const canOrders = hasPermission('purchase-orders.view')
-  const [tab, setTab] = useState<'suppliers' | 'orders'>(
-    canOrders ? 'orders' : 'suppliers')
+  const canReceipts = hasPermission('purchase-receipts.view')
+  const canInvoices = hasPermission('purchase-invoices.view')
+  const [tab, setTab] = useState<
+    'suppliers' | 'orders' | 'receipts' | 'invoices'>(
+    canOrders ? 'orders'
+      : canReceipts ? 'receipts'
+        : canInvoices ? 'invoices' : 'suppliers')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(false)
@@ -305,6 +315,11 @@ export default function PurchasingPage() {
   const [lineForms, setLineForms] = useState<OrderLineForm[]>([{ ...emptyLineForm }])
   const [orderSaving, setOrderSaving] = useState(false)
   const [orderActionId, setOrderActionId] = useState<number | null>(null)
+  // فرم رسید خرید از جزئیات/فهرست سفارش باز می‌شود (فاز B).
+  const [receiptOrder, setReceiptOrder] = useState<PurchaseOrder | null>(null)
+  const [matchOrderId, setMatchOrderId] = useState<number | null>(null)
+  const [payableSupplierId, setPayableSupplierId] =
+    useState<number | null>(null)
 
   const visibleOrders = orders.filter(o => {
     if (orderStatusFilter && o.status !== orderStatusFilter) return false
@@ -525,6 +540,15 @@ export default function PurchasingPage() {
               disabled={orderActionId === order.id}
               onClick={() => orderAction(order, 'cancel')}>لغو</button>
           )}
+        {(order.status === 'Confirmed'
+          || order.status === 'PartiallyReceived'
+          || order.status === 'Received')
+          && hasPermission('purchase-receipts.create') && (
+            <button type="button" className="text-button"
+              onClick={() => { setReceiptOrder(order); setError('') }}>
+              ثبت رسید
+            </button>
+          )}
         {(order.status === 'PartiallyReceived' || order.status === 'Received')
           && hasPermission('purchase-orders.complete') && (
             <button type="button" className="text-button"
@@ -543,8 +567,9 @@ export default function PurchasingPage() {
         <div>
           <div className="eyebrow">مدیریت خرید</div>
           <h1>خرید و تأمین‌کنندگان</h1>
-          <p>تأمین‌کنندگان و سفارش‌های خرید را مدیریت کنید. سفارش خرید به‌تنهایی
-            موجودی انبار را زیاد نمی‌کند؛ ورود کالا فقط با رسید خرید انجام می‌شود.</p>
+          <p>تأمین‌کنندگان، سفارش‌های خرید، رسیدها و فاکتورهای خرید را مدیریت
+            کنید. سفارش خرید به‌تنهایی موجودی انبار را زیاد نمی‌کند؛ ورود کالا
+            فقط با رسید خرید انجام می‌شود.</p>
         </div>
         {tab === 'suppliers' && hasPermission('suppliers.create') && (
           <button className="primary-button" onClick={openCreateSupplier}>
@@ -566,6 +591,14 @@ export default function PurchasingPage() {
         {canSuppliers && (
           <button className={tab === 'suppliers' ? 'selected' : ''}
             onClick={() => setTab('suppliers')}>تأمین‌کنندگان</button>
+        )}
+        {canReceipts && (
+          <button className={tab === 'receipts' ? 'selected' : ''}
+            onClick={() => setTab('receipts')}>رسیدهای خرید</button>
+        )}
+        {canInvoices && (
+          <button className={tab === 'invoices' ? 'selected' : ''}
+            onClick={() => setTab('invoices')}>فاکتورهای خرید</button>
         )}
       </div>
 
@@ -703,6 +736,14 @@ export default function PurchasingPage() {
                             disabled={supplierActionId === supplier.id}
                             onClick={() => deleteSupplier(supplier)}>حذف</button>
                         )}
+                        {hasPermission('suppliers.balance.view') && (
+                          <button type="button" className="text-button"
+                            onClick={() => setPayableSupplierId(
+                              payableSupplierId === supplier.id
+                                ? null : supplier.id)}>
+                            مانده‌ی بدهی
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -710,8 +751,14 @@ export default function PurchasingPage() {
               </tbody>
             </table>
           </div>
+          {payableSupplierId !== null && (
+            <SupplierPayableView supplierId={payableSupplierId} />
+          )}
         </>
       )}
+
+      {tab === 'receipts' && canReceipts && <ReceiptsTab />}
+      {tab === 'invoices' && canInvoices && <InvoicesTab />}
 
       {tab === 'orders' && canOrders && (
         <>
@@ -927,6 +974,21 @@ export default function PurchasingPage() {
             </table>
           </div>
 
+          {receiptOrder && (
+            <ReceiptForm
+              order={receiptOrder}
+              warehouses={warehouses}
+              onClose={() => setReceiptOrder(null)}
+              onCreated={(updatedOrder, receiptNumber) => {
+                setReceiptOrder(null)
+                setSelectedOrder(updatedOrder as PurchaseOrder)
+                setNotice(
+                  `رسید خرید ${receiptNumber} ثبت شد و موجودی انبار به‌روز شد؛ وضعیت سفارش: ${(updatedOrder as PurchaseOrder).statusLabel}.`)
+                loadOrders().catch((err: Error) => setError(err.message))
+              }}
+            />
+          )}
+
           {selectedOrder && (
             <div className="admin-form">
               <h2>جزئیات سفارش خرید {selectedOrder.orderNumber}</h2>
@@ -995,9 +1057,20 @@ export default function PurchasingPage() {
               </div>
               <div className="admin-actions">
                 {orderActionButtons(selectedOrder)}
+                {hasPermission('purchase-invoices.view') && (
+                  <button type="button" className="secondary-button"
+                    onClick={() => setMatchOrderId(
+                      matchOrderId === selectedOrder.id
+                        ? null : selectedOrder.id)}>
+                    تطبیق سه‌جانبه
+                  </button>
+                )}
                 <button type="button" className="secondary-button"
                   onClick={() => setSelectedOrder(null)}>بستن جزئیات</button>
               </div>
+              {matchOrderId === selectedOrder.id && (
+                <ThreeWayMatchView orderId={selectedOrder.id} />
+              )}
             </div>
           )}
         </>

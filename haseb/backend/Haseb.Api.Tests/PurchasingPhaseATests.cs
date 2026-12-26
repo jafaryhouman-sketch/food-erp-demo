@@ -518,9 +518,10 @@ public class PurchasingPhaseATests : IDisposable
     [Fact]
     public async Task PermissionCatalog_AndPurchasingRoleMatrix()
     {
-        // کاتالوگ از ۵۵ به ۶۶ دسترسی رسیده و ۱۱ کد خرید در انتهای آن است.
-        Assert.Equal(66, AuthSeed.PermissionCodes.Count);
-        Assert.Equal(66, await _db.Permissions.CountAsync());
+        // کاتالوگ در فاز A خرید به ۶۶ و در فاز B (رسید و فاکتور) به ۷۵
+        // دسترسی رسیده و کدهای خرید در انتهای آن‌اند.
+        Assert.Equal(75, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(75, await _db.Permissions.CountAsync());
         Assert.Equal(11, await _db.Roles.CountAsync());
         foreach (var code in new[]
                  {

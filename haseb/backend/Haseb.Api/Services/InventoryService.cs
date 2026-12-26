@@ -449,8 +449,14 @@ public static class InventoryService
         // (فاز A خرید).
         var hasPurchaseOrderLines = await db.PurchaseOrderLines
             .AnyAsync(l => l.ProductId == productId, cancellationToken);
+        // ردیف رسید/فاکتور خرید هم سابقه است (فاز B خرید).
+        var hasPurchaseDocumentLines =
+            await db.PurchaseReceiptLines.AnyAsync(
+                l => l.ProductId == productId, cancellationToken)
+            || await db.PurchaseInvoiceLines.AnyAsync(
+                l => l.ProductId == productId, cancellationToken);
         if (hasMovements || hasBalance || hasPriceItems || hasOrderLines
-            || hasPurchaseOrderLines
+            || hasPurchaseOrderLines || hasPurchaseDocumentLines
             || (inventory is not null && inventory.Quantity != 0))
             return DeleteProductStatus.Conflict;
 
