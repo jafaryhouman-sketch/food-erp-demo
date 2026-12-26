@@ -5,7 +5,7 @@
 # صفحه‌ی «Setting up your codespace» قفل نشود:
 #   ۱) اگر haseb/.env نباشد، با رمزهای تصادفی قوی ساخته می‌شود
 #      (اگر .env باشد هرگز دست نمی‌خورد؛ فقط کلیدهای خالی پر می‌شوند).
-#   ۲) ساخت سرویس‌های Docker و تست دود با nohup در پس‌زمینه اجرا می‌شود
+#   ۲) ساخت سرویس‌های Docker و تست دود با setsid در پس‌زمینه اجرا می‌شود
 #      (.devcontainer/setup-background.sh) و گزارش در
 #      haseb/smoke-report.txt نوشته می‌شود.
 #
@@ -99,6 +99,6 @@ echo ""
 echo "تنظیمات آماده است. ساخت سرویس‌ها و تست دود در پس‌زمینه ادامه پیدا می‌کند؛"
 echo "ویرایشگر همین حالا باز می‌شود. پیشرفت: haseb/smoke-report.txt"
 echo "وقتی در گزارش PASS آمد، سایت از تب PORTS پورت 5173 باز می‌شود."
-nohup bash "$ROOT/.devcontainer/setup-background.sh" create >/dev/null 2>&1 &
-echo "راه‌اندازی پس‌زمینه شروع شد (PID $!)."
+setsid -f bash "$ROOT/.devcontainer/setup-background.sh" create >/dev/null 2>&1 </dev/null
+echo "راه‌اندازی پس‌زمینه شروع شد (جلسه‌ی جدا با setsid تا با پایان این دستور کشته نشود)."
 exit 0
