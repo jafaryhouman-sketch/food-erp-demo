@@ -44,7 +44,10 @@ public static class FinanceSeed
         Expense(7, "سایر هزینه‌ها", 7),
         Income(8, "درآمد متفرقه", 1),
         Income(9, "فروش ضایعات و اقلام مازاد", 2),
-        Income(10, "سایر درآمدها", 3)
+        Income(10, "سایر درآمدها", 3),
+        // فاز C توزیع: کسری تحویل وجه راننده به خزانه با این دسته سند
+        // هزینه می‌شود تا مانده‌ی خزانه با وجه واقعی آشتی کند.
+        Expense(11, "کسری تحویل وجه راننده", 8)
     ];
 
     private static FinanceCategory Expense(int id, string name, int sort) =>
