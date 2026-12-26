@@ -236,7 +236,9 @@ public class AuthPhaseBTests : IDisposable
         Assert.DoesNotContain("payments.view", driver);
         Assert.DoesNotContain("customers.balance.view", driver);
         Assert.DoesNotContain("reports.overdue.view", driver);
-        Assert.Contains("orders.deliver", driver);
+        // فاز B توزیع: راننده فقط سفرهای خودش را تحویل می‌دهد.
+        Assert.Contains("distribution.my-trips.deliver", driver);
+        Assert.DoesNotContain("orders.deliver", driver);
 
         var storekeeper = await PermsOf("storekeeper");
         Assert.DoesNotContain("inventory.writeoff", storekeeper);
