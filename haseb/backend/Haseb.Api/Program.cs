@@ -25,6 +25,22 @@ if (reservationLifetimeHours <= 0)
         "مهلت رزرو موجودی (Inventory:ReservationLifetimeHours) باید مثبت باشد.");
 builder.Services.AddHostedService<ReservationExpiryService>();
 
+// آستانه‌های هشدار انبار (فاز ۵)؛ در هر درخواست هشدارها قابل بازنویسی‌اند:
+//   Inventory:NearExpiryAlertDays            نزدیک انقضا، پیش‌فرض ۳۰ روز
+//   Inventory:ReservationExpiringAlertHours  رزرو در آستانه انقضا، پیش‌فرض ۱۲ ساعت
+//   Inventory:StaleTransferAlertDays         انتقال در راه طولانی، پیش‌فرض ۳ روز
+var alertThresholds = new AlertThresholds(
+    builder.Configuration.GetValue("Inventory:NearExpiryAlertDays", 30),
+    builder.Configuration.GetValue("Inventory:ReservationExpiringAlertHours", 12.0),
+    builder.Configuration.GetValue("Inventory:StaleTransferAlertDays", 3.0));
+if (alertThresholds.NearExpiryDays is < 0 or > 3650
+    || alertThresholds.ReservationExpiringWithinHours is <= 0 or > 720
+    || alertThresholds.TransferStaleDays is <= 0 or > 365)
+    throw new InvalidOperationException(
+        "آستانه‌های هشدار انبار معتبر نیستند؛ Inventory:NearExpiryAlertDays باید بین ۰ تا ۳۶۵۰ روز، " +
+        "Inventory:ReservationExpiringAlertHours بین ۰ تا ۷۲۰ ساعت و " +
+        "Inventory:StaleTransferAlertDays بین ۰ تا ۳۶۵ روز باشد.");
+
 var app = builder.Build();
 
 // Swagger فقط در محیط توسعه باز است، نه در Production.
@@ -530,6 +546,52 @@ app.MapGet("/api/v1/inventory/batches", async (int? expiringWithinDays, HasebDbC
         isExpired = b.expiryDate < today,
         daysToExpiry = b.expiryDate!.Value.DayNumber - today.DayNumber
     }));
+});
+
+// هشدارهای انبار (فاز ۵): نزدیک انقضا، منقضی تعیین‌تکلیف‌نشده، کمبود
+// موجودی قابل فروش، رزرو در آستانه انقضا و انتقال در راه طولانی.
+// آستانه‌ها از تنظیمات خوانده و با پارامترهای درخواست قابل بازنویسی‌اند.
+app.MapGet("/api/v1/inventory/alerts", async (
+    int? expiringWithinDays, double? reservationExpiringWithinHours,
+    double? transferStaleDays, HasebDbContext db) =>
+{
+    var thresholds = new AlertThresholds(
+        expiringWithinDays ?? alertThresholds.NearExpiryDays,
+        reservationExpiringWithinHours ?? alertThresholds.ReservationExpiringWithinHours,
+        transferStaleDays ?? alertThresholds.TransferStaleDays);
+    if (thresholds.NearExpiryDays is < 0 or > 3650
+        || thresholds.ReservationExpiringWithinHours is <= 0 or > 720
+        || thresholds.TransferStaleDays is <= 0 or > 365)
+        return Results.BadRequest(new
+        {
+            error = "آستانه هشدار معتبر نیست؛ expiringWithinDays باید بین ۰ تا ۳۶۵۰ روز، " +
+                "reservationExpiringWithinHours بین ۰ تا ۷۲۰ ساعت و transferStaleDays بین ۰ تا ۳۶۵ روز باشد."
+        });
+
+    var report = await InventoryAlertService.GetAlertsAsync(db, thresholds);
+    return Results.Ok(report);
+});
+
+// پیش‌نمایش تخصیص FEFO (فاز ۵) برای فرم رزرو/خروج دستی؛ فقط خواندنی است و
+// بچ منقضی و مقدار رزروشده در آن شرکت نمی‌کنند.
+app.MapGet("/api/v1/inventory/fefo-suggestion", async (
+    int? warehouseId, int? productId, decimal? quantity, string? unit,
+    HasebDbContext db) =>
+{
+    if (productId is null || quantity is null)
+        return Results.BadRequest(new
+        {
+            error = "شناسه کالا (productId) و مقدار (quantity) برای پیشنهاد FEFO الزامی است."
+        });
+
+    var result = await InventoryAlertService.GetFefoSuggestionAsync(
+        db, warehouseId, productId.Value, quantity.Value, unit);
+    return result.Status switch
+    {
+        FefoSuggestionStatus.NotFound => Results.NotFound(new { error = result.Error }),
+        FefoSuggestionStatus.BadRequest => Results.BadRequest(new { error = result.Error }),
+        _ => Results.Ok(result.Suggestion)
+    };
 });
 
 // رزرو موجودی (فاز ۳): تخصیص FEFO، آزادسازی و مصرف؛ مهلت پیش‌فرض از تنظیمات.
