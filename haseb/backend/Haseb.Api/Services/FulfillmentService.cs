@@ -19,7 +19,7 @@ namespace Haseb.Api.Services;
 // - اضافه‌پرداخت و بستانکاری مصرف‌نشده «پیش‌دریافت/بستانکاری مشتری» است
 //   و خودکار روی فاکتورهای بعدی اعمال می‌شود.
 
-public enum FulfillmentStatus { Created, Ok, Replayed, NotFound, BadRequest, Conflict }
+public enum FulfillmentStatus { Created, Ok, Replayed, NotFound, BadRequest, Conflict, Forbidden }
 
 // مقدارها در همه‌ی درخواست‌های این فاز در واحد پایه‌ی کالا هستند.
 public record FulfillmentLineRequest(int OrderLineId, decimal Quantity);
@@ -1118,7 +1118,7 @@ public static class FulfillmentService
     // تأیید بررسی و به مقدار پذیرفته‌شده است.
     public static async Task<FulfillmentResult> CreateReturnAsync(
         HasebDbContext db, int orderId, CreateReturnRequest input,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         var keyError = InventoryService.ValidateIdempotencyKey(
             input.IdempotencyKey, out var key);
@@ -1220,6 +1220,7 @@ public static class FulfillmentService
                 Reason = reason,
                 Notes = Trimmed(input.Notes),
                 CreatedAt = DateTime.UtcNow,
+                CreatedByUserId = actor?.UserId,
                 IdempotencyKey = key
             };
             var movements = new List<StockMovement>();
@@ -1318,9 +1319,12 @@ public static class FulfillmentService
     // تجمعی مبلغ ردیف سفارش صادر و خودکار روی فاکتورها اعمال می‌شود.
     // کالای پذیرفته‌نشده از سقف مرجوعی آزاد می‌شود؛ فیزیکی در قرنطینه
     // می‌ماند تا با سند برگشت/حذف تعیین‌تکلیف شود.
+    // فاز B: بازرس از توکن گرفته می‌شود (نام آزاد InspectedBy اعتباری
+    // ندارد) و ثبت‌کننده‌ی مرجوعی نمی‌تواند بازرس خودش باشد، مگر مدیر
+    // سیستم که در ممیزی علامت می‌خورد.
     public static async Task<FulfillmentResult> ApproveReturnAsync(
         HasebDbContext db, int returnId, ApproveReturnRequest input,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         var keyError = InventoryService.ValidateIdempotencyKey(
             input.IdempotencyKey, out var key);
@@ -1361,6 +1365,13 @@ public static class FulfillmentService
             return Conflict(
                 $"مرجوعی {salesReturn.ReturnNumber} در وضعیت «{SalesReturnStatuses.Label(salesReturn.Status)}» است و بررسی دوباره‌ی آن ممکن نیست.");
         }
+        if (actor is null)
+            return new FulfillmentResult(FulfillmentStatus.Forbidden,
+                Error: "بازرسی مرجوعی فقط با کاربر واردشده و دسترسی تأیید برگشت ممکن است.");
+        if (salesReturn.CreatedByUserId == actor.UserId
+            && !actor.IsSystemAdmin)
+            return new FulfillmentResult(FulfillmentStatus.Forbidden,
+                Error: "تفکیک وظایف: ثبت‌کننده‌ی مرجوعی نمی‌تواند بازرس همان مرجوعی باشد؛ بازرسی باید از کاربر دیگری باشد.");
         if (input.Lines is not null && input.Lines.Any(
                 l => salesReturn.Lines.All(x => x.Id != l.ReturnLineId)))
             return Bad("یکی از ردیف‌های بررسی متعلق به این مرجوعی نیست.");
@@ -1423,7 +1434,8 @@ public static class FulfillmentService
         }
 
         salesReturn.InspectedAt = DateTime.UtcNow;
-        salesReturn.InspectedBy = Trimmed(input.InspectedBy);
+        salesReturn.InspectedBy = actor!.DisplayName;
+        salesReturn.InspectedByUserId = actor.UserId;
         salesReturn.InspectionNotes = Trimmed(input.Notes);
         salesReturn.ApproveIdempotencyKey = key;
         if (totalAccepted <= 0)
@@ -1446,6 +1458,18 @@ public static class FulfillmentService
             await AutoApplyCreditAsync(db, salesReturn.CustomerId,
                 salesReturn.SalesInvoiceId, ct);
         }
+        await AuditService.AppendAsync(db, actor,
+            "returns.approve", "SalesReturn", salesReturn.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                returnNumber = salesReturn.ReturnNumber,
+                status = salesReturn.Status,
+                creditAmount = salesReturn.CreditAmount,
+                creditNoteNumber = salesReturn.CreditNoteNumber,
+                selfInspectionException =
+                    salesReturn.CreatedByUserId == actor!.UserId
+            }),
+            reason: Trimmed(input.Notes), ct: ct);
         await tx.CommitAsync(ct);
 
         db.ChangeTracker.Clear();
@@ -1587,7 +1611,7 @@ public static class FulfillmentService
     // مانده و وضعیت فاکتورها کنار می‌رود.
     public static async Task<FulfillmentResult> ReversePaymentAsync(
         HasebDbContext db, int paymentId, ReversePaymentRequest input,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         var keyError = InventoryService.ValidateIdempotencyKey(
             input.IdempotencyKey, out var key);
@@ -1624,9 +1648,19 @@ public static class FulfillmentService
         }
         payment.IsReversed = true;
         payment.ReversedAt = DateTime.UtcNow;
+        payment.ReversedByUserId = actor?.UserId;
         payment.ReversalReason = reason;
         payment.ReverseIdempotencyKey = key;
         await db.SaveChangesAsync(ct);
+        await AuditService.AppendAsync(db, actor,
+            "payments.reverse", "CustomerPayment", payment.Id.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                paymentNumber = payment.PaymentNumber,
+                customerId = payment.CustomerId,
+                amount = payment.Amount
+            }),
+            reason: reason, ct: ct);
         await tx.CommitAsync(ct);
 
         db.ChangeTracker.Clear();
@@ -1637,7 +1671,7 @@ public static class FulfillmentService
     // اعمال دستی بستانکاری مصرف‌نشده (پیش‌دریافت/مرجوعی) روی یک فاکتور باز.
     public static async Task<FulfillmentResult> ApplyCreditAsync(
         HasebDbContext db, int customerId, ApplyCreditRequest input,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         if (input.Amount is <= 0)
             return Bad("مبلغ اعمال بستانکاری باید مثبت باشد.");
@@ -1668,6 +1702,14 @@ public static class FulfillmentService
                 $"مبلغ اعمال بستانکاری نمی‌تواند از کمینه‌ی مانده‌ی فاکتور ({Fmt(summary.AmountRemaining)} تومان) و بستانکاری مصرف‌نشده ({Fmt(unapplied)} تومان) بیشتر باشد.");
         await AutoApplyCreditAsync(db, customerId, invoice.Id, ct,
             maxAmount: amount, onlyInvoiceId: invoice.Id);
+        await AuditService.AppendAsync(db, actor,
+            "customers.credit.apply", "Customer", customerId.ToString(),
+            afterJson: AuditService.Json(new
+            {
+                invoiceId = invoice.Id,
+                invoiceNumber = invoice.InvoiceNumber,
+                amount
+            }), ct: ct);
         await tx.CommitAsync(ct);
 
         db.ChangeTracker.Clear();
