@@ -246,6 +246,20 @@ public static class InventoryService
             if (!product.IsActive)
                 return Bad("کالای غیرفعال قابل رسید نیست؛ ابتدا آن را فعال کنید.");
 
+            // تأمین‌کننده‌ی رسید از فاز A خرید مرجع واقعی است؛ شناسه‌ی
+            // ناموجود یا تأمین‌کننده‌ی غیرفعال رسید را می‌بندد.
+            if (request.SupplierId is not null)
+            {
+                var supplier = await db.Suppliers.AsNoTracking()
+                    .SingleOrDefaultAsync(s => s.Id == request.SupplierId,
+                        cancellationToken);
+                if (supplier is null)
+                    return new MovementResult(MovementStatus.NotFound,
+                        Error: "تأمین‌کننده‌ی رسید پیدا نشد.");
+                if (!supplier.IsActive)
+                    return Bad("تأمین‌کننده‌ی رسید غیرفعال است؛ اول تأمین‌کننده را فعال کنید.");
+            }
+
             var conversion = await ConvertToBaseAsync(
                 db, product, request.Quantity, request.Unit, cancellationToken);
             if (conversion.Error is not null)
@@ -431,7 +445,12 @@ public static class InventoryService
         // کالای دارای ردیف سفارش هم حذف نمی‌شود تا سند فروش ناقص نشود (فاز B).
         var hasOrderLines = await db.SalesOrderLines
             .AnyAsync(l => l.ProductId == productId, cancellationToken);
+        // کالای دارای ردیف سفارش خرید هم حذف نمی‌شود تا سند خرید ناقص نشود
+        // (فاز A خرید).
+        var hasPurchaseOrderLines = await db.PurchaseOrderLines
+            .AnyAsync(l => l.ProductId == productId, cancellationToken);
         if (hasMovements || hasBalance || hasPriceItems || hasOrderLines
+            || hasPurchaseOrderLines
             || (inventory is not null && inventory.Quantity != 0))
             return DeleteProductStatus.Conflict;
 
