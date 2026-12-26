@@ -475,3 +475,103 @@ Still unverified / remaining, honestly:
   land with Phase B as approval flags until users exist.
 - Next: Phase B (sales order + reservation + credit/discount control),
   then Phase C (delivery, invoice, returns to quarantine, receipts).
+
+## Customer + order cycle — Phase B (sales orders + reservation)
+
+Phase B implemented on top of the Phase A design
+(`docs/design/customer-order-cycle-fa.md` sections 3–6):
+
+- `SalesOrder`/`SalesOrderLine` (migration `CustomerOrderPhaseB`, additive):
+  unique order number (`SO-000001`), customer, source warehouse (main only),
+  status Draft/Confirmed/Reserved/Loaded/PartiallyDelivered/Delivered/
+  Completed/Cancelled (Loaded+ transitions land in Phase C; the enum and
+  allowed-transition rules already exist), line product/quantity/unit with
+  conversion to base quantity, unit-price snapshot per base unit from the
+  three-layer pricing (customer list → default list → base price; explicit
+  manual override recorded as `ManualOverride`), line discount %, order
+  discount % or amount, tax-rate snapshot from `Sales:TaxRatePercent`
+  (default 10%, fail-fast when invalid), server-computed subtotal / line
+  discount / order discount / tax / grand total (half-up rounding at line
+  level, order discount allocated proportionally, document total = sum of
+  lines), manager-approval flags + reasons + approver for credit/discount
+  exceptions, reservation link, needs-re-reservation flag, confirm/cancel
+  timestamps and cancel reason, idempotency keys for create/confirm/cancel.
+- Endpoints: `POST /api/v1/orders` (draft), `PUT /api/v1/orders/{id}`
+  (draft only), `GET /api/v1/orders` (status/customer/warehouse/search/
+  needs-re-reservation filters + pagination, carries the configured
+  discount ceiling and tax rate), `GET /api/v1/orders/{id}`,
+  `POST /api/v1/orders/{id}/confirm|cancel|re-reserve`. Invalid transitions
+  are Persian 409 with the current status and allowed transitions; a
+  cancelled order can never confirm or load.
+- Confirm (one transaction under per-order and per-customer advisory locks,
+  so concurrent confirms cannot pass the credit limit together): inactive
+  customer is 409; credit check is receivables + confirmed-uninvoiced
+  exposure + this total ≤ credit limit (limit 0 = cash-only), otherwise
+  409 with `requiresCreditApproval` unless manager approval flag + reason
+  are recorded; line/order discount above `Sales:MaxDiscountPercent`
+  (default 10%) is 409 with `requiresDiscountApproval` unless approved
+  with reason. On success the existing FEFO reservation service creates a
+  48h reservation (`ReferenceType=Order`, order id) and the order becomes
+  Reserved. Insufficient stock is 409 with per-product shortage details,
+  the order stays Confirmed (unreserved, needs-re-reservation) and no
+  partial reservation is created.
+- Cancel (reason required) releases the reservation immediately.
+  Reservation expiry returns a Reserved order to Confirmed with the
+  needs-re-reservation flag — lazily on order reads/actions and in the
+  background expiry sweep; `re-reserve` creates a fresh reservation when
+  stock is available. Double-submit of create/confirm/cancel/re-reserve
+  with the same idempotency key replays instead of duplicating.
+- Customer delete now returns 409 when the customer has any order;
+  customer balance reports `confirmedOrderExposure` and available credit
+  is limit − receivables − confirmed-uninvoiced exposure. A product with
+  order lines can no longer be deleted.
+- Frontend (Persian RTL): «فروش و سفارش‌ها» page with order list/status/
+  search/needs-re-reservation filters, order form with line editor
+  (customer with credit summary, warehouse, product, quantity/unit with
+  conversions, automatic price from the pricing endpoint with source,
+  optional manual price, line/order discounts, live totals preview,
+  available-stock hint), order detail with lines/totals/approvals/
+  reservation state and warnings, and confirm/cancel/re-reserve actions
+  with confirmations and manager-approval reason prompts when the server
+  requires them.
+- Backend tests added in `CustomerOrderPhaseBTests.cs` (totals math with
+  discounts+tax, price snapshot surviving a price-list change, FEFO
+  reservation + cancel release, inactive customer, credit exceeded →
+  approval recorded, zero-limit cash sale, discount ceiling, insufficient
+  stock without partial reservation, expiry flag + re-reserve, idempotent
+  create/confirm, draft-only editing, cancel reason, customer-with-order
+  delete block).
+- Verified against real PostgreSQL 16.4 (fresh database, all 6 migrations
+  applied): 53/53 HTTP checks passed, including draft totals
+  8000 − 800 line discount − 360 order discount + 684 tax = 7524 with the
+  800 customer-list snapshot surviving a later price change to 2000,
+  confirm creating the FEFO reservation (EARLY batch first) with available
+  20 → 10, balance exposure 7524 / available credit 992,476, cancel
+  releasing back to 20, cancelled-order confirm 409, inactive customer
+  draft/confirm 409, credit 11,000 over a 5,000 limit rejected then
+  approved with reason/approver recorded, 15% line discount rejected then
+  approved, insufficient stock (need 15, available 10) staying Confirmed
+  with zero reservation rows, re-reserve after receipt, reservation expiry
+  flagging the order and freeing stock 5 → 20, unit conversion
+  (1 carton = 12 base, total 26,400), customer-with-orders delete 409,
+  two concurrent confirms competing for stock 30 with orders of 20
+  yielding exactly one Reserved and available 10 (never negative), two
+  concurrent confirms against a 15,000 credit limit with orders of 11,000
+  yielding exactly one success and exposure 11,000, and warehouse/customer
+  regression spot-checks (alerts, pricing endpoint, list filters).
+  Backend, test project and frontend build.
+
+Still unverified / remaining, honestly:
+
+- `dotnet test` execution still cannot complete in the preparation
+  environment (testhost connection timeout after 90s, tried once for this
+  phase); Phase B behavior above was proven against real PostgreSQL over
+  HTTP instead. The official test run must be confirmed in CI/Codespaces.
+- The CI workflow file is still not on GitHub (GitHub App lacks the
+  `workflows` permission); Docker Compose in the owner's Codespaces is
+  still unverified.
+- Authentication/roles/audit are still not built; manager approvals are
+  recorded as flag + reason + approver name until users exist.
+- Next: Phase C (loading/delivery full+partial, final invoice, returns to
+  quarantine with credit after inspection, customer payments with
+  multi-invoice allocation, real customer balance).
