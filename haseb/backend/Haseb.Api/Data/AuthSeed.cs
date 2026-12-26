@@ -113,6 +113,10 @@ public static class AuthSeed
         ("finance.cheques.view", "مشاهده چک‌های دریافتی و پرداختی", "چک"),
         ("finance.cheques.manage", "واگذاری، وصول/پاس‌کردن و برگشت چک", "چک"),
         ("finance.reports.view", "مشاهده گزارش‌های مالی و عملیاتی", "گزارش‌های مالی"),
+        // داشبورد مدیریتی و هشدارهای مالی فاز C (سند طراحی
+        // finance-reports-fa بخش ۶)؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
+        ("finance.dashboard.view", "مشاهده داشبورد مدیریتی و مغایرت‌گیری مالی", "داشبورد مدیریتی"),
+        ("finance.alerts.view", "مشاهده هشدارهای مالی", "داشبورد مدیریتی"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -239,6 +243,8 @@ public static class AuthSeed
             // چک و گزارش‌های فاز B با مدیر مالی است.
             "finance.cheques.view", "finance.cheques.manage",
             "finance.reports.view",
+            // داشبورد مدیریتی و هشدارهای مالی فاز C با مدیر مالی است.
+            "finance.dashboard.view", "finance.alerts.view",
         ],
         ["finance-operator"] =
         [
@@ -253,6 +259,9 @@ public static class AuthSeed
             // (سود، سن بدهی/طلب) با مدیر و مشاهده‌گر مالی است و
             // گردش نقدی از دفتر اسناد برای او قابل مشاهده است.
             "finance.cheques.view", "finance.cheques.manage",
+            // کارشناس مالی هشدارهای مالی را می‌بیند تا سررسیدها را پیگیری
+            // کند؛ داشبورد مدیریتی (سود و شاخص‌ها) با مدیر و مشاهده‌گر است.
+            "finance.alerts.view",
         ],
         ["finance-viewer"] =
         [
@@ -261,6 +270,7 @@ public static class AuthSeed
             "finance.accounts.view", "finance.entries.view",
             "finance.documents.view",
             "finance.cheques.view", "finance.reports.view",
+            "finance.dashboard.view", "finance.alerts.view",
         ],
         ["purchasing-manager"] =
         [
