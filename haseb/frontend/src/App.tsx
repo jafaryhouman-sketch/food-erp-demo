@@ -11,6 +11,7 @@ import FinancePage, { loadTreasuryAccounts, type TreasuryAccount } from './Finan
 import ReportsPage from './ReportsPage'
 import DashboardPage, { FinanceAlertsPanel, type DashboardTarget } from './DashboardPage'
 import FleetPage from './FleetPage'
+import TripsPage, { DriverTripsPage } from './TripsPage'
 import { parseJalaliInput } from './jalali'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
@@ -25,6 +26,9 @@ type Product = {
   trackBatch: boolean
   trackExpiry: boolean
   shelfLifeDays?: number | null
+  weightKgPerUnit?: number | null
+  volumeM3PerUnit?: number | null
+  requiresRefrigeration?: boolean
   unitConversions?: UnitConversion[]
 }
 type Warehouse = { id: number; code: string; name: string; type: string; isActive: boolean }
@@ -267,6 +271,9 @@ type ProductForm = {
   trackBatch: boolean
   trackExpiry: boolean
   shelfLifeDays: string
+  weightKgPerUnit: string
+  volumeM3PerUnit: string
+  requiresRefrigeration: boolean
   conversionUnit: string
   conversionFactor: string
 }
@@ -281,6 +288,9 @@ const emptyForm: ProductForm = {
   trackBatch: true,
   trackExpiry: true,
   shelfLifeDays: '',
+  weightKgPerUnit: '',
+  volumeM3PerUnit: '',
+  requiresRefrigeration: false,
   conversionUnit: '',
   conversionFactor: '',
 }
@@ -290,7 +300,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'admin'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'trips' | 'my-trips' | 'admin'>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -1193,7 +1203,11 @@ export default function App() {
     if (!user) return
     const has = (code: string) => user.permissions.includes(code)
     setLoading(true); setError('')
-    if (has('finance.dashboard.view')) {
+    if (has('distribution.my-trips.view') && !has('distribution.trips.view')) {
+      // راننده مستقیم به «سفرهای من» می‌رود (فاز B توزیع).
+      setActivePage('my-trips')
+      setLoading(false)
+    } else if (has('finance.dashboard.view')) {
       // مدیر/مشاهده‌گر مالی مستقیم به داشبورد مدیریتی می‌رود (فاز C).
       setActivePage('dashboard')
       setLoading(false)
@@ -1276,6 +1290,9 @@ export default function App() {
       trackBatch: product.trackBatch ?? true,
       trackExpiry: product.trackExpiry ?? true,
       shelfLifeDays: product.shelfLifeDays ? String(product.shelfLifeDays) : '',
+      weightKgPerUnit: product.weightKgPerUnit ? String(product.weightKgPerUnit) : '',
+      volumeM3PerUnit: product.volumeM3PerUnit ? String(product.volumeM3PerUnit) : '',
+      requiresRefrigeration: product.requiresRefrigeration ?? false,
       conversionUnit: product.unitConversions?.[0]?.unitName ?? '',
       conversionFactor: product.unitConversions?.[0] ? String(product.unitConversions[0].factorToBase) : '',
     })
@@ -1299,6 +1316,9 @@ export default function App() {
             price: Number(form.price), isActive: form.isActive,
             trackBatch: form.trackBatch, trackExpiry: form.trackBatch && form.trackExpiry,
             shelfLifeDays: form.shelfLifeDays ? Number(form.shelfLifeDays) : null,
+            weightKgPerUnit: form.weightKgPerUnit ? Number(form.weightKgPerUnit) : null,
+            volumeM3PerUnit: form.volumeM3PerUnit ? Number(form.volumeM3PerUnit) : null,
+            requiresRefrigeration: form.requiresRefrigeration,
             unitConversions: form.conversionUnit.trim() && Number(form.conversionFactor) > 0
               ? [{ unitName: form.conversionUnit.trim(), factorToBase: Number(form.conversionFactor), isDefaultForPurchase: true, isDefaultForSale: false }]
               : [],
@@ -2173,6 +2193,8 @@ export default function App() {
           {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری، چک و اسناد مالی</button>}
           {can('finance.reports.view') && <button className={`nav-item ${activePage === 'reports' ? 'selected' : ''}`} onClick={() => setActivePage('reports')}><span>▤</span> گزارش‌های مالی</button>}
           {canAny(['fleet.vehicles.view', 'fleet.drivers.view', 'fleet.routes.view']) && <button className={`nav-item ${activePage === 'fleet' ? 'selected' : ''}`} onClick={() => setActivePage('fleet')}><span>▣</span> ناوگان و مسیرهای توزیع</button>}
+          {can('distribution.trips.view') && <button className={`nav-item ${activePage === 'trips' ? 'selected' : ''}`} onClick={() => setActivePage('trips')}><span>⇪</span> سفرهای توزیع</button>}
+          {can('distribution.my-trips.view') && <button className={`nav-item ${activePage === 'my-trips' ? 'selected' : ''}`} onClick={() => setActivePage('my-trips')}><span>➤</span> سفرهای من</button>}
           {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
         </nav>
 
@@ -2188,14 +2210,14 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری، چک و اسناد مالی</> : activePage === 'dashboard' ? <>مدیریت مالی <span>/</span> داشبورد مدیریتی</> : activePage === 'reports' ? <>مدیریت مالی <span>/</span> گزارش‌های مالی و عملیاتی</> : activePage === 'fleet' ? <>مدیریت توزیع <span>/</span> ناوگان و مسیرهای توزیع</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری، چک و اسناد مالی</> : activePage === 'dashboard' ? <>مدیریت مالی <span>/</span> داشبورد مدیریتی</> : activePage === 'reports' ? <>مدیریت مالی <span>/</span> گزارش‌های مالی و عملیاتی</> : activePage === 'fleet' ? <>مدیریت توزیع <span>/</span> ناوگان و مسیرهای توزیع</> : activePage === 'trips' ? <>مدیریت توزیع <span>/</span> سفرهای توزیع</> : activePage === 'my-trips' ? <>توزیع <span>/</span> سفرهای من</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'fleet' ? <FleetPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>
@@ -3617,6 +3639,18 @@ export default function App() {
                 <label>
                   واحد تبدیل (مثلاً کارتن)
                   <input maxLength={30} value={form.conversionUnit} onChange={(e) => setForm({ ...form, conversionUnit: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label>
+                  وزن هر واحد پایه (کیلوگرم، برای ظرفیت خودرو)
+                  <input type="number" min="0" step="0.001" value={form.weightKgPerUnit} onChange={(e) => setForm({ ...form, weightKgPerUnit: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label>
+                  حجم هر واحد پایه (مترمکعب)
+                  <input type="number" min="0" step="0.000001" value={form.volumeM3PerUnit} onChange={(e) => setForm({ ...form, volumeM3PerUnit: e.target.value })} placeholder="اختیاری" />
+                </label>
+                <label className="active-toggle">
+                  <input type="checkbox" checked={form.requiresRefrigeration} onChange={(e) => setForm({ ...form, requiresRefrigeration: e.target.checked })} />
+                  نیازمند زنجیره‌ی سرد (یخچال)
                 </label>
                 <label>
                   هر واحد تبدیل چند واحد پایه؟

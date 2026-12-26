@@ -89,7 +89,8 @@ public class AuthPhaseATests : IDisposable
             .Join(_db.Permissions, rp => rp.PermissionId, p => p.Id,
                 (_, p) => p.Code)
             .ToListAsync();
-        Assert.Contains("orders.deliver", driverCodes);
+        Assert.Contains("distribution.my-trips.deliver", driverCodes);
+        Assert.DoesNotContain("orders.deliver", driverCodes);
         Assert.DoesNotContain("orders.credit.approve", driverCodes);
         Assert.DoesNotContain("inventory.writeoff", driverCodes);
     }

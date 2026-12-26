@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.RateLimiting;
+using Haseb.Api;
 using Haseb.Api.Data;
 using Haseb.Api.Models;
 using Haseb.Api.Services;
@@ -98,6 +99,18 @@ if (purchasingSettings.TaxRatePercent is < 0 or > 100
         "تنظیمات خرید معتبر نیست؛ Purchasing:TaxRatePercent و " +
         "Purchasing:InvoicePriceTolerancePercent باید بین ۰ تا ۱۰۰ و " +
         "Purchasing:DefaultPaymentTermsDays بین ۰ تا ۳۶۵ باشد.");
+
+// تنظیمات توزیع (فاز B سفر؛ سند طراحی distribution-fleet-fa بخش ۴):
+//   Distribution:CapacityEnforcement  Warn (پیش‌فرض، فقط هشدار) یا
+//   Block (عبور از ظرفیت/زنجیره‌ی سرد بدون تأیید مدیر توزیع ممنوع)
+var distributionSettings = new DistributionSettings(
+    builder.Configuration.GetValue(
+        "Distribution:CapacityEnforcement", "Warn") ?? "Warn");
+if (!string.Equals(distributionSettings.CapacityEnforcement, "Warn",
+        StringComparison.OrdinalIgnoreCase)
+    && !distributionSettings.BlockCapacity)
+    throw new InvalidOperationException(
+        "تنظیم Distribution:CapacityEnforcement باید Warn یا Block باشد.");
 
 // احراز هویت فاز A (سند طراحی docs/design/auth-roles-audit-fa.md):
 // توکن دسترسی JWT کوتاه‌عمر + refresh token چرخان. کلید امضا فقط از محیط
@@ -319,7 +332,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes", "distribution-trips", "driver-collections" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -475,6 +488,7 @@ static object ProductBody(Product p, List<ProductUnitConversion> conversions) =>
 {
     p.Id, p.Code, p.Name, p.Category, p.Unit, baseUnit = p.Unit, p.Price, p.IsActive,
     p.TrackBatch, p.TrackExpiry, p.ShelfLifeDays, p.TaxRatePercent,
+    p.WeightKgPerUnit, p.VolumeM3PerUnit, p.RequiresRefrigeration,
     unitConversions = conversions.Select(c => new
     {
         c.Id, c.UnitName, c.FactorToBase, c.IsDefaultForPurchase, c.IsDefaultForSale
@@ -491,6 +505,8 @@ static string? ValidateProductInput(ProductInput input)
         return "عمر مفید کالا نمی‌تواند منفی باشد.";
     if (input.TaxRatePercent is < 0 or > 100)
         return "نرخ مالیات اختصاصی کالا باید بین ۰ تا ۱۰۰ درصد باشد.";
+    if (input.WeightKgPerUnit is < 0 || input.VolumeM3PerUnit is < 0)
+        return "وزن و حجم واحد کالا نمی‌تواند منفی باشد.";
     if (input.UnitConversions is not null)
     {
         var baseUnit = string.IsNullOrWhiteSpace(input.Unit) ? "عدد" : input.Unit.Trim();
@@ -550,7 +566,10 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
         TrackBatch = input.TrackBatch,
         TrackExpiry = input.TrackBatch && input.TrackExpiry,
         ShelfLifeDays = input.ShelfLifeDays,
-        TaxRatePercent = input.TaxRatePercent
+        TaxRatePercent = input.TaxRatePercent,
+        WeightKgPerUnit = input.WeightKgPerUnit,
+        VolumeM3PerUnit = input.VolumeM3PerUnit,
+        RequiresRefrigeration = input.RequiresRefrigeration
     };
 
     db.Products.Add(product);
@@ -584,6 +603,9 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
     product.TrackExpiry = input.TrackBatch && input.TrackExpiry;
     product.ShelfLifeDays = input.ShelfLifeDays;
     product.TaxRatePercent = input.TaxRatePercent;
+    product.WeightKgPerUnit = input.WeightKgPerUnit;
+    product.VolumeM3PerUnit = input.VolumeM3PerUnit;
+    product.RequiresRefrigeration = input.RequiresRefrigeration;
     await ReplaceUnitConversionsAsync(db, product, input.UnitConversions);
     await db.SaveChangesAsync();
     var conversions = await db.ProductUnitConversions.AsNoTracking()
@@ -4659,12 +4681,19 @@ app.MapPut("/api/v1/fleet/routes/{id:int}/customers", async (
     });
 }).RequirePermission("fleet.routes.assign");
 
+// سفر توزیع، تحویل توقف و وصول راننده (فاز B؛ سند طراحی
+// distribution-fleet-fa بخش‌های ۴ تا ۷) در DistributionEndpoints.cs.
+app.MapDistributionEndpoints(distributionSettings);
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
     bool TrackBatch = true, bool TrackExpiry = true, int? ShelfLifeDays = null,
     List<UnitConversionInput>? UnitConversions = null,
-    decimal? TaxRatePercent = null);
+    decimal? TaxRatePercent = null,
+    // وزن/حجم واحد پایه و زنجیره‌ی سرد برای کنترل ظرفیت سفر (فاز B توزیع).
+    decimal? WeightKgPerUnit = null, decimal? VolumeM3PerUnit = null,
+    bool RequiresRefrigeration = false);
 record UnitConversionInput(string UnitName, decimal FactorToBase,
     bool IsDefaultForPurchase = false, bool IsDefaultForSale = false);
 record MinimumStockInput(decimal MinimumQuantity);

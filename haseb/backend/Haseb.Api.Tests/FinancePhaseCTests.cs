@@ -55,7 +55,7 @@ public class FinancePhaseCTests : IDisposable
     public void Seed_DashboardAndAlertPermissions()
     {
         // کاتالوگ دسترسی‌ها: ۹۰ قبلی + ۲ فاز C = ۹۲.
-        Assert.Equal(102, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(110, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);

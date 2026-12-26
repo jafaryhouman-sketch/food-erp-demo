@@ -130,6 +130,18 @@ public static class AuthSeed
         ("fleet.routes.manage", "ساخت و ویرایش مسیر توزیع و فعال/غیرفعال‌سازی آن", "مسیرهای توزیع"),
         ("fleet.routes.delete", "حذف مسیر توزیع", "مسیرهای توزیع"),
         ("fleet.routes.assign", "انتساب مشتری به مسیر توزیع", "مسیرهای توزیع"),
+        // سفر توزیع و وصول راننده فاز B (سند طراحی distribution-fleet-fa
+        // بخش‌های ۴ تا ۷)؛ فقط به انتهای کاتالوگ اضافه شده‌اند. دسترسی
+        // «سفرهای من» راننده جدا از مدیریت سفر است و مالکیت سفر هم
+        // سمت سرور بررسی می‌شود؛ داشتن دسترسی به‌تنهایی کافی نیست.
+        ("distribution.trips.view", "مشاهده سفرهای توزیع", "سفر توزیع"),
+        ("distribution.trips.manage", "ساخت و برنامه‌ریزی سفر، انتساب سفارش و تغییر وضعیت سفر", "سفر توزیع"),
+        ("distribution.trips.load", "بارگیری سفارش روی خودروی سفر", "سفر توزیع"),
+        ("distribution.trips.override-capacity", "تأیید عبور از ظرفیت خودرو یا زنجیره‌ی سرد", "سفر توزیع"),
+        ("distribution.my-trips.view", "مشاهده سفرهای خودم (راننده)", "سفر توزیع"),
+        ("distribution.my-trips.deliver", "ثبت تحویل، تحویل ناموفق و مرجوعی در سفر خودم", "سفر توزیع"),
+        ("distribution.my-trips.collect", "ثبت وصول وجه از مشتری در سفر خودم", "سفر توزیع"),
+        ("distribution.collections.view", "مشاهده مانده‌ی وصول راننده‌ها", "سفر توزیع"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -171,6 +183,7 @@ public static class AuthSeed
             // مسیر توزیع با فروش هم هست: مشاهده و انتساب مشتری.
             "fleet.vehicles.view",
             "fleet.routes.view", "fleet.routes.assign",
+            "distribution.trips.view",
         ],
         ["sales-rep"] =
         [
@@ -205,6 +218,8 @@ public static class AuthSeed
             "purchase-returns.view", "purchase-returns.create",
             // مشاهده‌ی ناوگان برای هماهنگی بارگیری؛ مدیریت با توزیع است.
             "fleet.vehicles.view", "fleet.drivers.view", "fleet.routes.view",
+            // مشاهده و بارگیری سفر با انبار هم هست؛ برنامه‌ریزی با توزیع است.
+            "distribution.trips.view", "distribution.trips.load",
         ],
         ["storekeeper"] =
         [
@@ -220,6 +235,7 @@ public static class AuthSeed
             "purchase-receipts.view", "purchase-receipts.create",
             "purchase-returns.view", "purchase-returns.create",
             "fleet.vehicles.view",
+            "distribution.trips.view", "distribution.trips.load",
         ],
         ["distribution-manager"] =
         [
@@ -236,11 +252,21 @@ public static class AuthSeed
             "fleet.drivers.delete",
             "fleet.routes.view", "fleet.routes.manage",
             "fleet.routes.delete", "fleet.routes.assign",
+            // سفر توزیع فاز B: برنامه‌ریزی، بارگیری، تأیید عبور از
+            // ظرفیت و مشاهده‌ی مانده‌ی وصول راننده‌ها.
+            "distribution.trips.view", "distribution.trips.manage",
+            "distribution.trips.load",
+            "distribution.trips.override-capacity",
+            "distribution.collections.view",
         ],
         ["driver"] =
         [
-            "customers.view",
-            "orders.view", "orders.deliver", "orders.returns.create",
+            // فاز B توزیع: راننده فقط سفرهای خودش را می‌بیند و روی
+            // همان‌ها تحویل/مرجوعی/وصول ثبت می‌کند؛ دسترسی عمومی
+            // سفارش‌ها برداشته شد تا تحویل سفارش دیگران ممکن نباشد.
+            "distribution.my-trips.view",
+            "distribution.my-trips.deliver",
+            "distribution.my-trips.collect",
         ],
         ["finance-manager"] =
         [
@@ -272,6 +298,8 @@ public static class AuthSeed
             "finance.reports.view",
             // داشبورد مدیریتی و هشدارهای مالی فاز C با مدیر مالی است.
             "finance.dashboard.view", "finance.alerts.view",
+            // مانده‌ی وصول راننده‌ها برای تحویل وجه به خزانه (فاز C).
+            "distribution.trips.view", "distribution.collections.view",
         ],
         ["finance-operator"] =
         [

@@ -26,6 +26,10 @@ public static class InvoiceStatuses
 
 public static class SalesReturnStatuses
 {
+    // مرجوعی روی مسیر گرفته شده و کالا هنوز روی خودروست (فاز B توزیع)؛
+    // با برگشت خودرو به انبار، سند دریافت قرنطینه می‌شود و فقط آن‌وقت
+    // بررسی و بستانکاری ممکن است.
+    public const string OnVehicle = "OnVehicle";
     // دریافت فیزیکی در قرنطینه؛ بستانکاری هنوز ثبت نشده است.
     public const string Received = "Received";
     // بررسی تأیید شد و سند بستانکاری (Credit Note) صادر شد.
@@ -35,6 +39,7 @@ public static class SalesReturnStatuses
 
     public static string Label(string status) => status switch
     {
+        OnVehicle => "روی خودرو (در انتظار برگشت به انبار)",
         Received => "دریافت‌شده در قرنطینه (در انتظار بررسی)",
         Approved => "تأییدشده (بستانکاری صادر شد)",
         Rejected => "ردشده در بررسی",
@@ -72,11 +77,17 @@ public class SalesLoading
     public int SalesOrderId { get; set; }
     public int FromWarehouseId { get; set; }
     public int TransitWarehouseId { get; set; }
+    // بارگیری سفر توزیع (فاز B)؛ خالی یعنی بارگیری بدون سفر روی انبار
+    // در راه عمومی. مقصد سفر، انبار در راه اختصاصی خودروست.
+    public int? DistributionTripId { get; set; }
+    public int? TripStopId { get; set; }
     public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? IdempotencyKey { get; set; }
 
     public SalesOrder? SalesOrder { get; set; }
+    public DistributionTrip? DistributionTrip { get; set; }
+    public TripStop? TripStop { get; set; }
     public Warehouse? FromWarehouse { get; set; }
     public Warehouse? TransitWarehouse { get; set; }
     public List<SalesLoadingLine> Lines { get; set; } = new();
@@ -112,11 +123,17 @@ public class SalesDelivery
     public int SalesOrderId { get; set; }
     public int CustomerId { get; set; }
     public string? ReceiverName { get; set; }
+    // تحویل در توقف سفر توزیع (فاز B)؛ ثبت‌کننده راننده‌ی سفر یا
+    // مدیر توزیع است و مالکیت سمت سرور بررسی می‌شود.
+    public int? DistributionTripId { get; set; }
+    public int? TripStopId { get; set; }
     public string? Notes { get; set; }
     public DateTime DeliveredAt { get; set; } = DateTime.UtcNow;
     public string? IdempotencyKey { get; set; }
 
     public SalesOrder? SalesOrder { get; set; }
+    public DistributionTrip? DistributionTrip { get; set; }
+    public TripStop? TripStop { get; set; }
     public Customer? Customer { get; set; }
     public List<SalesDeliveryLine> Lines { get; set; } = new();
     public SalesInvoice? Invoice { get; set; }
@@ -202,6 +219,11 @@ public class SalesReturn
     public int SalesOrderId { get; set; }
     public int? SalesInvoiceId { get; set; }
     public int QuarantineWarehouseId { get; set; }
+    // مرجوعی روی مسیر (فاز B): تا برگشت خودرو کالا در انبار خودروست
+    // (وضعیت OnVehicle) و QuarantineWarehouseId مقصد نهایی است.
+    public int? DistributionTripId { get; set; }
+    public int? TripStopId { get; set; }
+    public int? VehicleWarehouseId { get; set; }
     public string Status { get; set; } = SalesReturnStatuses.Received;
     public string Reason { get; set; } = "";
     public string? Notes { get; set; }
@@ -225,6 +247,9 @@ public class SalesReturn
     public SalesOrder? SalesOrder { get; set; }
     public SalesInvoice? SalesInvoice { get; set; }
     public Warehouse? QuarantineWarehouse { get; set; }
+    public DistributionTrip? DistributionTrip { get; set; }
+    public TripStop? TripStop { get; set; }
+    public Warehouse? VehicleWarehouse { get; set; }
     public List<SalesReturnLine> Lines { get; set; } = new();
 }
 
@@ -268,6 +293,12 @@ public class CustomerPayment
     // خالی‌اند و ردیف دفتر ندارند. دریافت تازه بدون انتخاب حساب روی
     // حساب پیش‌فرض می‌نشیند و ردیف دفتر مثبت می‌سازد.
     public int? TreasuryAccountId { get; set; }
+    // وصول راننده در سفر توزیع (فاز B): مانده‌ی مشتری کم شده ولی وجه
+    // نزد راننده است؛ تا تحویل به خزانه (فاز C) حساب و ردیف دفتر
+    // ندارد و IsPendingTreasuryHandover روشن است.
+    public int? DistributionTripId { get; set; }
+    public int? DriverId { get; set; }
+    public bool IsPendingTreasuryHandover { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? IdempotencyKey { get; set; }
 
@@ -279,6 +310,8 @@ public class CustomerPayment
 
     public Customer? Customer { get; set; }
     public TreasuryAccount? TreasuryAccount { get; set; }
+    public DistributionTrip? DistributionTrip { get; set; }
+    public Driver? Driver { get; set; }
     public List<PaymentAllocation> Allocations { get; set; } = new();
 }
 
