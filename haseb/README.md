@@ -689,14 +689,15 @@ Still unverified / remaining, honestly:
   purchasing/suppliers, distribution/fleet, and accounting integration —
   each needs its own design step first.
 
-## Authentication / roles / audit — Phases A+B (identity, enforcement, audit)
+## Authentication / roles / audit — Phases A+B+C (identity, enforcement, audit, UI)
 
-Phase B is now implemented too: server-side permission enforcement on
+All three phases are implemented: server-side permission enforcement on
 every business endpoint, approvals bound to the real approver identity,
-the append-only hash-chained audit log, and the user/role administration
-API. The login page and user-management UI remain Phase C, so the current
-frontend does not send tokens yet and business endpoints will answer 401
-until Phase C wires it up.
+the append-only hash-chained audit log, the user/role administration API,
+and (Phase C) the Persian RTL login page, forced password change,
+permission-aware menus/actions, and the admin UI for users, roles and the
+audit log. The frontend sends the access token on every API call, so the
+401s from Phase B are gone.
 
 What exists now:
 
@@ -785,7 +786,7 @@ the signing key is mandatory.
   `entityType`, `entityId`, `fromUtc`, `toUtc`, paging) and check the
   chain with `GET /api/v1/audit-logs/verify`; both need `audit.view`.
   There is no update/delete API for audit rows.
-- User/role administration API (UI in Phase C): `GET/POST /api/v1/users`,
+- User/role administration API (admin UI since Phase C): `GET/POST /api/v1/users`,
   `PUT /api/v1/users/{id}`, `POST /api/v1/users/{id}/reset-password`
   (`users.manage`); `GET/POST /api/v1/roles`,
   `PUT /api/v1/roles/{code}/permissions`, `GET /api/v1/permissions`
@@ -794,3 +795,71 @@ the signing key is mandatory.
   The system-admin role always has every permission and its matrix cannot
   be edited, and the last active system admin cannot be deactivated or
   demoted.
+
+### Phase C: login UI, token handling and admin screens
+
+- Login screen (Persian RTL) with distinct Persian messages for wrong
+  credentials / inactive account (401), account lockout (423) and login
+  rate limiting (429). A user with a temporary password lands on the
+  forced change-password screen and cannot use the app until it changes
+  (server gate: 403 `password_change_required`).
+- Token storage strategy: the 15-minute JWT access token lives only in
+  page memory (`frontend/src/api.ts`) — never in `localStorage` or
+  `sessionStorage`. The refresh token never reaches JavaScript on the
+  web: it is an HttpOnly `SameSite=Lax` cookie scoped to `/api/v1/auth`.
+  On page load the session is restored through that cookie; on a 401 the
+  client refreshes once (concurrent refreshes are de-duplicated so token
+  rotation cannot trip reuse detection) and retries the request; a second
+  401 returns to the login screen. Logout revokes the refresh token
+  server-side and clears the cookie.
+- Menus and action buttons follow the permissions in the `me` response
+  (for example a driver only sees orders/customers, sales cannot see
+  write-off, quarantine-release or approval actions, finance screens are
+  hidden from non-finance roles). This is UX only: the server remains the
+  authority and answers 403 with a Persian message, which the UI shows as
+  a toast. The sidebar shows the signed-in user's name and roles.
+- Admin screens (visible with `users.manage` / `roles.manage` /
+  `audit.view`): users list, create/edit/deactivate, password reset and
+  role assignment; roles list, new role, and the role↔permission matrix
+  editor (the system-admin matrix is locked, as on the server); audit log
+  viewer with actor/action/entity/date filters and a chain-verify button
+  that reports the verified record count or the broken record id.
+
+### First login in Codespaces (exact steps)
+
+```bash
+cd haseb
+cp .env.example .env   # skip if .env already exists
+openssl rand -base64 48   # copy the output as HASEB_JWT_SIGNING_KEY
+```
+
+Edit `haseb/.env` and set all four values (never commit `.env`):
+
+```dotenv
+POSTGRES_PASSWORD=<the existing database password, or a new strong one for a fresh volume>
+HASEB_JWT_SIGNING_KEY=<paste the openssl output>
+HASEB_ADMIN_USERNAME=admin
+HASEB_ADMIN_PASSWORD=<a strong temporary password, at least 10 chars with a letter and a digit>
+```
+
+```bash
+docker compose up -d --build
+```
+
+Open the forwarded port 5173, log in as `admin` with the temporary
+password, and set a new password on the forced change screen. Then create
+the real staff users from «کاربران و ممیزی» with temporary passwords and
+roles; each of them changes their password at first login. After the
+first admin exists, `HASEB_ADMIN_*` have no effect and can be removed
+from `.env`; keep `HASEB_JWT_SIGNING_KEY` unchanged (rotating it only
+invalidates access tokens, refresh sessions keep working).
+
+Remaining limitations: MFA/SSO is deferred by design; role or permission
+changes take effect in already-open sessions within the access-token
+lifetime (at most 15 minutes, or at next refresh) while deactivation
+revokes sessions immediately; the CI workflow file
+(`.github/workflows/erp-tests.yml`) is still not on GitHub because the
+GitHub App lacks the workflows permission, so backend/frontend builds are
+verified manually, not by CI; use HTTPS in production so the refresh
+cookie is `Secure`, and set `ASPNETCORE_ENVIRONMENT=Production` outside
+Codespaces.
