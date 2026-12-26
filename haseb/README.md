@@ -33,7 +33,7 @@ What changed in this step:
   It also adds the `IdempotencyKey` column and changes the product foreign
   keys from `ON DELETE CASCADE` to `ON DELETE RESTRICT`.
   Do not edit the initial migration later; add a new migration instead:
-  `dotnet-ef migrations add <Name> --project backend/Haseb.Api.csproj --startup-project backend/Haseb.Api.csproj --output-dir Haseb.Api/Migrations --namespace Haseb.Api.Migrations`
+  `dotnet-ef migrations add <Name> --project backend/Haseb.Api/Haseb.Api.csproj --startup-project backend/Haseb.Api/Haseb.Api.csproj --output-dir Migrations --namespace Haseb.Api.Migrations`
 - Deleting a product that has stock-movement history (or non-zero stock)
   returns HTTP 409 with a Persian message; deactivate it instead.
   A product with no history can still be deleted.
@@ -1447,3 +1447,56 @@ transition to `Closed` is rejected with 409 Persian.
   end-to-end on real PostgreSQL (66/66 HTTP checks) including
   upgrading a Phase B database with existing data (110 → 114
   permissions, trips/collections preserved).
+
+## Production hardening — Phase A (production runtime)
+
+A separate production Compose file runs the real production topology; the
+development `docker-compose.yml` (Vite dev server) is unchanged.
+
+```bash
+cp .env.production.example .env.production   # fill in real secrets
+chmod 600 .env.production
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+```
+
+- `web`: static React build served by nginx (unprivileged, non-root) with
+  SPA fallback, `/api/` reverse proxy to the API, gzip, immutable caching
+  for hashed `/assets/`, `no-cache` for `index.html`, and security headers
+  including a CSP (Google Fonts allowed for Vazirmatn until the font is
+  self-hosted). Published on `WEB_PORT` (default 80).
+- `api`: `ASPNETCORE_ENVIRONMENT=Production` — Swagger is not registered
+  (404), console logging is structured JSON with a per-request
+  `X-Correlation-Id` (method/path/status/elapsed only; never headers,
+  bodies, passwords or tokens), security headers on every response, HSTS
+  on HTTPS responses, no `Server` header. The port is bound to
+  `127.0.0.1:${API_PORT:-8080}` only; external traffic goes through nginx.
+  `HASEB_TRUST_PROXY=true` in the production compose makes the API honor
+  `X-Forwarded-For/Proto` from nginx (real client IP for rate limiting,
+  HTTPS detection for the refresh cookie and HSTS). TLS itself is
+  terminated by an outer proxy (deployment guide: Phase C); do not expose
+  the plain-HTTP port to the internet.
+- `db`: PostgreSQL 17 with healthcheck, no published port, on an internal
+  network only the API can reach. Named volume `haseb_db_prod` is separate
+  from the development volume. All services use `restart: unless-stopped`
+  and json-file log rotation (3 × 10 MB).
+- Fail-fast configuration: `POSTGRES_PASSWORD` and `HASEB_JWT_SIGNING_KEY`
+  are required by Compose (`:?`) and by the API at startup; in Production
+  the API also refuses to start when no user exists and the admin
+  bootstrap variables are missing or invalid. Every variable is documented
+  with Persian comments in `.env.production.example`. CORS is same-origin
+  by default; `HASEB_CORS_ORIGINS` accepts an exact comma-separated origin
+  list only (`*` or malformed origins stop startup).
+- Health endpoints: `GET /health` (liveness, process only) and
+  `GET /health/ready` (readiness, checks database connectivity with a 3 s
+  timeout, returns 503 without internal detail when not ready). The API
+  container healthcheck uses `/health/ready`; `web` waits for a healthy
+  API and `api` waits for a healthy database.
+- Rate limiting: login 10/min per IP (existing) plus refresh 60/min per IP.
+- The legacy duplicate `backend/Haseb.Api.csproj` (and its stub
+  `backend/Program.cs`) was removed; the test project and the API
+  Dockerfile now reference `backend/Haseb.Api/Haseb.Api.csproj` directly.
+  NuGet packages were updated within the .NET 10 line (EF Core Design and
+  SQLite 10.0.16, Npgsql EF Core 10.0.4; JwtBearer/Identity/crypto pins
+  already at 10.0.16, Swashbuckle 11.0.1). Frontend dependencies are pinned
+  exactly in `package.json`/`package-lock.json` and installed with
+  `npm ci` in the production image.
