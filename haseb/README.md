@@ -279,8 +279,101 @@ reconciliation is trusted.
   environment (testhost connection timeout), so CI remains the place to
   confirm the official test run.
 
-Remaining: Phase 5 alerts/UI completion and removing the legacy
-`Inventories` table after reconciliation is trusted in production.
+Remaining at that point: Phase 5 alerts/UI completion and removing the
+legacy `Inventories` table after reconciliation is trusted in production.
 Authentication/roles are still not built, so sensitive documents
 (write-offs, adjustments) rely on manual management approval until users
 exist.
+
+## Phase 5: inventory alerts and UI completion (final warehouse phase)
+
+All five warehouse phases are now implemented and merged into
+`implementation-v0.1`: stabilization (PR #1), design (PR #2), Phase 1
+structure/balances/LEGACY (PR #3), Phase 2 batch receipts/FEFO (PR #4),
+Phase 3 reservations (PR #5), Phase 4 transfers/quarantine (PR #6) and
+Phase 5 alerts/UI (this change). No new migration was needed; alerts are
+computed read-only from balances, reservations and transfers.
+
+- `GET /api/v1/inventory/alerts` returns `generatedAt`, the thresholds
+  used, counts by type and by severity, and alerts sorted by severity
+  (critical, warning, info) then nearest due date, with no duplicates per
+  entity + type. Persian title/message, severity, entity ids, quantities
+  and dates are included. Alert types:
+  - `NearExpiry`: batch with stock in a main warehouse expiring within
+    the window and not yet expired (≤7 days critical, ≤14 warning, else
+    info).
+  - `ExpiredPending`: expired batch with stock in a main or quarantine
+    warehouse still awaiting an expiry write-off (critical). In-transit
+    stock is excluded because write-offs cannot be posted there; it
+    surfaces on receipt.
+  - `LowAvailableStock`: available stock (physical − reserved over
+    non-expired batches of that main warehouse) at or below the
+    warehouse minimum, only when the minimum is > 0; physical, reserved,
+    available, expired and minimum quantities are reported (available
+    ≤ 0 is critical). Overdue reservations are released before computing.
+  - `ReservationExpiring`: active/partially-consumed reservation whose
+    lifetime ends within the window (≤2h critical, ≤6h warning, else
+    info), with remaining quantity and allocation items.
+  - `StaleTransfer`: shipped, not fully received transfer older than the
+    threshold (≥2× threshold is critical), with remaining quantity,
+    route and age.
+- Thresholds come from configuration and can be overridden per request
+  (`?expiringWithinDays=&reservationExpiringWithinHours=&transferStaleDays=`,
+  validated with Persian 400 errors):
+  `Inventory:NearExpiryAlertDays` (default 30),
+  `Inventory:ReservationExpiringAlertHours` (default 12) and
+  `Inventory:StaleTransferAlertDays` (default 3). Invalid configuration
+  fails fast at startup.
+- `GET /api/v1/inventory/fefo-suggestion?warehouseId=&productId=&quantity=&unit=`
+  is a read-only FEFO allocation preview (same order as real allocation:
+  nearest expiry first, no-expiry last; expired batches and reserved
+  quantity excluded) returning per-batch lines plus available, allocated
+  and shortfall quantities. Main warehouses only; unit conversion applies.
+- Frontend (Persian RTL): alert panel with severity/type counts, type
+  filter, loading/empty/error states and drill-down from each alert to the
+  batch inventory, stock status, reservations or transfers view with the
+  target row highlighted; batch inventory view completed (batch code,
+  production/expiry dates with days remaining, physical/reserved/
+  available, separate near-expiry/expired/quarantine/transit badges,
+  warehouse filter, near-expiry/expired-only filter, FEFO ordering);
+  live FEFO preview in the reservation form and the manual stock-out form
+  showing suggested batches, available quantity and shortfall before
+  submitting.
+- Backend tests added in `Phase5AlertTests.cs` (near-expiry boundary
+  10d-in/31d-out with expired as a separate type, low-available with an
+  active reservation and after release, zero-minimum and expired
+  exclusion, expired pending in main/quarantine, reservation-expiring
+  window, stale-transfer threshold with partial/full receipt, FEFO
+  suggestion respecting reserved/expired, counts/sort/no-duplicates).
+- Verified against real PostgreSQL 16.4 starting from a simulated
+  post-stabilization database (migrations through Phase 4, legacy stock
+  preserved): 52/52 HTTP checks passed, including a batch expiring in 10
+  days in the 30-day alert (31-day batch out, added by a 31-day override),
+  low-available alert with an active reservation (physical 39, reserved
+  15, available 17, expired 7, minimum 25) disappearing after release,
+  expired-pending in main (7) and quarantine (3) clearing after write-off,
+  reservation expiring in 6h and a 4-day stale transfer with remaining 8
+  → 5 after partial receipt → gone after full receipt, FEFO suggestion
+  lines (FAR31:5 + LATE:7 of 12, available 25, shortfall 5 on 30),
+  threshold overrides and invalid-threshold 400s, 10 concurrent alert
+  reads, regression receipt/FEFO-out/reservation-consume/quarantine
+  checks, ledger-to-balance reconciliation, and data surviving an API
+  restart. Backend, test project and frontend (`npm ci` + build) build.
+
+Still unverified / remaining, honestly:
+
+- `dotnet test` execution still cannot complete in the preparation
+  environment (testhost connection timeout after 90s); the official test
+  run must be confirmed in CI/Codespaces. The Phase 5 behavior above was
+  proven against real PostgreSQL over HTTP instead.
+- The CI workflow file (`.github/workflows/erp-tests.yml`) is still not on
+  GitHub because the GitHub App lacks the `workflows` permission, so CI
+  does not yet run the backend/frontend builds and tests.
+- Docker Compose in the owner's Codespaces has not been verified yet.
+- Authentication/roles/audit are still not built; sensitive documents
+  (write-offs, adjustments) rely on manual management approval until
+  users exist. The legacy `Inventories` table is removed in a later
+  migration after reconciliation is trusted in production.
+- Next recommended module: customers + orders vertical (customer credit,
+  order → reservation → loading/delivery → receipt), reusing the
+  reservation reference placeholder built in Phase 3.
