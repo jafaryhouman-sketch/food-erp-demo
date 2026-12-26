@@ -21,13 +21,16 @@
 #   HASEB_SMOKE_WAIT_SECONDS  حداکثر انتظار برای آماده‌شدن API (پیش‌فرض ۱۸۰)
 #   HASEB_SMOKE_SKIP_BACKUP   اگر 1 باشد، قدم پشتیبان‌گیری رد می‌شود
 #                             (مثلاً وقتی pg_dump/Docker در دسترس نیست).
+#   اگر HASEB_ADMIN_PASSWORD_SOURCE=codespaces-secret در .env باشد، رمز
+#   انتخابی کاربر حفظ می‌شود و تست دود آن را با رمز ناشناخته عوض نمی‌کند.
 #
 # هر اجرا کدهای یکتا می‌سازد، پس اجرای دوباره روی همان دیتابیس امن است.
 # رمزها هرگز چاپ نمی‌شوند. خروجی نهایی PASS/FAIL و کد خروج 0 یا 1 است.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export HASEB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+HASEB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+export HASEB_DIR
 
 command -v python3 >/dev/null 2>&1 || {
   echo "FAIL: python3 پیدا نشد؛ تست دود به python3 نیاز دارد." >&2
@@ -153,8 +156,44 @@ if not expect("ورود مدیر", status, body):
     sys.exit(1)
 api.token = body["accessToken"]
 
-# تغییر رمز اجباری اولین ورود: خودکار انجام و در .env ذخیره می‌شود.
-if body.get("user", {}).get("mustChangePassword"):
+# تغییر رمز اجباری اولین ورود:
+# - رمز تصادفی: خودکار عوض و رمز تازه در .env ذخیره می‌شود.
+# - رمز انتخابی کاربر از راز Codespaces: در پایان همان رمز انتخابی باقی
+#   می‌ماند. اگر پرچم تغییر اجباری هنوز فعال باشد، اول به یک رمز موقت
+#   قوی و بلافاصله به همان رمز انتخابی برگردانده می‌شود تا بقیه‌ی تست
+#   دود مجاز شود و کاربر با رمز خودش وارد شود.
+preserve_password = (
+    env.get("HASEB_ADMIN_PASSWORD_SOURCE") == "codespaces-secret"
+    or os.environ.get("HASEB_SMOKE_PRESERVE_PASSWORD") == "1")
+if body.get("user", {}).get("mustChangePassword") and preserve_password:
+    temporary_password = strong_password()
+    status, body = api.call("POST", "/api/v1/auth/change-password",
+                            {"currentPassword": password,
+                             "newPassword": temporary_password,
+                             "clientType": "mobile"})
+    if status not in (200, 201):
+        record("حفظ رمز انتخابی مدیر در تست دود", False,
+               f"HTTP {status}: {body.get('error') if isinstance(body, dict) else body}")
+        print("\nنتیجه: FAIL")
+        sys.exit(1)
+    api.token = body["accessToken"]
+    status, body = api.call("POST", "/api/v1/auth/change-password",
+                            {"currentPassword": temporary_password,
+                             "newPassword": password,
+                             "clientType": "mobile"})
+    if status in (200, 201):
+        api.token = body["accessToken"]
+        record("حفظ رمز انتخابی مدیر در تست دود", True,
+               "ورود با admin و همان رمز انتخابی خودتان")
+    else:
+        # رمز فعلی موقت است؛ در .env ذخیره می‌شود تا گم نشود، ولی دیگر
+        # رمز انتخابی کاربر نیست و باید روشن گزارش شود.
+        update_env_password(ENV_FILE, temporary_password)
+        record("حفظ رمز انتخابی مدیر در تست دود", False,
+               f"بازگرداندن رمز انتخابی ناموفق بود (HTTP {status})؛ رمز موقت در haseb/.env ذخیره شد")
+        print("\nنتیجه: FAIL")
+        sys.exit(1)
+elif body.get("user", {}).get("mustChangePassword"):
     new_password = os.environ.get("HASEB_SMOKE_NEW_PASSWORD") or strong_password()
     status, body = api.call("POST", "/api/v1/auth/change-password",
                             {"currentPassword": password, "newPassword": new_password,
@@ -168,6 +207,9 @@ if body.get("user", {}).get("mustChangePassword"):
     else:
         print("\nنتیجه: FAIL")
         sys.exit(1)
+elif preserve_password:
+    record("حفظ رمز انتخابی مدیر در تست دود", True,
+           "ورود با admin و همان رمز انتخابی خودتان")
 
 suffix = RUN.replace("-", "")
 # ۳) انبار اصلی

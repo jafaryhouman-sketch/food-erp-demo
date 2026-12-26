@@ -151,7 +151,11 @@ if timeout 600 bash scripts/smoke-test.sh; then
   echo "نتیجه: PASS ✅ — حاسب آماده است."
   echo "سایت: تب PORTS ← پورت 5173 ← آیکون کره‌ی زمین"
   echo "یا لینک مستقیم: نشانی Codespace را با پسوند -5173.app.github.dev باز کنید."
-  echo "ورود: نام کاربری admin — رمز در فایل haseb/.env"
+  if grep -q '^HASEB_ADMIN_PASSWORD_SOURCE=codespaces-secret$' "$HASEB_DIR/.env" 2>/dev/null; then
+    echo "ورود: نام کاربری admin — با همان رمز انتخابی خودتان در راز امن Codespaces"
+  else
+    echo "ورود: نام کاربری admin — رمز تصادفی در فایل haseb/.env"
+  fi
   echo "گزارش: haseb/smoke-report.txt"
   echo "=================================================="
 else
