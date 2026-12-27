@@ -38,7 +38,10 @@ public sealed record RoleInfo(string Code, string NameFa);
 
 public sealed record UserProfile(
     int Id, string Username, string DisplayName, bool MustChangePassword,
-    IReadOnlyList<RoleInfo> Roles, IReadOnlyList<string> Permissions);
+    IReadOnlyList<RoleInfo> Roles, IReadOnlyList<string> Permissions,
+    // مشتریِ وصل به حساب درگاه؛ برای کاربر داخلی خالی است تا رابط
+    // کاربری مشتری را به درگاه و کارمند را به سامانه‌ی داخلی ببرد.
+    int? CustomerId = null);
 
 public sealed record TokenPair(
     string AccessToken, DateTime AccessTokenExpiresAtUtc,
@@ -424,7 +427,7 @@ public sealed class AuthService(
             .OrderBy(code => code)
             .ToListAsync();
         return new UserProfile(user.Id, user.Username, user.DisplayName,
-            user.MustChangePassword, roles, permissions);
+            user.MustChangePassword, roles, permissions, user.CustomerId);
     }
 
     private static string HashRefreshToken(string token) =>
