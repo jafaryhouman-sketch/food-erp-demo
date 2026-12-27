@@ -86,9 +86,14 @@ public static class AuditService
     // رکورد، بررسی زنجیره را می‌شکند.
     public static string ComputeHash(AuditLog entry)
     {
+        // OccurredAtUtc ذاتاً UTC است؛ بعضی providerها (SQLite) Kind را
+        // برنمی‌گردانند و قالب "O" بدون Z می‌شود و هش بازتولید نمی‌شود.
+        // نرمال‌سازی Kind هش‌های موجود PostgreSQL را عوض نمی‌کند.
+        var occurredAtUtc = DateTime.SpecifyKind(
+            entry.OccurredAtUtc, DateTimeKind.Utc);
         var canonical = string.Join("|",
             entry.PrevHash,
-            entry.OccurredAtUtc.ToString("O"),
+            occurredAtUtc.ToString("O"),
             entry.ActorUserId?.ToString() ?? "",
             entry.ActorUsername,
             entry.ActorDisplayName ?? "",

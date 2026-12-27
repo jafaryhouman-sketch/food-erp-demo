@@ -141,7 +141,7 @@ public class DistributionPhaseBTests : IDisposable
     public void Seed_TripPermissionsAndDriverMatrix()
     {
         // کاتالوگ: ۱۰۲ قبلی + ۸ فاز B سفر + ۴ فاز C بستن سفر = ۱۱۴.
-        Assert.Equal(145, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(146, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);
@@ -544,11 +544,18 @@ public class DistributionPhaseBTests : IDisposable
         var balances = await TripService.DriverBalancesAsync(_db, driver.Id);
         Assert.Equal(3000m, balances.Single().ChequePending);
 
-        // برگشت سند دریافت، وصول را از مانده‌ی راننده کنار می‌گذارد.
-        var reversed = await FulfillmentService.ReversePaymentAsync(_db,
+        // سند دریافتِ چکِ باز مستقیم برگشت نمی‌خورد؛ برگشت چک همان سند
+        // را برگشت می‌زند و وصول را از مانده‌ی راننده کنار می‌گذارد.
+        var directReverse = await FulfillmentService.ReversePaymentAsync(_db,
             collect.Payment!.Id,
             new ReversePaymentRequest("چک اشتباه ثبت شد"));
-        Assert.Equal(FulfillmentStatus.Ok, reversed.Status);
+        Assert.Equal(FulfillmentStatus.Conflict, directReverse.Status);
+        var cheque = await _db.Cheques.AsNoTracking()
+            .SingleAsync(c => c.CustomerPaymentId == collect.Payment.Id);
+        var bounced = await ChequeService.BounceAsync(_db, cheque.Id,
+            new ChequeTransitionRequest(Reason: "چک اشتباه ثبت شد",
+                IdempotencyKey: "trip-col-cheque-bounce"));
+        Assert.Equal(FinanceStatus.Ok, bounced.Status);
         balances = await TripService.DriverBalancesAsync(_db, driver.Id);
         Assert.Equal(0m, balances.Single().TotalPending);
     }

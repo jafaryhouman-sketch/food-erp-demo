@@ -54,8 +54,18 @@ public class Phase4TransferQuarantineTests : IDisposable
         Assert.Equal(MovementStatus.Created, result.Status);
     }
 
-    private async Task<Warehouse> WarehouseAsync(string type) =>
-        await _db.Warehouses.AsNoTracking().SingleAsync(w => w.Type == type);
+    private async Task<Warehouse> WarehouseAsync(string type)
+    {
+        // انبارهای پیش‌فرض ممکن است هنوز ساخته نشده باشند (تست قرنطینه
+        // پیش از هر رسیدی آن‌ها را می‌خواهد) و انبار اصلی دومی هم از نوع
+        // Main ساخته می‌شود؛ اصلی همان کد MAIN است.
+        await InventoryService.EnsureDefaultWarehouseAsync(_db);
+        return type == WarehouseTypes.Main
+            ? await _db.Warehouses.AsNoTracking()
+                .SingleAsync(w => w.Code == "MAIN")
+            : await _db.Warehouses.AsNoTracking()
+                .SingleAsync(w => w.Type == type);
+    }
 
     private async Task<Warehouse> AddSecondMainWarehouseAsync()
     {

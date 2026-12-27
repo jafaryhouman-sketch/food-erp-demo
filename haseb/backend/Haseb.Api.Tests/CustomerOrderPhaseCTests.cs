@@ -223,16 +223,22 @@ public class CustomerOrderPhaseCTests : IDisposable
         // کالا در قرنطینه می‌ماند و قابل فروش نیست.
         Assert.Equal(2m, await BalanceInAsync(WarehouseTypes.Quarantine, product.Id));
 
-        // پرداخت چندفاکتوری: مانده فاکتور۱ پس از بستانکاری ۱۹۷۰ و فاکتور۲ ۵۹۴۰.
+        // پرداخت چندفاکتوری: بستانکاری مرجوعی اول روی فاکتور وصل به
+        // مرجوعی (فاکتور۲) می‌نشیند؛ مانده فاکتور۱ ۲۹۶۰ و فاکتور۲
+        // ۵۹۴۰−۹۹۰=۴۹۵۰ است و جمع تخصیص همان ۷۹۱۰ می‌شود.
         summary1 = await FulfillmentService.SummarizeInvoiceAsync(_db,
             (await FulfillmentService.LoadInvoiceAsync(_db, invoice1.Id))!);
-        Assert.Equal(1970m, summary1.AmountRemaining);
+        Assert.Equal(2960m, summary1.AmountRemaining);
+        var summaryBeforePay2 = await FulfillmentService
+            .SummarizeInvoiceAsync(_db,
+                (await FulfillmentService.LoadInvoiceAsync(_db, invoice2.Id))!);
+        Assert.Equal(4950m, summaryBeforePay2.AmountRemaining);
         var payment2 = await FulfillmentService.CreatePaymentAsync(_db,
             new CreatePaymentRequest(customer.Id, 8000, PaymentMethods.Transfer,
                 Allocations: new[]
                 {
-                    new PaymentAllocationRequest(invoice1.Id, 1970),
-                    new PaymentAllocationRequest(invoice2.Id, 5940)
+                    new PaymentAllocationRequest(invoice1.Id, 2960),
+                    new PaymentAllocationRequest(invoice2.Id, 4950)
                 },
                 IdempotencyKey: "pay-2"));
         Assert.Equal(FulfillmentStatus.Created, payment2.Status);
@@ -243,14 +249,13 @@ public class CustomerOrderPhaseCTests : IDisposable
         Assert.Equal(FulfillmentStatus.Replayed, paymentReplay.Status);
         Assert.Equal(payment2.Payment!.Id, paymentReplay.Payment!.Id);
 
-        // مانده: ۹۹۰۰ − ۹۹۰ − (۱۰۰۰+۸۰۰۰) = ۹۱۰- (پیش‌دریافت ۹۱۰-؟)
-        // تخصیص‌ها ۷۹۱۰ از ۸۰۰۰؛ ۹۰ پیش‌دریافت می‌ماند و مانده ۹۱۰- است
-        // چون بستانکاری ۹۹۰ روی فاکتور اعمال شد ولی در جمع اسناد هم هست:
-        // ۹۹۰۰ − ۹۹۰ − ۹۰۰۰ = ۹۱۰-.
+        // مانده: فاکتورها ۹۹۰۰ − بستانکاری مرجوعی ۹۹۰ − دریافت‌ها
+        // (۱۰۰۰+۸۰۰۰) = ۹۰-؛ همان ۹۰ تخصیص‌نیافته‌ی پرداخت دوم
+        // پیش‌دریافت مشتری می‌ماند.
         balance = await CustomerService.GetBalanceAsync(_db, customer.Id);
-        Assert.Equal(-910m, balance!.Balance);
+        Assert.Equal(-90m, balance!.Balance);
         Assert.Equal(90m, balance.UnappliedCredit);
-        Assert.Equal(1000000m + 910m, balance.AvailableCredit);
+        Assert.Equal(1000000m + 90m, balance.AvailableCredit);
 
         var summary2 = await FulfillmentService.SummarizeInvoiceAsync(_db,
             (await FulfillmentService.LoadInvoiceAsync(_db, invoice2.Id))!);
@@ -258,7 +263,7 @@ public class CustomerOrderPhaseCTests : IDisposable
 
         // صورتحساب با مانده‌ی جاری به همان عدد می‌رسد.
         var statement = await FulfillmentService.StatementAsync(_db, customer.Id);
-        Assert.Equal(-910m, statement[^1].RunningBalance);
+        Assert.Equal(-90m, statement[^1].RunningBalance);
 
         // تکمیل سفارش تحویل‌شده.
         var complete = await FulfillmentService.CompleteOrderAsync(_db, order.Id,

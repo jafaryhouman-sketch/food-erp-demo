@@ -481,9 +481,37 @@ public static class InventoryService
 
     // انبار اصلی پیش‌فرض؛ در PostgreSQL با Migration ساخته می‌شود و اینجا برای
     // دیتابیس تازه و تست‌ها تضمین می‌شود.
+    // موجودیت trackedای که در دیتابیس نیست (مثلاً seed انبار پیش‌فرض
+    // داخل تراکنشی ساخته و بعد rollback شده، ولی نمونه‌اش با شناسه‌ی
+    // گرفته‌شده در ChangeTracker مانده) جدا می‌شود تا ساخت دوباره با
+    // همان شناسه به تعارض ردیابی نخورد.
+    private static async Task DetachStaleTrackedAsync<T>(
+        HasebDbContext db, Func<T, int> idOf,
+        CancellationToken cancellationToken) where T : class
+    {
+        var entries = db.ChangeTracker.Entries<T>()
+            .Where(e => idOf(e.Entity) > 0).ToList();
+        if (entries.Count == 0)
+            return;
+        var ids = entries.Select(e => idOf(e.Entity)).ToList();
+        var existing = await db.Set<T>().AsNoTracking()
+            .Where(e => ids.Contains(EF.Property<int>(e, "Id")))
+            .Select(e => EF.Property<int>(e, "Id"))
+            .ToListAsync(cancellationToken);
+        foreach (var entry in entries.Where(
+                     e => !existing.Contains(idOf(e.Entity))))
+            entry.State = EntityState.Detached;
+    }
+
     public static async Task<Warehouse> EnsureDefaultWarehouseAsync(
         HasebDbContext db, CancellationToken cancellationToken = default)
     {
+        await DetachStaleTrackedAsync<Company>(
+            db, c => c.Id, cancellationToken);
+        await DetachStaleTrackedAsync<Branch>(
+            db, b => b.Id, cancellationToken);
+        await DetachStaleTrackedAsync<Warehouse>(
+            db, w => w.Id, cancellationToken);
         var warehouse = await db.Warehouses
             .Where(w => w.Code == "MAIN")
             .OrderBy(w => w.Id)
