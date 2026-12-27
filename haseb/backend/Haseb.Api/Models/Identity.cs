@@ -21,6 +21,11 @@ public class AppUser
     public DateTime? PasswordChangedAtUtc { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
+    // اتصال حساب درگاه مشتری به مشتری خودش؛ فقط برای نقش «مشتری»
+    // (customer-portal) پر می‌شود و کاربر داخلی همیشه خالی است.
+    // درگاه در هر درخواست همین اتصال را از دیتابیس می‌خواند.
+    public int? CustomerId { get; set; }
+    public Customer? Customer { get; set; }
 }
 
 public class Role
