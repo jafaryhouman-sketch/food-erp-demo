@@ -135,7 +135,7 @@ export function RetailPage() {
                 onKeyDown={e => { if (e.key === 'Enter') search() }} />
               <button onClick={search}>جستجو و افزودن</button>
             </div>
-            <table>
+            <div className="table-wrap"><table>
               <thead><tr><th>کد</th><th>کالا</th><th>قیمت</th><th>موجودی قابل فروش</th><th></th></tr></thead>
               <tbody>
                 {products.map(p => (
@@ -144,12 +144,12 @@ export function RetailPage() {
                     <td><button onClick={() => addToCart(p)}>افزودن</button></td></tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </section>
 
           <section className="table-card">
             <div className="table-heading"><h2>سبد</h2><span>جمع تقریبی با مالیات: {money(Math.round(estimatedTotal))} تومان</span></div>
-            <table>
+            <div className="table-wrap"><table>
               <thead><tr><th>کالا</th><th>تعداد</th><th>جمع</th><th></th></tr></thead>
               <tbody>
                 {cart.map(x => (
@@ -160,7 +160,7 @@ export function RetailPage() {
                     <td><button onClick={() => setCart(cart.filter(y => y.product.id !== x.product.id))}>حذف</button></td></tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
             <div className="form-row">
               <label>تخفیف (تومان)<input inputMode="numeric" value={discount} onChange={e => setDiscount(e.target.value)} /></label>
               <label>نقد (تومان)<input inputMode="numeric" value={cash} onChange={e => setCash(e.target.value)} /></label>
@@ -218,7 +218,7 @@ export function RetailPage() {
         <>
           <section className="table-card">
             <div className="table-heading"><h2>قفسه‌ها و ظرفیت</h2><span>موجودی مورد انتظار از صندوق و انبار محاسبه می‌شود</span></div>
-            <table>
+            <div className="table-wrap"><table>
               <thead><tr><th>کد</th><th>محل</th><th>کالا</th><th>ظرفیت</th><th>مورد انتظار</th><th>مشاهده امروز</th><th>وضعیت</th></tr></thead>
               <tbody>
                 {slots.map(slot => (
@@ -232,7 +232,7 @@ export function RetailPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
             <div className="form-row">
               <label>نشانی عکس/فیلم امروز<input dir="ltr" value={mediaRef} onChange={e => setMediaRef(e.target.value)} placeholder="photo/video reference" /></label>
               <button disabled={slots.length === 0} onClick={() => run(async () => {
@@ -281,7 +281,7 @@ export function RetailPage() {
             {sessions.map(session => (
               <div key={session.id}>
                 <h3>{session.number} — {session.status === 'Submitted' ? 'در انتظار تأیید' : session.status === 'Approved' ? 'تأییدشده' : 'ردشده'} — {money(session.varianceCount)} مغایرت</h3>
-                <table>
+                <div className="table-wrap"><table>
                   <thead><tr><th>قفسه</th><th>کالا</th><th>مورد انتظار</th><th>مشاهده</th><th>مغایرت</th><th>وضعیت</th></tr></thead>
                   <tbody>
                     {session.lines.map((l, i) => (
@@ -291,7 +291,7 @@ export function RetailPage() {
                         <td>{l.status === 'Empty' ? 'خالی' : l.status === 'Shortage' ? 'کسری' : l.status === 'Surplus' ? 'اضافه' : 'درست'}</td></tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
                 {session.status === 'Submitted' && hasPermission('visual.approve') && (
                   <div className="form-row">
                     <button onClick={() => run(async () => {
