@@ -90,8 +90,10 @@ public class BranchIsolationTests : IDisposable
             await _db.SalesOrders.Select(o => o.Id).ToListAsync());
         Assert.Equal([_poA],
             await _db.PurchaseOrders.Select(o => o.Id).ToListAsync());
-        Assert.Equal([_accountA],
-            await _db.TreasuryAccounts.Select(t => t.Id).ToListAsync());
+        // حساب پیش‌فرض seed هم شعبه‌ی اول است؛ حساب شعبه‌ی ب نباید بیاید.
+        var accounts = await _db.TreasuryAccounts.Select(t => t.Id).ToListAsync();
+        Assert.Contains(_accountA, accounts);
+        Assert.DoesNotContain(_accountB, accounts);
         Assert.Equal([_warehouseA],
             await _db.Warehouses.Select(w => w.Id).ToListAsync());
         // دسترسی مستقیم IDOR به رکورد شعبه‌ی دیگر: دیده نمی‌شود (۴۰۴).
