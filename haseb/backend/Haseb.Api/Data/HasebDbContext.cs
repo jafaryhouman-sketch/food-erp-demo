@@ -139,6 +139,8 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
         modelBuilder.Entity<Company>(entity =>
         {
             entity.Property(c => c.Name).HasMaxLength(200).IsRequired();
+            entity.HasData(new Company
+                { Id = 1, Name = "شرکت پیش‌فرض", IsActive = true });
         });
 
         modelBuilder.Entity<Branch>(entity =>
@@ -147,6 +149,10 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasOne(b => b.Company).WithMany()
                 .HasForeignKey(b => b.CompanyId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasData(new Branch
+            {
+                Id = 1, CompanyId = 1, Name = "شعبه اصلی", IsActive = true
+            });
         });
 
         modelBuilder.Entity<Warehouse>(entity =>
