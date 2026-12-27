@@ -10,6 +10,7 @@ import PurchasingPage from './PurchasingPage'
 import FinancePage, { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
 import ReportsPage from './ReportsPage'
 import DashboardPage, { FinanceAlertsPanel, type DashboardTarget } from './DashboardPage'
+import { PortalPage } from './PortalPage'
 import FleetPage from './FleetPage'
 import TripsPage, { DriverTripsPage } from './TripsPage'
 import { parseJalaliInput } from './jalali'
@@ -300,7 +301,7 @@ const money = (value: number) =>
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'trips' | 'my-trips' | 'admin'>('products')
+  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'trips' | 'my-trips' | 'admin' | 'portal'>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -2141,6 +2142,10 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (authUser && authUser.permissions.includes('portal.me.view') && !authUser.permissions.includes('products.view')) setActivePage('portal')
+  }, [authUser])
+
   if (!authChecked) {
     return (
       <div className="auth-shell" dir="rtl">
@@ -2181,20 +2186,26 @@ export default function App() {
           </div>
         </div>
 
-        <div className="nav-caption">مدیریت کسب‌وکار</div>
+        <div className="nav-caption">منوی اصلی</div>
         <nav className="navigation">
           {can('finance.dashboard.view') && <button className={`nav-item ${activePage === 'dashboard' ? 'selected' : ''}`} onClick={() => setActivePage('dashboard')}><span>▦</span> داشبورد مدیریتی</button>}
+          {can('portal.me.view') && <button className={`nav-item ${activePage === 'portal' ? 'selected' : ''}`} onClick={() => setActivePage('portal')}><span>◉</span> حساب من (مشتری)</button>}
+          <div className="nav-group">معاملات</div>
           {can('orders.view') && <button className={`nav-item ${activePage === 'orders' ? 'selected' : ''}`} onClick={() => { setActivePage('orders'); setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>↗</span> فروش و سفارش‌ها</button>}
+          <div className="nav-group">لیست‌ها</div>
           {can('products.view') && <button className={`nav-item ${activePage === 'products' ? 'selected' : ''}`} onClick={() => setActivePage('products')}><span>▤</span> کالاها و خدمات</button>}
           {can('inventory.view') && <button className={`nav-item ${activePage === 'inventory' ? 'selected' : ''}`} onClick={() => { setActivePage('inventory'); setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▣</span> انبار و موجودی</button>}
+          <div className="nav-group">مالی و وصول</div>
           {can('invoices.view') && <button className={`nav-item ${activePage === 'finance' ? 'selected' : ''}`} onClick={() => { setActivePage('finance'); setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>▦</span> فاکتورها و وصول</button>}
           {can('customers.view') && <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([can('products.view') ? loadProducts() : Promise.resolve(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>}
           {canAny(['suppliers.view', 'purchase-orders.view', 'purchase-receipts.view', 'purchase-invoices.view', 'supplier-payments.view', 'purchase-returns.view']) && <button className={`nav-item ${activePage === 'purchasing' ? 'selected' : ''}`} onClick={() => setActivePage('purchasing')}><span>⇩</span> خرید و تأمین‌کنندگان</button>}
           {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری، چک و اسناد مالی</button>}
           {can('finance.reports.view') && <button className={`nav-item ${activePage === 'reports' ? 'selected' : ''}`} onClick={() => setActivePage('reports')}><span>▤</span> گزارش‌های مالی</button>}
+          <div className="nav-group">توزیع</div>
           {canAny(['fleet.vehicles.view', 'fleet.drivers.view', 'fleet.routes.view']) && <button className={`nav-item ${activePage === 'fleet' ? 'selected' : ''}`} onClick={() => setActivePage('fleet')}><span>▣</span> ناوگان و مسیرهای توزیع</button>}
           {can('distribution.trips.view') && <button className={`nav-item ${activePage === 'trips' ? 'selected' : ''}`} onClick={() => setActivePage('trips')}><span>⇪</span> سفرهای توزیع</button>}
           {can('distribution.my-trips.view') && <button className={`nav-item ${activePage === 'my-trips' ? 'selected' : ''}`} onClick={() => setActivePage('my-trips')}><span>➤</span> سفرهای من</button>}
+          <div className="nav-group">سیستم</div>
           {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
         </nav>
 
@@ -2217,7 +2228,7 @@ export default function App() {
           </div>
         </header>
 
-        {activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'portal' ? <PortalPage /> : activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">مدیریت موجودیت‌ها</div>

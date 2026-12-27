@@ -549,7 +549,7 @@ app.MapGet("/health/ready", async (HasebDbContext db, CancellationToken cancella
 // احراز هویت روی مسیر ناشناخته 401 می‌دهد و وجود/نبود آن مبهم می‌ماند).
 if (!app.Environment.IsDevelopment())
     app.Map("/swagger/{**path}", () => Results.NotFound()).AllowAnonymous();
-app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes", "distribution-trips", "driver-collections", "trip-closing", "driver-handover" } })).AllowAnonymous();
+app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2", modules = new[] { "auth", "products", "inventory", "customers", "price-lists", "orders", "invoices", "returns", "payments", "suppliers", "purchase-orders", "purchase-receipts", "purchase-invoices", "supplier-payments", "purchase-returns", "treasury", "finance-documents", "cheques", "finance-reports", "management-dashboard", "finance-alerts", "fleet-vehicles", "fleet-drivers", "distribution-routes", "distribution-trips", "driver-collections", "trip-closing", "driver-handover", "customer-portal" } })).AllowAnonymous();
 
 const string RefreshCookieName = "haseb_refresh";
 
@@ -629,6 +629,7 @@ static object UserProfileBody(UserProfile profile) => new
     mustChangePassword = profile.MustChangePassword,
     roles = profile.Roles.Select(r => new { code = r.Code, name = r.NameFa }),
     permissions = profile.Permissions,
+    customerId = profile.CustomerId,
 };
 
 static IResult AuthError<T>(AuthResult<T> result) => result.Status switch
@@ -4298,7 +4299,9 @@ app.MapGet("/api/v1/purchase-orders/reorder-suggestions", async (
 static object AdminUserBody(AdminUserView u) => new
 {
     u.Id, u.Username, u.DisplayName, u.IsActive, u.MustChangePassword,
-    u.LastLoginAtUtc, u.CreatedAtUtc, roles = u.RoleCodes
+    u.LastLoginAtUtc, u.CreatedAtUtc, roles = u.RoleCodes,
+    customerId = u.CustomerId, customerCode = u.CustomerCode,
+    customerName = u.CustomerName
 };
 
 static object AdminRoleBody(AdminRoleView r) => new
@@ -4327,7 +4330,7 @@ app.MapPost("/api/v1/users", async (
 {
     var result = await admin.CreateUserAsync(Actor(context)!,
         input.Username, input.DisplayName, input.TemporaryPassword,
-        input.RoleCodes);
+        input.RoleCodes, input.CustomerId);
     return result.Value is null
         ? AdminError(result)
         : Results.Created($"/api/v1/users/{result.Value.Id}",
@@ -4339,7 +4342,8 @@ app.MapPut("/api/v1/users/{id:int}", async (
     HttpContext context) =>
 {
     var result = await admin.UpdateUserAsync(Actor(context)!, id,
-        input.DisplayName, input.IsActive, input.RoleCodes);
+        input.DisplayName, input.IsActive, input.RoleCodes,
+        input.CustomerId);
     return result.Value is null
         ? AdminError(result)
         : Results.Ok(AdminUserBody(result.Value));
@@ -4902,6 +4906,9 @@ app.MapPut("/api/v1/fleet/routes/{id:int}/customers", async (
 // distribution-fleet-fa بخش‌های ۴ تا ۷) در DistributionEndpoints.cs.
 app.MapDistributionEndpoints(distributionSettings, closingSettings);
 
+// درگاه مشتری (حساب خودِ مشتری): فقط داده‌ی مشتریِ وصل به حساب.
+app.MapPortalEndpoints();
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -5097,9 +5104,11 @@ record ChangePasswordInput(string? CurrentPassword = null,
     string? NewPassword = null, string? ClientType = null);
 
 record CreateUserInput(string? Username = null, string? DisplayName = null,
-    string? TemporaryPassword = null, List<string>? RoleCodes = null);
+    string? TemporaryPassword = null, List<string>? RoleCodes = null,
+    // فقط برای نقش «مشتری» (customer-portal)؛ مشتریِ وصل به حساب درگاه.
+    int? CustomerId = null);
 record UpdateUserInput(string? DisplayName = null, bool? IsActive = null,
-    List<string>? RoleCodes = null);
+    List<string>? RoleCodes = null, int? CustomerId = null);
 record ResetPasswordInput(string? TemporaryPassword = null);
 record CreateRoleInput(string? Code = null, string? NameFa = null,
     string? DescriptionFa = null, List<string>? PermissionCodes = null);
