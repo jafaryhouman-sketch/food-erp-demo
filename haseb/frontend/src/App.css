@@ -320,3 +320,51 @@ tbody tr:hover td { background: #e8f3f0; }
   .table-wrap td button { padding: 7px 8px; }
   .table-wrap td input { width: 64px; padding: 7px 6px; }
 }
+
+/* ابزارهای آماده‌سازی: ورود گروهی، انبارگردانی دوره‌ای، برچسب بارکد */
+.review-page { max-width: 100%; overflow-x: clip; }
+.review-page .form-row textarea { width: 100%; min-width: 0; border: 1px solid #b9cbd4; border-radius: 6px; padding: 10px 12px; font: inherit; font-size: 13px; background: #fff; resize: vertical; }
+.review-page .form-row .secondary-button { background: #fff; color: #173a4d; border: 1px solid #b9cbd4; }
+.review-file-name { font-size: 12px; color: #555b73; flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.review-result { padding: 6px 16px 16px; display: grid; gap: 8px; min-width: 0; }
+.review-result h3 { margin: 8px 0 0; font-size: 13px; color: #173a4d; }
+.review-result .report-summary { padding: 6px 0; }
+.variance-positive { color: #1e7a46; font-weight: 800; }
+.variance-negative { color: #b3261e; font-weight: 800; }
+.variance-zero { color: #8a8ea8; }
+.labels-sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 10px; margin-top: 14px; }
+.barcode-label { background: #fff; border: 1px dashed #b9cbd4; border-radius: 8px; padding: 12px; display: grid; gap: 6px; justify-items: center; text-align: center; min-width: 0; overflow-wrap: anywhere; }
+.barcode-label strong { font-size: 13px; color: #173a4d; }
+.barcode-label span { font-size: 12px; letter-spacing: .08em; }
+.barcode-label small { color: #555b73; font-size: 11px; }
+.barcode-bars { display: flex; align-items: stretch; height: 44px; max-width: 100%; overflow: hidden; }
+.barcode-bars span { display: block; height: 100%; flex: none; }
+@media (max-width: 760px) {
+  .review-page .tabs button { flex: 1 1 30%; }
+  .review-result { padding: 6px 10px 12px; }
+}
+
+/* چاپ تمیز: فاکتور، رسید صندوق و برگه برچسب بارکد.
+   وقتی ناحیه چاپ مشخصی روی صفحه هست فقط همان چاپ می‌شود؛
+   در غیر این صورت (مثل گزارش‌ها) کل محتوای صفحه بدون منو چاپ می‌شود. */
+@media print {
+  @page { margin: 12mm; }
+  .no-print, .sidebar, .topbar, .toast { display: none !important; }
+  .main-content { margin-right: 0 !important; }
+  .page-content { padding: 0 !important; max-width: none !important; }
+  body { background: #fff !important; }
+  .table-card { border: 0; box-shadow: none; }
+  table { font-size: 11px; white-space: normal; }
+  th, td { padding: 6px 8px; }
+  body:has(.print-area) *, body:has(.receipt) * { visibility: hidden; }
+  body:has(.print-area) .print-area, body:has(.print-area) .print-area *,
+  body:has(.receipt) .receipt, body:has(.receipt) .receipt * { visibility: visible; }
+  .print-area, .receipt {
+    position: absolute; top: 0; right: 0; left: 0; margin: 0;
+    border: 0; background: #fff;
+  }
+  .receipt button { display: none !important; }
+  .labels-sheet { grid-template-columns: repeat(3, 1fr); gap: 6mm; }
+  .barcode-label { border: 1px solid #999; break-inside: avoid; }
+  .barcode-bars span { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}

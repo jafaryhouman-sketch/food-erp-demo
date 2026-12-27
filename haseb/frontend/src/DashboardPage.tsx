@@ -343,7 +343,7 @@ export default function DashboardPage(props: {
     <section className="page-content dashboard-page">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">مدیریت مالی</div>
+          <div className="eyebrow">مدیریت</div>
           <h1>داشبورد مدیریتی</h1>
           <p>
             نقدینگی، طلب و بدهی، فروش و سود، هزینه و گردش نقدی؛ همه از

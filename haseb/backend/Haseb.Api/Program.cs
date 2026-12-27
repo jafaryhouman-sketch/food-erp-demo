@@ -772,6 +772,9 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
     var normalizedCode = input.Code.Trim();
     if (await db.Products.AnyAsync(p => p.Code == normalizedCode))
         return Results.Conflict(new { error = "کد کالا تکراری است." });
+    var normalizedBarcode = string.IsNullOrWhiteSpace(input.Barcode) ? null : input.Barcode.Trim();
+    if (normalizedBarcode is not null && await db.Products.AnyAsync(p => p.Barcode == normalizedBarcode))
+        return Results.Conflict(new { error = "بارکد کالا تکراری است." });
 
     var product = new Product
     {
@@ -811,6 +814,9 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
     var normalizedCode = input.Code.Trim();
     if (await db.Products.AnyAsync(p => p.Code == normalizedCode && p.Id != id))
         return Results.Conflict(new { error = "کد کالا تکراری است." });
+    var normalizedBarcode = string.IsNullOrWhiteSpace(input.Barcode) ? null : input.Barcode.Trim();
+    if (normalizedBarcode is not null && await db.Products.AnyAsync(p => p.Barcode == normalizedBarcode && p.Id != id))
+        return Results.Conflict(new { error = "بارکد کالا تکراری است." });
 
     product.Code = input.Code.Trim();
     product.Name = input.Name.Trim();
@@ -4913,6 +4919,9 @@ app.MapPortalEndpoints();
 
 // صندوق فروشگاهی و انبارگردانی تصویری روزانه.
 app.MapRetailEndpoints(salesSettings.TaxRatePercent);
+
+// ورود دسته‌ای کالا/مشتری از CSV/Excel، انبارگردانی دوره‌ای و بارکد.
+app.MapImportStocktakeEndpoints();
 
 app.Run();
 

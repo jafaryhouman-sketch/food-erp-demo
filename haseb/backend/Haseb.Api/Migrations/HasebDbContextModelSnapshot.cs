@@ -2401,6 +2401,48 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "انبارگردانی تصویری",
                             Code = "visual.approve",
                             NameFa = "تأیید مغایرت و سند اصلاحی انبارگردانی"
+                        },
+                        new
+                        {
+                            Id = 128,
+                            CategoryFa = "ورود دسته‌ای",
+                            Code = "import.products",
+                            NameFa = "ورود دسته‌ای کالاها از فایل"
+                        },
+                        new
+                        {
+                            Id = 129,
+                            CategoryFa = "ورود دسته‌ای",
+                            Code = "import.customers",
+                            NameFa = "ورود دسته‌ای مشتریان از فایل"
+                        },
+                        new
+                        {
+                            Id = 130,
+                            CategoryFa = "انبارگردانی دوره‌ای",
+                            Code = "stocktake.view",
+                            NameFa = "مشاهده جلسه‌های انبارگردانی دوره‌ای"
+                        },
+                        new
+                        {
+                            Id = 131,
+                            CategoryFa = "انبارگردانی دوره‌ای",
+                            Code = "stocktake.create",
+                            NameFa = "ساخت و لغو جلسه‌ی انبارگردانی دوره‌ای"
+                        },
+                        new
+                        {
+                            Id = 132,
+                            CategoryFa = "انبارگردانی دوره‌ای",
+                            Code = "stocktake.count",
+                            NameFa = "ثبت شمارش انبارگردانی دوره‌ای"
+                        },
+                        new
+                        {
+                            Id = 133,
+                            CategoryFa = "انبارگردانی دوره‌ای",
+                            Code = "stocktake.approve",
+                            NameFa = "تأیید انبارگردانی و سند اصلاحی موجودی"
                         });
                 });
 
@@ -4546,6 +4588,36 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 128
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 129
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 130
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 131
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 132
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 133
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -4583,6 +4655,11 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 2,
                             PermissionId = 29
+                        },
+                        new
+                        {
+                            RoleId = 2,
+                            PermissionId = 129
                         },
                         new
                         {
@@ -4956,6 +5033,31 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 4,
+                            PermissionId = 128
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 130
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 131
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 132
+                        },
+                        new
+                        {
+                            RoleId = 4,
+                            PermissionId = 133
+                        },
+                        new
+                        {
                             RoleId = 5,
                             PermissionId = 1
                         },
@@ -5073,6 +5175,16 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 5,
                             PermissionId = 105
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 130
+                        },
+                        new
+                        {
+                            RoleId = 5,
+                            PermissionId = 132
                         },
                         new
                         {
@@ -5973,6 +6085,31 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 16,
                             PermissionId = 127
+                        },
+                        new
+                        {
+                            RoleId = 16,
+                            PermissionId = 128
+                        },
+                        new
+                        {
+                            RoleId = 16,
+                            PermissionId = 130
+                        },
+                        new
+                        {
+                            RoleId = 16,
+                            PermissionId = 131
+                        },
+                        new
+                        {
+                            RoleId = 16,
+                            PermissionId = 132
+                        },
+                        new
+                        {
+                            RoleId = 16,
+                            PermissionId = 133
                         },
                         new
                         {
@@ -7096,6 +7233,119 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("StockTransferId");
 
                     b.ToTable("StockTransferLines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.StocktakeLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AdjustmentMovementId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("BatchCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<decimal?>("CountedQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<decimal>("ExpectedQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ProductCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ProductName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<int>("StockBatchId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StocktakeSessionId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("StockBatchId");
+
+                    b.HasIndex("StocktakeSessionId", "ProductId", "StockBatchId")
+                        .IsUnique();
+
+                    b.ToTable("StocktakeLines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.StocktakeSession", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ApprovedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DecisionReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Number")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("WarehouseId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Number")
+                        .IsUnique()
+                        .HasFilter("\"Number\" <> ''");
+
+                    b.HasIndex("WarehouseId", "Status");
+
+                    b.ToTable("StocktakeSessions");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Supplier", b =>
@@ -9210,6 +9460,44 @@ namespace Haseb.Api.Migrations
                     b.Navigation("StockTransfer");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.StocktakeLine", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.StockBatch", "StockBatch")
+                        .WithMany()
+                        .HasForeignKey("StockBatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.StocktakeSession", "StocktakeSession")
+                        .WithMany("Lines")
+                        .HasForeignKey("StocktakeSessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+
+                    b.Navigation("StockBatch");
+
+                    b.Navigation("StocktakeSession");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.StocktakeSession", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Warehouse", "Warehouse")
+                        .WithMany()
+                        .HasForeignKey("WarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Warehouse");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.Supplier", b =>
                 {
                     b.HasOne("Haseb.Api.Models.Branch", "Branch")
@@ -9549,6 +9837,11 @@ namespace Haseb.Api.Migrations
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.StockTransfer", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.StocktakeSession", b =>
                 {
                     b.Navigation("Lines");
                 });

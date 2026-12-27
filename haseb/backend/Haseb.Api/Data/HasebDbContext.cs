@@ -82,6 +82,8 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<ShelfSlot> ShelfSlots => Set<ShelfSlot>();
     public DbSet<VisualCountSession> VisualCountSessions => Set<VisualCountSession>();
     public DbSet<VisualCountLine> VisualCountLines => Set<VisualCountLine>();
+    public DbSet<StocktakeSession> StocktakeSessions => Set<StocktakeSession>();
+    public DbSet<StocktakeLine> StocktakeLines => Set<StocktakeLine>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1723,6 +1725,47 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasForeignKey(x => x.ShelfSlotId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Product).WithMany()
                 .HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // انبارگردانی دوره‌ای: عکس موجودی + شمارش + گردش اصلاحی هنگام
+        // تأیید؛ جلسه و خط‌هایش سند هستند و حذف فیزیکی ندارند.
+        modelBuilder.Entity<StocktakeSession>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.Number).IsUnique()
+                .HasFilter("\"Number\" <> ''");
+            entity.HasIndex(x => new { x.WarehouseId, x.Status });
+            entity.Property(x => x.Number).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.Property(x => x.DecisionReason).HasMaxLength(1000);
+            entity.HasOne(x => x.Warehouse).WithMany()
+                .HasForeignKey(x => x.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasMany(x => x.Lines).WithOne(l => l.StocktakeSession)
+                .HasForeignKey(l => l.StocktakeSessionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<StocktakeLine>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new
+            {
+                x.StocktakeSessionId, x.ProductId, x.StockBatchId
+            }).IsUnique();
+            entity.Property(x => x.ProductCode).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.ProductName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.BatchCode).HasMaxLength(100);
+            entity.Property(x => x.ExpectedQuantity).HasPrecision(18, 3);
+            entity.Property(x => x.CountedQuantity).HasPrecision(18, 3);
+            entity.Property(x => x.Note).HasMaxLength(500);
+            entity.Ignore(x => x.Variance);
+            entity.HasOne(x => x.Product).WithMany()
+                .HasForeignKey(x => x.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.StockBatch).WithMany()
+                .HasForeignKey(x => x.StockBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
     }
