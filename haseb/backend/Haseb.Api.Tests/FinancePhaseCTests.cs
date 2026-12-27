@@ -390,4 +390,79 @@ public class FinancePhaseCTests : IDisposable
         Assert.Contains(report.Checks,
             c => c.Code == "dashboard-series-vs-sales");
     }
+
+    // مسیر سریع داشبورد (جمع‌های سن طلب/بدهی و شمارش هشدارها) باید دقیقاً
+    // همان عددهای گزارش کامل و فهرست کامل هشدارها را بدهد.
+    [Fact]
+    public async Task DashboardFastPaths_MatchFullReportsAndAlerts()
+    {
+        await SeedCycleAsync();
+        var today = TodayOnly;
+
+        var customerFull = await ReportService.CustomerAgingAsync(
+            _db, today);
+        var customerTotals = await ReportService
+            .CustomerAgingTotalsAsync(_db, today);
+        Assert.Equal(customerFull.Totals.TotalOpen,
+            customerTotals.TotalOpen);
+        Assert.Equal(customerFull.Totals.OverdueTotal,
+            customerTotals.OverdueTotal);
+        Assert.Equal(customerFull.Totals.OpenInvoiceCount,
+            customerTotals.OpenInvoiceCount);
+        Assert.Equal(customerFull.Totals.UnappliedCredit,
+            customerTotals.UnappliedCredit);
+        Assert.Equal(1, customerTotals.OverdueInvoiceCount);
+        Assert.Equal(1, customerTotals.OverdueCriticalCount);
+
+        var supplierFull = await ReportService.SupplierAgingAsync(
+            _db, today);
+        var supplierTotals = await ReportService
+            .SupplierAgingTotalsAsync(_db, today);
+        Assert.Equal(supplierFull.Totals.TotalOpen,
+            supplierTotals.TotalOpen);
+        Assert.Equal(supplierFull.Totals.OverdueTotal,
+            supplierTotals.OverdueTotal);
+        Assert.Equal(supplierFull.Totals.OpenInvoiceCount,
+            supplierTotals.OpenInvoiceCount);
+        Assert.Equal(supplierFull.Totals.UnappliedCredit,
+            supplierTotals.UnappliedCredit);
+        Assert.Equal(1, supplierTotals.OverdueInvoiceCount);
+        Assert.Equal(0, supplierTotals.OverdueCriticalCount);
+
+        var settings = new FinanceAlertSettings();
+        var fullAlerts = await DashboardService.GetFinanceAlertsAsync(
+            _db, settings);
+        var balances = await FinanceService.AccountsWithBalancesAsync(_db);
+        var (total, critical) = await DashboardService
+            .GetFinanceAlertCountsAsync(_db, settings, balances,
+                customerTotals.OverdueInvoiceCount,
+                customerTotals.OverdueCriticalCount,
+                supplierTotals.OverdueInvoiceCount,
+                supplierTotals.OverdueCriticalCount);
+        Assert.Equal(fullAlerts.Alerts.Count, total);
+        Assert.Equal(
+            fullAlerts.CountsBySeverity[AlertSeverities.Critical],
+            critical);
+
+        var thresholds = new AlertThresholds();
+        var fullInventory = await InventoryAlertService.GetAlertsAsync(
+            _db, thresholds);
+        var counts = await InventoryAlertService.GetAlertCountsAsync(
+            _db, thresholds);
+        foreach (var type in AlertTypes.All)
+            Assert.Equal(fullInventory.CountsByType[type], counts[type]);
+        Assert.Equal(fullInventory.Alerts.Count, counts.Values.Sum());
+
+        var (range, period, label, _) = DashboardService.ResolvePeriod(
+            "month", null, null, DateTime.UtcNow);
+        var dashboard = await DashboardService.GetDashboardAsync(
+            _db, range!, period, label, thresholds, settings);
+        Assert.Equal(total, dashboard.FinanceAlertCount);
+        Assert.Equal(critical, dashboard.FinanceCriticalAlertCount);
+        Assert.Equal(fullInventory.Alerts.Count,
+            dashboard.InventoryAlertCount);
+        Assert.Equal(customerTotals.TotalOpen,
+            dashboard.ReceivablesTotal);
+        Assert.Equal(supplierTotals.TotalOpen, dashboard.PayablesTotal);
+    }
 }

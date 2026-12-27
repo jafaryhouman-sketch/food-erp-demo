@@ -233,18 +233,23 @@ public static class FulfillmentService
         foreach (var row in allocations)
             paid[row.InvoiceId] += row.Total;
 
-        var reversedPaymentIds = await db.CustomerPayments.AsNoTracking()
-            .Where(p => p.IsReversed).Select(p => p.Id).ToListAsync(ct);
+        // بستانکاری اعمال‌شده فقط وقتی منبعش دریافت برگشت‌خورده نباشد؛
+        // فیلتر اعتبار منبع داخل همان کوئری تجمیعی انجام می‌شود تا فهرست
+        // همه‌ی دریافت‌های برگشت‌خورده در هر فراخوانی خوانده نشود.
         var applications = await db.CustomerCreditApplications.AsNoTracking()
-            .Where(a => invoiceIds.Contains(a.SalesInvoiceId))
+            .Where(a => invoiceIds.Contains(a.SalesInvoiceId)
+                && (a.SourceType != "Payment"
+                    || !db.CustomerPayments.Any(p => p.Id == a.SourceId
+                        && p.IsReversed)))
+            .GroupBy(a => a.SalesInvoiceId)
+            .Select(g => new
+            {
+                InvoiceId = g.Key,
+                Total = g.Sum(a => a.Amount)
+            })
             .ToListAsync(ct);
-        foreach (var application in applications)
-        {
-            if (application.SourceType == "Payment"
-                && reversedPaymentIds.Contains(application.SourceId))
-                continue;
-            paid[application.SalesInvoiceId] += application.Amount;
-        }
+        foreach (var row in applications)
+            paid[row.InvoiceId] += row.Total;
         return paid;
     }
 

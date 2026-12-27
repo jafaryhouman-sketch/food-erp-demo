@@ -128,30 +128,27 @@ public static class SupplierFinanceService
         foreach (var row in allocations)
             paid[row.InvoiceId] += row.Total;
 
+        // اعتبار منبع (پرداخت برگشت‌نخورده / برگشت تأییدشده) داخل همان
+        // کوئری تجمیعی بررسی می‌شود؛ نوع منبع ناشناخته معتبر نیست.
         var applications = await db.SupplierCreditApplications.AsNoTracking()
-            .Where(a => invoiceIds.Contains(a.PurchaseInvoiceId))
-            .ToListAsync(ct);
-        if (applications.Count > 0)
-        {
-            var reversedPaymentIds = await db.SupplierPayments.AsNoTracking()
-                .Where(p => p.IsReversed).Select(p => p.Id).ToListAsync(ct);
-            var approvedReturnIds = await db.PurchaseReturns.AsNoTracking()
-                .Where(r => r.Status == PurchaseReturnStatuses.Approved)
-                .Select(r => r.Id).ToListAsync(ct);
-            foreach (var application in applications)
+            .Where(a => invoiceIds.Contains(a.PurchaseInvoiceId)
+                && ((a.SourceType == SupplierCreditSourceTypes.Payment
+                        && !db.SupplierPayments.Any(p => p.Id == a.SourceId
+                            && p.IsReversed))
+                    || (a.SourceType
+                            == SupplierCreditSourceTypes.PurchaseReturn
+                        && db.PurchaseReturns.Any(r => r.Id == a.SourceId
+                            && r.Status
+                                == PurchaseReturnStatuses.Approved))))
+            .GroupBy(a => a.PurchaseInvoiceId)
+            .Select(g => new
             {
-                var valid = application.SourceType switch
-                {
-                    SupplierCreditSourceTypes.Payment =>
-                        !reversedPaymentIds.Contains(application.SourceId),
-                    SupplierCreditSourceTypes.PurchaseReturn =>
-                        approvedReturnIds.Contains(application.SourceId),
-                    _ => false
-                };
-                if (valid)
-                    paid[application.PurchaseInvoiceId] += application.Amount;
-            }
-        }
+                InvoiceId = g.Key,
+                Total = g.Sum(a => a.Amount)
+            })
+            .ToListAsync(ct);
+        foreach (var row in applications)
+            paid[row.InvoiceId] += row.Total;
         return paid;
     }
 

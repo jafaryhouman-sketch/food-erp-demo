@@ -225,6 +225,182 @@ public static class InventoryAlertService
             sorted);
     }
 
+
+    // فقط شمارش هشدارها برای داشبورد، با همان قواعد GetAlertsAsync ولی
+    // بدون خواندن گراف موجودی/رزرو/انتقال و بدون ساخت متن هزاران هشدار.
+    // رزرو منقضی مثل مسیر کامل اول آزاد می‌شود تا شمارش با فهرست یکی باشد.
+    public static async Task<IReadOnlyDictionary<string, int>>
+        GetAlertCountsAsync(
+            HasebDbContext db, AlertThresholds thresholds,
+            CancellationToken cancellationToken = default)
+    {
+        await ReservationService.ExpireOverdueAsync(
+            db, null, cancellationToken);
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(now);
+        var nearLimit = today.AddDays(thresholds.NearExpiryDays);
+
+        var nearExpiry = await db.InventoryBalances.AsNoTracking()
+            .Where(b => b.Quantity > 0
+                && b.Warehouse!.Type == WarehouseTypes.Main
+                && b.StockBatch!.ExpiryDate != null
+                && b.StockBatch.ExpiryDate >= today
+                && b.StockBatch.ExpiryDate <= nearLimit)
+            .Select(b => new { b.WarehouseId, b.StockBatchId })
+            .Distinct().CountAsync(cancellationToken);
+        var expired = await db.InventoryBalances.AsNoTracking()
+            .Where(b => b.Quantity > 0
+                && (b.Warehouse!.Type == WarehouseTypes.Main
+                    || b.Warehouse.Type == WarehouseTypes.Quarantine)
+                && b.StockBatch!.ExpiryDate != null
+                && b.StockBatch.ExpiryDate < today)
+            .Select(b => new { b.WarehouseId, b.StockBatchId })
+            .Distinct().CountAsync(cancellationToken);
+
+        var lowStock = await CountLowAvailableAsync(db, today,
+            cancellationToken);
+
+        var horizon = now.AddHours(thresholds.ReservationExpiringWithinHours);
+        var reservationIds = await db.StockReservations.AsNoTracking()
+            .Where(r => (r.Status == ReservationStatuses.Active
+                    || r.Status == ReservationStatuses.PartiallyConsumed)
+                && r.ExpiresAt > now && r.ExpiresAt <= horizon)
+            .Select(r => r.Id).ToListAsync(cancellationToken);
+        var reservationExpiring = 0;
+        if (reservationIds.Count > 0)
+        {
+            var remaining = await db.ReservationAllocations.AsNoTracking()
+                .Where(a => reservationIds.Contains(a.StockReservationId))
+                .GroupBy(a => a.StockReservationId)
+                .Select(g => new
+                {
+                    ReservationId = g.Key,
+                    Remaining = g.Sum(a => a.Quantity
+                        - a.ConsumedQuantity - a.ReleasedQuantity)
+                })
+                .ToListAsync(cancellationToken);
+            // هشدار کامل فقط وقتی ساخته می‌شود که دست‌کم یک ردیف
+            // باقی‌مانده‌ی مثبت داشته باشد و جمع باقی‌مانده مثبت باشد.
+            var withPositiveLine = await db.ReservationAllocations
+                .AsNoTracking()
+                .Where(a => reservationIds.Contains(a.StockReservationId)
+                    && a.Quantity - a.ConsumedQuantity
+                        - a.ReleasedQuantity > 0)
+                .Select(a => a.StockReservationId).Distinct()
+                .ToListAsync(cancellationToken);
+            reservationExpiring = remaining.Count(r =>
+                r.Remaining > 0
+                && withPositiveLine.Contains(r.ReservationId));
+        }
+
+        var shippedBefore = now.AddDays(-thresholds.TransferStaleDays);
+        var transferIds = await db.StockTransfers.AsNoTracking()
+            .Where(t => (t.Status == TransferStatuses.InTransit
+                    || t.Status == TransferStatuses.PartiallyReceived)
+                && t.ShippedAt != null && t.ShippedAt < shippedBefore)
+            .Select(t => t.Id).ToListAsync(cancellationToken);
+        var staleTransfers = 0;
+        if (transferIds.Count > 0)
+        {
+            var remaining = await db.StockTransferLines.AsNoTracking()
+                .Where(l => transferIds.Contains(l.StockTransferId))
+                .GroupBy(l => l.StockTransferId)
+                .Select(g => new
+                {
+                    TransferId = g.Key,
+                    Remaining = g.Sum(l => l.Quantity
+                        - l.ReceivedQuantity - l.ShortageQuantity)
+                })
+                .ToListAsync(cancellationToken);
+            var withPositiveLine = await db.StockTransferLines
+                .AsNoTracking()
+                .Where(l => transferIds.Contains(l.StockTransferId)
+                    && l.Quantity - l.ReceivedQuantity
+                        - l.ShortageQuantity > 0)
+                .Select(l => l.StockTransferId).Distinct()
+                .ToListAsync(cancellationToken);
+            staleTransfers = remaining.Count(r =>
+                r.Remaining > 0
+                && withPositiveLine.Contains(r.TransferId));
+        }
+
+        return new Dictionary<string, int>
+        {
+            [AlertTypes.NearExpiry] = nearExpiry,
+            [AlertTypes.ExpiredPending] = expired,
+            [AlertTypes.LowAvailableStock] = lowStock,
+            [AlertTypes.ReservationExpiring] = reservationExpiring,
+            [AlertTypes.StaleTransfer] = staleTransfers
+        };
+    }
+
+    // شمارش کمبود موجودی قابل فروش با همان قواعد AddLowAvailableAlertsAsync
+    // (تنظیم انباری + حداقل قدیمی انبار اصلی برای کالاهای بدون تنظیم).
+    private static async Task<int> CountLowAvailableAsync(
+        HasebDbContext db, DateOnly today,
+        CancellationToken cancellationToken)
+    {
+        var settings = await db.WarehouseProductSettings.AsNoTracking()
+            .Where(s => s.MinimumQuantity > 0
+                && s.Warehouse!.Type == WarehouseTypes.Main
+                && s.Warehouse.IsActive
+                && s.Product!.IsActive)
+            .Select(s => new
+            {
+                s.WarehouseId, s.ProductId, s.MinimumQuantity
+            })
+            .ToListAsync(cancellationToken);
+
+        var covered = settings.Select(s => (s.WarehouseId, s.ProductId))
+            .ToHashSet();
+        var mainId = await db.Warehouses.AsNoTracking()
+            .Where(w => w.Code == "MAIN").OrderBy(w => w.Id)
+            .Select(w => (int?)w.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (mainId is not null)
+        {
+            var legacy = await db.Inventories.AsNoTracking()
+                .Where(i => i.MinimumQuantity > 0 && i.Product!.IsActive)
+                .Select(i => new { i.ProductId, i.MinimumQuantity })
+                .ToListAsync(cancellationToken);
+            foreach (var item in legacy.Where(
+                         i => !covered.Contains((mainId.Value, i.ProductId))))
+                settings.Add(new
+                {
+                    WarehouseId = mainId.Value,
+                    item.ProductId,
+                    item.MinimumQuantity
+                });
+        }
+        if (settings.Count == 0)
+            return 0;
+
+        // موجودی قابل فروش هر (انبار، کالا): جمع بخش مثبت فیزیکی منهای
+        // رزروشده روی بچ‌های منقضی‌نشده؛ تجمیع سمت دیتابیس.
+        var warehouseIds = settings.Select(s => s.WarehouseId)
+            .Distinct().ToList();
+        var productIds = settings.Select(s => s.ProductId)
+            .Distinct().ToList();
+        var availableRows = await db.InventoryBalances.AsNoTracking()
+            .Where(b => warehouseIds.Contains(b.WarehouseId)
+                && productIds.Contains(b.ProductId)
+                && (b.StockBatch!.ExpiryDate == null
+                    || b.StockBatch.ExpiryDate >= today))
+            .GroupBy(b => new { b.WarehouseId, b.ProductId })
+            .Select(g => new
+            {
+                g.Key.WarehouseId, g.Key.ProductId,
+                Available = g.Sum(b => b.Quantity > b.ReservedQuantity
+                    ? b.Quantity - b.ReservedQuantity : 0m)
+            })
+            .ToListAsync(cancellationToken);
+        var available = availableRows.ToDictionary(
+            r => (r.WarehouseId, r.ProductId), r => r.Available);
+        return settings.Count(s =>
+            available.GetValueOrDefault((s.WarehouseId, s.ProductId))
+                <= s.MinimumQuantity);
+    }
+
     private static string EntityKey(InventoryAlert alert) => alert.Type switch
     {
         AlertTypes.NearExpiry or AlertTypes.ExpiredPending =>

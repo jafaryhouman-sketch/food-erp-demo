@@ -158,17 +158,6 @@ public static class DashboardService
         from.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
         to.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
 
-    // جمع علامت‌دار ردیف‌های دفتر از نوع‌های داده‌شده در بازه؛ برگشت‌ها
-    // با اصلشان خنثی می‌شوند.
-    private static async Task<decimal> EntriesSumAsync(
-        HasebDbContext db, ReportRange range, string[] types,
-        CancellationToken ct) =>
-        await db.FinancialEntries.AsNoTracking()
-            .Where(e => types.Contains(e.EntryType)
-                && e.EntryDate >= range.From
-                && e.EntryDate < range.ToExclusive)
-            .SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
-
     public static async Task<ManagementDashboard> GetDashboardAsync(
         HasebDbContext db, ReportRange range, string period,
         string periodLabel, AlertThresholds inventoryThresholds,
@@ -187,41 +176,94 @@ public static class DashboardService
             b.Account.Type == TreasuryAccountTypes.Bank ? "بانک" : "صندوق",
             b.Account.IsActive, b.Account.IsDefault, b.Balance)).ToList();
 
-        var customerAging = await ReportService.CustomerAgingAsync(db, today, ct);
-        var supplierAging = await ReportService.SupplierAgingAsync(db, today, ct);
-        var valuation = await ReportService.InventoryValuationAsync(db, ct);
+        var customerAging = await ReportService
+            .CustomerAgingTotalsAsync(db, today, ct);
+        var supplierAging = await ReportService
+            .SupplierAgingTotalsAsync(db, today, ct);
+        var valuation = await ReportService
+            .InventoryValuationTotalsAsync(db, ct);
 
         var sales = await ReportService.SalesAsync(db, range, "day", ct);
-        var purchases = await ReportService.PurchasesAsync(
-            db, range, "supplier", ct);
-        var cashFlow = await ReportService.CashFlowAsync(db, range, null, ct);
-        var salesToday = range.FromDate == today && range.ToDate == today
-            ? sales
-            : await ReportService.SalesAsync(db, todayRange, "day", ct);
+        var purchasesNet = await ReportService.PurchasesNetAsync(
+            db, range, ct);
+        // فروش امروز اگر امروز داخل بازه باشد از ردیف روزانه‌ی همان
+        // گزارش فروش خوانده می‌شود و گزارش جدا لازم نیست.
+        decimal? salesTodayNet = range.FromDate <= today
+                && today <= range.ToDate
+            ? sales.Rows
+                .Where(r => r.Key == today.ToString("yyyy-MM-dd"))
+                .Select(r => (decimal?)r.Net).FirstOrDefault() ?? 0m
+            : null;
+        var salesToday = salesTodayNet is null
+            ? await ReportService.SalesAsync(db, todayRange, "day", ct)
+            : null;
         var salesMonth = range.FromDate == monthRange!.FromDate
                 && range.ToDate == monthRange.ToDate
             ? sales
             : await ReportService.SalesAsync(db, monthRange, "day", ct);
-        var cashFlowMonth = range.FromDate == monthRange.FromDate
-                && range.ToDate == monthRange.ToDate
-            ? cashFlow
-            : await ReportService.CashFlowAsync(db, monthRange, null, ct);
-        var expensesMonth = -await EntriesSumAsync(db, monthRange,
-            [FinancialEntryTypes.Expense,
-             FinancialEntryTypes.ExpenseReversal], ct);
 
-        var receipts = await EntriesSumAsync(db, range,
-            [FinancialEntryTypes.CustomerReceipt,
-             FinancialEntryTypes.CustomerReceiptReversal], ct);
-        var payments = -await EntriesSumAsync(db, range,
-            [FinancialEntryTypes.SupplierPayment,
-             FinancialEntryTypes.SupplierPaymentReversal], ct);
-        var expenses = -await EntriesSumAsync(db, range,
-            [FinancialEntryTypes.Expense,
-             FinancialEntryTypes.ExpenseReversal], ct);
-        var otherIncome = await EntriesSumAsync(db, range,
-            [FinancialEntryTypes.Income,
-             FinancialEntryTypes.IncomeReversal], ct);
+        // جمع دفتر دوره به تفکیک نوع سند با یک کوئری تجمیعی (قبلاً پنج
+        // کوئری جدا + خواندن همه‌ی ردیف‌های بازه برای سری روزانه).
+        var entrySums = await db.FinancialEntries.AsNoTracking()
+            .Where(e => e.EntryDate >= range.From
+                && e.EntryDate < range.ToExclusive)
+            .GroupBy(e => e.EntryType)
+            .Select(g => new
+            {
+                EntryType = g.Key,
+                Total = g.Sum(e => e.Amount)
+            })
+            .ToDictionaryAsync(x => x.EntryType, x => x.Total, ct);
+        decimal EntrySum(params string[] types) =>
+            types.Sum(t => entrySums.GetValueOrDefault(t));
+        var receipts = EntrySum(FinancialEntryTypes.CustomerReceipt,
+            FinancialEntryTypes.CustomerReceiptReversal);
+        var payments = -EntrySum(FinancialEntryTypes.SupplierPayment,
+            FinancialEntryTypes.SupplierPaymentReversal);
+        var expenses = -EntrySum(FinancialEntryTypes.Expense,
+            FinancialEntryTypes.ExpenseReversal);
+        var otherIncome = EntrySum(FinancialEntryTypes.Income,
+            FinancialEntryTypes.IncomeReversal);
+        // گردش نقدی خالص همان جمع ردیف‌های عملیاتی دفتر است (ورودی منهای
+        // خروجی گزارش گردش نقدی، بدون انتقال و افتتاحیه)؛ از همان جمع
+        // نوعی خوانده می‌شود و گزارش گردش نقدی جدا لازم نیست.
+        static decimal NetCashFlowOf(
+            IReadOnlyDictionary<string, decimal> sums) => sums
+            .Where(kv => kv.Key is not (
+                FinancialEntryTypes.TransferIn
+                or FinancialEntryTypes.TransferOut
+                or FinancialEntryTypes.TransferInReversal
+                or FinancialEntryTypes.TransferOutReversal
+                or FinancialEntryTypes.Opening
+                or FinancialEntryTypes.OpeningReversal))
+            .Sum(kv => kv.Value);
+        var netCashFlow = NetCashFlowOf(entrySums);
+        decimal expensesMonth;
+        decimal netCashFlowMonth;
+        if (range.FromDate == monthRange.FromDate
+            && range.ToDate == monthRange.ToDate)
+        {
+            expensesMonth = expenses;
+            netCashFlowMonth = netCashFlow;
+        }
+        else
+        {
+            var monthSums = await db.FinancialEntries.AsNoTracking()
+                .Where(e => e.EntryDate >= monthRange.From
+                    && e.EntryDate < monthRange.ToExclusive)
+                .GroupBy(e => e.EntryType)
+                .Select(g => new
+                {
+                    EntryType = g.Key,
+                    Total = g.Sum(e => e.Amount)
+                })
+                .ToDictionaryAsync(x => x.EntryType, x => x.Total, ct);
+            expensesMonth = -(monthSums.GetValueOrDefault(
+                    FinancialEntryTypes.Expense)
+                + monthSums.GetValueOrDefault(
+                    FinancialEntryTypes.ExpenseReversal));
+            netCashFlowMonth = NetCashFlowOf(monthSums);
+        }
 
         // سری روزانه: فروش خالص از ردیف‌های روزانه‌ی همان گزارش فروش و
         // دریافت/پرداخت/هزینه از دفتر؛ روز بی‌سند صفر است تا نمودار پیوسته
@@ -229,15 +271,25 @@ public static class DashboardService
         var salesByDay = sales.Rows
             .Where(r => DateOnly.TryParse(r.Key, out _))
             .ToDictionary(r => DateOnly.Parse(r.Key), r => r.Net);
-        var entries = await db.FinancialEntries.AsNoTracking()
+        var dailyEntries = await db.FinancialEntries.AsNoTracking()
             .Where(e => e.EntryDate >= range.From
                 && e.EntryDate < range.ToExclusive)
-            .Select(e => new { e.EntryType, e.Amount, e.EntryDate })
+            .GroupBy(e => new { Day = e.EntryDate.Date, e.EntryType })
+            .Select(g => new
+            {
+                g.Key.Day, g.Key.EntryType,
+                Total = g.Sum(e => e.Amount)
+            })
             .ToListAsync(ct);
-        decimal DaySum(DateOnly day, params string[] types) => entries
-            .Where(e => types.Contains(e.EntryType)
-                && DateOnly.FromDateTime(e.EntryDate) == day)
-            .Sum(e => e.Amount);
+        var dailyByDay = dailyEntries
+            .GroupBy(e => DateOnly.FromDateTime(e.Day))
+            .ToDictionary(
+                g => g.Key,
+                g => g.ToDictionary(e => e.EntryType, e => e.Total));
+        decimal DaySum(DateOnly day, params string[] types) =>
+            dailyByDay.TryGetValue(day, out var daySums)
+                ? types.Sum(t => daySums.GetValueOrDefault(t))
+                : 0m;
         var series = new List<DashboardSeriesPoint>();
         for (var day = range.FromDate; day <= range.ToDate;
              day = day.AddDays(1))
@@ -252,10 +304,17 @@ public static class DashboardService
 
         var pendingOrders = await PendingOrdersAsync(db, ct);
         var pendingPos = await PendingPurchaseOrdersAsync(db, ct);
-        var inventoryAlerts = await InventoryAlertService.GetAlertsAsync(
-            db, inventoryThresholds, ct);
-        var financeAlerts = await GetFinanceAlertsAsync(
-            db, financeSettings, ct);
+        // داشبورد فقط شمارش هشدارها را نشان می‌دهد؛ فهرست کامل هشدار
+        // انبار/مالی (با متن هر هشدار) برای آن ساخته نمی‌شود.
+        var inventoryAlertCounts = await InventoryAlertService
+            .GetAlertCountsAsync(db, inventoryThresholds, ct);
+        var (financeAlertCount, financeCriticalCount) =
+            await GetFinanceAlertCountsAsync(
+                db, financeSettings, balances,
+                customerAging.OverdueInvoiceCount,
+                customerAging.OverdueCriticalCount,
+                supplierAging.OverdueInvoiceCount,
+                supplierAging.OverdueCriticalCount, ct);
 
         return new ManagementDashboard(
             now, period, periodLabel, range.FromDate, range.ToDate,
@@ -264,35 +323,34 @@ public static class DashboardService
             active.Where(b => b.Account.Type == TreasuryAccountTypes.Bank)
                 .Sum(b => b.Balance),
             active.Sum(b => b.Balance), accounts,
-            customerAging.Totals.TotalOpen,
-            customerAging.Totals.OverdueTotal,
-            customerAging.Totals.OpenInvoiceCount,
-            customerAging.Totals.UnappliedCredit,
-            supplierAging.Totals.TotalOpen,
-            supplierAging.Totals.OverdueTotal,
-            supplierAging.Totals.OpenInvoiceCount,
-            supplierAging.Totals.UnappliedCredit,
+            customerAging.TotalOpen,
+            customerAging.OverdueTotal,
+            customerAging.OpenInvoiceCount,
+            customerAging.UnappliedCredit,
+            supplierAging.TotalOpen,
+            supplierAging.OverdueTotal,
+            supplierAging.OpenInvoiceCount,
+            supplierAging.UnappliedCredit,
             valuation.TotalValue, valuation.UnknownCostQuantity,
             valuation.UnknownCostRowCount,
             sales.Totals.Net, sales.NetSalesExcludingTax,
             sales.GrossProfit, sales.GrossMarginPercent,
             sales.GrossProfitIncomplete,
-            purchases.Totals.Net, receipts, payments, expenses,
-            otherIncome, cashFlow.NetCashFlow, sales.Totals.DocumentCount,
-            salesToday.Totals.Net, salesMonth.Totals.Net,
+            purchasesNet, receipts, payments, expenses,
+            otherIncome, netCashFlow, sales.Totals.DocumentCount,
+            salesTodayNet ?? salesToday!.Totals.Net, salesMonth.Totals.Net,
             salesMonth.GrossProfit, salesMonth.GrossProfitIncomplete,
-            expensesMonth, cashFlowMonth.NetCashFlow,
+            expensesMonth, netCashFlowMonth,
             pendingOrders, pendingPos,
-            inventoryAlerts.CountsByType.GetValueOrDefault(
+            inventoryAlertCounts.GetValueOrDefault(
                 AlertTypes.LowAvailableStock),
-            inventoryAlerts.CountsByType.GetValueOrDefault(
+            inventoryAlertCounts.GetValueOrDefault(
                 AlertTypes.NearExpiry),
-            inventoryAlerts.CountsByType.GetValueOrDefault(
+            inventoryAlertCounts.GetValueOrDefault(
                 AlertTypes.ExpiredPending),
-            inventoryAlerts.Alerts.Count,
-            financeAlerts.Alerts.Count,
-            financeAlerts.CountsBySeverity.GetValueOrDefault(
-                AlertSeverities.Critical),
+            inventoryAlertCounts.Values.Sum(),
+            financeAlertCount,
+            financeCriticalCount,
             series);
     }
 
@@ -303,11 +361,17 @@ public static class DashboardService
             .Where(o => o.Status != SalesOrderStatuses.Completed
                 && o.Status != SalesOrderStatuses.Cancelled
                 && o.Status != SalesOrderStatuses.Delivered)
-            .Select(o => new { o.Status, o.GrandTotal }).ToListAsync(ct);
-        return new DashboardPending(pending.Count,
-            pending.Sum(o => o.GrandTotal),
-            pending.GroupBy(o => o.Status)
-                .ToDictionary(g => g.Key, g => g.Count()));
+            .GroupBy(o => o.Status)
+            .Select(g => new
+            {
+                Status = g.Key,
+                Count = g.Count(),
+                Total = g.Sum(o => o.GrandTotal)
+            })
+            .ToListAsync(ct);
+        return new DashboardPending(pending.Sum(p => p.Count),
+            pending.Sum(p => p.Total),
+            pending.ToDictionary(p => p.Status ?? "", p => p.Count));
     }
 
     private static async Task<DashboardPending> PendingPurchaseOrdersAsync(
@@ -317,11 +381,67 @@ public static class DashboardService
             .Where(o => o.Status != PurchaseOrderStatuses.Completed
                 && o.Status != PurchaseOrderStatuses.Cancelled
                 && o.Status != PurchaseOrderStatuses.Received)
-            .Select(o => new { o.Status, o.GrandTotal }).ToListAsync(ct);
-        return new DashboardPending(pending.Count,
-            pending.Sum(o => o.GrandTotal),
-            pending.GroupBy(o => o.Status)
-                .ToDictionary(g => g.Key, g => g.Count()));
+            .GroupBy(o => o.Status)
+            .Select(g => new
+            {
+                Status = g.Key,
+                Count = g.Count(),
+                Total = g.Sum(o => o.GrandTotal)
+            })
+            .ToListAsync(ct);
+        return new DashboardPending(pending.Sum(p => p.Count),
+            pending.Sum(p => p.Total),
+            pending.ToDictionary(p => p.Status ?? "", p => p.Count));
+    }
+
+    // فقط شمارش کل و بحرانی هشدارهای مالی برای داشبورد، با همان قواعد
+    // GetFinanceAlertsAsync ولی بدون ساخت متن هشدار برای هر فاکتور/چک و
+    // بدون محاسبه‌ی دوباره‌ی مانده‌ی حساب‌های خزانه.
+    public static async Task<(int Total, int Critical)>
+        GetFinanceAlertCountsAsync(
+            HasebDbContext db, FinanceAlertSettings settings,
+            IReadOnlyList<TreasuryAccountBalance> balances,
+            int overdueCustomerInvoices, int overdueCustomerCritical,
+            int overdueSupplierInvoices, int overdueSupplierCritical,
+            CancellationToken ct = default)
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // شمارش فاکتورهای سررسیدگذشته از همان محاسبه‌ی سن طلب/بدهی
+        // داشبورد می‌آید (مانده‌ی مثبت و سررسید قبل از امروز؛ بحرانی
+        // یعنی بیش از ۳۰ روز) تا فاکتورها دوباره خوانده نشوند.
+        var total = overdueCustomerInvoices + overdueSupplierInvoices;
+        var critical = overdueCustomerCritical
+            + overdueSupplierCritical;
+
+        var chequeLimit = today.AddDays(
+            Math.Clamp(settings.ChequeDueSoonDays, 0, 365));
+        var chequeDueDates = await db.Cheques.AsNoTracking()
+            .Where(c => (c.Status == ChequeStatuses.Received
+                    || c.Status == ChequeStatuses.Deposited
+                    || c.Status == ChequeStatuses.Issued)
+                && c.DueDate <= chequeLimit)
+            .Select(c => c.DueDate)
+            .ToListAsync(ct);
+        foreach (var dueDate in chequeDueDates)
+        {
+            var daysToDue = dueDate.DayNumber - today.DayNumber;
+            total++;
+            if (daysToDue < 0 || daysToDue <= 1)
+                critical++;
+        }
+
+        foreach (var balance in balances.Where(b => b.Account.IsActive))
+        {
+            if (balance.Balance < 0)
+            {
+                total++;
+                critical++;
+            }
+            else if (balance.Balance
+                     < settings.LowTreasuryBalanceThreshold)
+                total++;
+        }
+        return (total, critical);
     }
 
     // هشدارهای مالی: فاکتور سررسیدگذشته‌ی مشتری/تأمین‌کننده (همان تعریف
@@ -330,7 +450,8 @@ public static class DashboardService
     // و نوع فقط یک هشدار ساخته می‌شود (ضدتکرار).
     public static async Task<FinanceAlertReport> GetFinanceAlertsAsync(
         HasebDbContext db, FinanceAlertSettings settings,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<TreasuryAccountBalance>? precomputedBalances = null)
     {
         var now = DateTime.UtcNow;
         var today = DateOnly.FromDateTime(now);
@@ -378,12 +499,19 @@ public static class DashboardService
         var chequeLimit = today.AddDays(
             Math.Clamp(settings.ChequeDueSoonDays, 0, 365));
         var cheques = await db.Cheques.AsNoTracking()
-            .Include(c => c.Customer).Include(c => c.Supplier)
             .Where(c => (c.Status == ChequeStatuses.Received
                     || c.Status == ChequeStatuses.Deposited
                     || c.Status == ChequeStatuses.Issued)
                 && c.DueDate <= chequeLimit)
-            .OrderBy(c => c.DueDate).ThenBy(c => c.Id).ToListAsync(ct);
+            .OrderBy(c => c.DueDate).ThenBy(c => c.Id)
+            .Select(c => new
+            {
+                c.Id, c.Direction, c.Status, c.ChequeNumber, c.BankName,
+                c.DueDate, c.Amount, c.CustomerId, c.SupplierId,
+                CustomerName = c.Customer != null ? c.Customer.Name : null,
+                SupplierName = c.Supplier != null ? c.Supplier.Name : null
+            })
+            .ToListAsync(ct);
         foreach (var cheque in cheques)
         {
             var daysToDue = cheque.DueDate.DayNumber - today.DayNumber;
@@ -396,7 +524,7 @@ public static class DashboardService
                 : daysToDue <= 3
                     ? AlertSeverities.Warning : AlertSeverities.Info;
             var party = cheque.Direction == ChequeDirections.Issued
-                ? cheque.Supplier?.Name : cheque.Customer?.Name;
+                ? cheque.SupplierName : cheque.CustomerName;
             alerts.Add(new FinanceAlert(type, FinanceAlertTypes.Label(type),
                 severity, AlertSeverities.Label(severity),
                 $"چک {ChequeDirections.Label(cheque.Direction)} {cheque.ChequeNumber} بانک {cheque.BankName}"
@@ -414,8 +542,9 @@ public static class DashboardService
                 BankName: cheque.BankName));
         }
 
-        foreach (var balance in (await FinanceService
-                     .AccountsWithBalancesAsync(db, ct))
+        foreach (var balance in (precomputedBalances
+                     ?? await FinanceService
+                         .AccountsWithBalancesAsync(db, ct))
                  .Where(b => b.Account.IsActive))
         {
             if (balance.Balance < 0)
