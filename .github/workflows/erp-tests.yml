@@ -1,22 +1,155 @@
+# حاسب — تست و ساخت خودکار (CI)
+#
+# این فایل فعلاً در docs/ci/ نگه داشته می‌شود، چون ابزار خودکار فعلی
+# اجازه‌ی نوشتن در .github/workflows را ندارد. برای فعال‌کردنش کافی است
+# همین محتوا را در مسیر .github/workflows/erp-tests.yml بسازید؛ راهنمای
+# گام‌به‌گام فارسی: docs/ci/README-fa.md
+#
+# چه چیزهایی بررسی می‌شود:
+#   ۱) تست‌های جاوااسکریپت ریشه‌ی مخزن (test/order-engine.test.js)
+#   ۲) ساخت بک‌اند .NET و اجرای تست‌های خودکار آن
+#   ۳) نصب و ساخت فرانت‌اند React
+#   ۴) معتبر بودن فایل‌های Docker Compose توسعه، تولید و لایه‌ی TLS
+#      و سالم بودن اسکریپت‌های shell (shellcheck)
+#   ۵) بالا آوردن کل سیستم با Docker و PostgreSQL واقعی و تست دود
+#      سرتاسری (ورود مدیر تا فاکتور و وصول و پشتیبان‌گیری)
 name: ERP Automated Tests
 
 on:
   push:
+    branches: [implementation-v0.1, 'fix/**', 'feature/**']
   pull_request:
+    branches: [implementation-v0.1]
   workflow_dispatch:
 
+# اگر چند push پشت سر هم آمد، اجرای قدیمی لغو می‌شود تا وقت هدر نرود.
+concurrency:
+  group: erp-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
-  test:
+  root-tests:
+    name: تست‌های ریشه (Node)
     runs-on: ubuntu-latest
-
     steps:
-      - name: Get source code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
-
-      - name: Run tests
+      # package.json ریشه: اسکریپت test یعنی node --test (پوشه‌ی test/)
+      - name: Run root tests
         run: npm test
+
+  backend:
+    name: بک‌اند (.NET)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build API
+        run: dotnet build haseb/backend/Haseb.Api/Haseb.Api.csproj --configuration Release
+      - name: Test API
+        run: dotnet test haseb/backend/Haseb.Api.Tests/Haseb.Api.Tests.csproj --configuration Release
+
+  frontend:
+    name: فرانت‌اند (React)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: haseb/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: haseb/frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      # اسکریپت build در package.json: tsc -b && vite build
+      - name: Build frontend
+        run: npm run build
+
+  compose-config:
+    name: اعتبارسنجی Docker Compose
+    runs-on: ubuntu-latest
+    # مقادیر ساختگی فقط برای اعتبارسنجی فایل‌ها هستند؛ هیچ راز واقعی‌ای نیست.
+    env:
+      POSTGRES_DB: haseb
+      POSTGRES_USER: haseb
+      POSTGRES_PASSWORD: ci-dummy-password-not-a-secret
+      HASEB_JWT_SIGNING_KEY: ci-dummy-signing-key-at-least-32-characters
+      HASEB_DOMAIN: haseb.example.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck scripts
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck haseb/scripts/backup.sh haseb/scripts/restore.sh haseb/scripts/smoke-test.sh
+      - name: Validate dev compose
+        working-directory: haseb
+        run: docker compose -f docker-compose.yml config --quiet
+      - name: Validate prod compose
+        working-directory: haseb
+        run: docker compose -f docker-compose.prod.yml config --quiet
+      - name: Validate prod + TLS compose
+        working-directory: haseb
+        run: docker compose -f docker-compose.prod.yml -f docker-compose.tls.yml config --quiet
+
+  docker-smoke:
+    name: تست دود سرتاسری (Docker)
+    runs-on: ubuntu-latest
+    # رمزهای ساختگی مخصوص CI؛ هیچ راز واقعی‌ای نیست و دیتابیس موقت است.
+    env:
+      POSTGRES_DB: haseb
+      POSTGRES_USER: haseb
+      POSTGRES_PASSWORD: ci-smoke-db-password
+      HASEB_JWT_SIGNING_KEY: ci-smoke-signing-key-at-least-32-characters
+      HASEB_ADMIN_USERNAME: admin
+      HASEB_ADMIN_PASSWORD: Ci-Smoke-Admin-123
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write CI env file
+        working-directory: haseb
+        run: |
+          cat > .env <<ENVEOF
+          POSTGRES_DB=$POSTGRES_DB
+          POSTGRES_USER=$POSTGRES_USER
+          POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+          HASEB_JWT_SIGNING_KEY=$HASEB_JWT_SIGNING_KEY
+          HASEB_ADMIN_USERNAME=$HASEB_ADMIN_USERNAME
+          HASEB_ADMIN_PASSWORD=$HASEB_ADMIN_PASSWORD
+          ENVEOF
+      - name: Start full stack
+        working-directory: haseb
+        run: docker compose up -d --build
+      - name: Wait for API health
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health/ready; then exit 0; fi
+            sleep 5
+          done
+          echo "API پس از ۵ دقیقه آماده نشد"
+          exit 1
+      - name: Run end-to-end smoke test
+        working-directory: haseb
+        env:
+          HASEB_SMOKE_NEW_PASSWORD: Ci-Smoke-Admin-456
+        run: bash scripts/smoke-test.sh
+      - name: Show logs on failure
+        if: failure()
+        working-directory: haseb
+        run: |
+          docker compose ps
+          docker compose logs --tail=100 api
+          docker compose logs --tail=50 db
+          docker compose logs --tail=50 web
+      - name: Stop stack
+        if: always()
+        working-directory: haseb
+        run: docker compose down -v
