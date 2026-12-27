@@ -166,6 +166,15 @@ public static class AuthSeed
         ("visual.manage", "تعریف قفسه و ظرفیت پلانوگرام", "انبارگردانی تصویری"),
         ("visual.count", "ثبت مشاهده و شمارش روزانه", "انبارگردانی تصویری"),
         ("visual.approve", "تأیید مغایرت و سند اصلاحی انبارگردانی", "انبارگردانی تصویری"),
+        // ورود دسته‌ای از CSV/Excel و انبارگردانی دوره‌ای؛ فقط به انتهای
+        // کاتالوگ اضافه شده‌اند. شمارش و تأیید انبارگردانی جدا هستند تا
+        // شمارنده و تأییدکننده‌ی مغایرت بتوانند دو نفر باشند.
+        ("import.products", "ورود دسته‌ای کالاها از فایل", "ورود دسته‌ای"),
+        ("import.customers", "ورود دسته‌ای مشتریان از فایل", "ورود دسته‌ای"),
+        ("stocktake.view", "مشاهده جلسه‌های انبارگردانی دوره‌ای", "انبارگردانی دوره‌ای"),
+        ("stocktake.create", "ساخت و لغو جلسه‌ی انبارگردانی دوره‌ای", "انبارگردانی دوره‌ای"),
+        ("stocktake.count", "ثبت شمارش انبارگردانی دوره‌ای", "انبارگردانی دوره‌ای"),
+        ("stocktake.approve", "تأیید انبارگردانی و سند اصلاحی موجودی", "انبارگردانی دوره‌ای"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -202,6 +211,8 @@ public static class AuthSeed
             "products.view", "inventory.view", "inventory.alerts.view",
             "customers.view", "customers.create", "customers.update",
             "customers.activate", "customers.balance.view",
+            // ورود دسته‌ای مشتری با مدیر فروش است، نه کارشناس.
+            "import.customers",
             "price-lists.view", "price-lists.manage",
             "orders.view", "orders.create", "orders.update", "orders.confirm",
             "orders.cancel", "orders.re-reserve", "orders.complete",
@@ -253,6 +264,10 @@ public static class AuthSeed
             // هم هست (عملیات موجودی)؛ بستن مالی سفر با مدیر توزیع است.
             "distribution.trips.close",
             "distribution.shortages.approve",
+            // ورود دسته‌ای کالا و انبارگردانی دوره‌ای با مدیر انبار است.
+            "import.products",
+            "stocktake.view", "stocktake.create",
+            "stocktake.count", "stocktake.approve",
         ],
         ["storekeeper"] =
         [
@@ -269,6 +284,8 @@ public static class AuthSeed
             "purchase-returns.view", "purchase-returns.create",
             "fleet.vehicles.view",
             "distribution.trips.view", "distribution.trips.load",
+            // انباردار می‌شمارد؛ تأیید مغایرت با مدیر انبار است.
+            "stocktake.view", "stocktake.count",
         ],
         ["distribution-manager"] =
         [
@@ -430,6 +447,9 @@ public static class AuthSeed
             "pos.view", "pos.sell", "pos.return", "pos.shift.manage",
             "pos.report.view",
             "visual.view", "visual.manage", "visual.count", "visual.approve",
+            "import.products",
+            "stocktake.view", "stocktake.create",
+            "stocktake.count", "stocktake.approve",
             "finance.reports.view", "finance.dashboard.view",
         ],
     };

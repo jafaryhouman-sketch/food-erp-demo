@@ -12,6 +12,7 @@ import ReportsPage from './ReportsPage'
 import DashboardPage, { FinanceAlertsPanel, type DashboardTarget } from './DashboardPage'
 import { PortalPage } from './PortalPage'
 import { RetailPage } from './RetailPage'
+import ReviewToolsPage from './ReviewToolsPage'
 import FleetPage from './FleetPage'
 import TripsPage, { DriverTripsPage } from './TripsPage'
 import { parseJalaliInput } from './jalali'
@@ -300,9 +301,32 @@ const emptyForm: ProductForm = {
 const money = (value: number) =>
   new Intl.NumberFormat('fa-IR').format(value || 0)
 
+type Page = 'products' | 'inventory' | 'customers' | 'orders' | 'finance'
+  | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'trips'
+  | 'my-trips' | 'admin' | 'portal' | 'retail' | 'review-tools'
+// مسیرنما هم‌نام با گروه و عنوان منوی اصلی است تا عنوان صفحه‌ها گم نشود.
+const breadcrumbs: Record<Page, [string, string]> = {
+  dashboard: ['مدیریت', 'داشبورد مدیریتی'],
+  portal: ['حساب مشتری', 'حساب من'],
+  retail: ['معاملات', 'صندوق و انبارگردانی تصویری'],
+  orders: ['معاملات', 'فروش و سفارش‌ها'],
+  products: ['لیست‌ها', 'کالاها و خدمات'],
+  inventory: ['لیست‌ها', 'انبار و موجودی'],
+  finance: ['مالی و وصول', 'فاکتورها و وصول'],
+  customers: ['مالی و وصول', 'مشتریان و قیمت‌ها'],
+  purchasing: ['مالی و وصول', 'خرید و تأمین‌کنندگان'],
+  treasury: ['مالی و وصول', 'خزانه‌داری، چک و اسناد مالی'],
+  reports: ['مالی و وصول', 'گزارش‌های مالی و عملیاتی'],
+  fleet: ['توزیع', 'ناوگان و مسیرهای توزیع'],
+  trips: ['توزیع', 'سفرهای توزیع'],
+  'my-trips': ['توزیع', 'سفرهای من'],
+  'review-tools': ['سیستم', 'ورود اطلاعات، انبارگردانی و چاپ برچسب'],
+  admin: ['سیستم', 'کاربران، نقش‌ها و ممیزی'],
+}
+
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
-  const [activePage, setActivePage] = useState<'products' | 'inventory' | 'customers' | 'orders' | 'finance' | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'trips' | 'my-trips' | 'admin' | 'portal' | 'retail'>('products')
+  const [activePage, setActivePage] = useState<Page>('products')
   // نشست کاربر (فاز C): null یعنی هنوز بررسی نشده یا وارد نشده است.
   const [authUser, setAuthUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -2202,13 +2226,14 @@ export default function App() {
           {can('customers.view') && <button className={`nav-item ${activePage === 'customers' ? 'selected' : ''}`} onClick={() => { setActivePage('customers'); setLoading(true); Promise.all([can('products.view') ? loadProducts() : Promise.resolve(), loadCustomers()]).catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) }}><span>♧</span> مشتریان و قیمت‌ها</button>}
           {canAny(['suppliers.view', 'purchase-orders.view', 'purchase-receipts.view', 'purchase-invoices.view', 'supplier-payments.view', 'purchase-returns.view']) && <button className={`nav-item ${activePage === 'purchasing' ? 'selected' : ''}`} onClick={() => setActivePage('purchasing')}><span>⇩</span> خرید و تأمین‌کنندگان</button>}
           {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری، چک و اسناد مالی</button>}
-          {can('finance.reports.view') && <button className={`nav-item ${activePage === 'reports' ? 'selected' : ''}`} onClick={() => setActivePage('reports')}><span>▤</span> گزارش‌های مالی</button>}
+          {can('finance.reports.view') && <button className={`nav-item ${activePage === 'reports' ? 'selected' : ''}`} onClick={() => setActivePage('reports')}><span>▤</span> گزارش‌های مالی و عملیاتی</button>}
           <div className="nav-group">توزیع</div>
           {canAny(['fleet.vehicles.view', 'fleet.drivers.view', 'fleet.routes.view']) && <button className={`nav-item ${activePage === 'fleet' ? 'selected' : ''}`} onClick={() => setActivePage('fleet')}><span>▣</span> ناوگان و مسیرهای توزیع</button>}
           {can('distribution.trips.view') && <button className={`nav-item ${activePage === 'trips' ? 'selected' : ''}`} onClick={() => setActivePage('trips')}><span>⇪</span> سفرهای توزیع</button>}
           {can('distribution.my-trips.view') && <button className={`nav-item ${activePage === 'my-trips' ? 'selected' : ''}`} onClick={() => setActivePage('my-trips')}><span>➤</span> سفرهای من</button>}
           <div className="nav-group">سیستم</div>
-          {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران و ممیزی</button>}
+          {canAny(['import.view', 'import.manage', 'stocktakes.view', 'stocktaking.view', 'products.view', 'inventory.view']) && <button className={`nav-item ${activePage === 'review-tools' ? 'selected' : ''}`} onClick={() => setActivePage('review-tools')}><span>⇪</span> ورود اطلاعات، انبارگردانی و چاپ برچسب</button>}
+          {canAny(['users.manage', 'roles.manage', 'audit.view']) && <button className={`nav-item ${activePage === 'admin' ? 'selected' : ''}`} onClick={() => setActivePage('admin')}><span>⚙</span> کاربران، نقش‌ها و ممیزی</button>}
         </nav>
 
         <div className="sidebar-bottom">
@@ -2223,18 +2248,18 @@ export default function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{activePage === 'admin' ? <>مدیریت سیستم <span>/</span> کاربران، نقش‌ها و ممیزی</> : activePage === 'finance' ? <>مدیریت فروش <span>/</span> فاکتورها و وصول</> : activePage === 'orders' ? <>مدیریت فروش <span>/</span> سفارش‌ها</> : activePage === 'customers' ? <>مدیریت مشتریان <span>/</span> مشتریان و لیست قیمت</> : activePage === 'inventory' ? <>مدیریت انبار <span>/</span> انبار و موجودی</> : activePage === 'purchasing' ? <>مدیریت خرید <span>/</span> خرید و تأمین‌کنندگان</> : activePage === 'treasury' ? <>مدیریت مالی <span>/</span> خزانه‌داری، چک و اسناد مالی</> : activePage === 'dashboard' ? <>مدیریت مالی <span>/</span> داشبورد مدیریتی</> : activePage === 'reports' ? <>مدیریت مالی <span>/</span> گزارش‌های مالی و عملیاتی</> : activePage === 'fleet' ? <>مدیریت توزیع <span>/</span> ناوگان و مسیرهای توزیع</> : activePage === 'trips' ? <>مدیریت توزیع <span>/</span> سفرهای توزیع</> : activePage === 'my-trips' ? <>توزیع <span>/</span> سفرهای من</> : activePage === 'retail' ? <>خرده‌فروشی <span>/</span> صندوق و انبارگردانی تصویری</> : activePage === 'portal' ? <>حساب مشتری <span>/</span> حساب من</> : <>مدیریت کالاها <span>/</span> فهرست کالاها</>}</div>
+          <div className="breadcrumb">{breadcrumbs[activePage][0]} <span>/</span> {breadcrumbs[activePage][1]}</div>
           <div className="topbar-left">
             <span className="today-label">سامانه پخش مواد غذایی</span>
             <div className="notification">♧</div>
           </div>
         </header>
 
-        {activePage === 'retail' ? <RetailPage /> : activePage === 'portal' ? <PortalPage /> : activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'review-tools' ? <ReviewToolsPage /> : activePage === 'retail' ? <RetailPage /> : activePage === 'portal' ? <PortalPage /> : activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">مدیریت موجودیت‌ها</div>
-              <h1>کالاها و محصولات</h1>
+              <div className="eyebrow">لیست‌ها</div>
+              <h1>کالاها و خدمات</h1>
               <p>اطلاعات کالاها، قیمت‌ها و وضعیت فعال بودن محصولات را مدیریت کنید.</p>
             </div>
             {can('products.create') && <button className="primary-button" onClick={openCreate}>
@@ -2337,8 +2362,8 @@ export default function App() {
         </section> : activePage === 'orders' ? <section className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">چرخه‌ی مشتری و سفارش</div>
-              <h1>سفارش‌های فروش</h1>
+              <div className="eyebrow">معاملات</div>
+              <h1>فروش و سفارش‌ها</h1>
               <p>پیش‌نویس با عکس‌برداری قیمت، تأیید با کنترل سقف اعتبار و تخفیف (سقف بدون تأیید مدیر {money(salesMaxDiscount)}٪) و رزرو FEFO موجودی. نرخ مالیات {money(salesTaxRate)}٪ در سفارش عکس‌برداری می‌شود.</p>
             </div>
             {can('orders.create') && <button className="primary-button" onClick={openCreateOrder}>
@@ -2618,7 +2643,7 @@ export default function App() {
         </section> : activePage === 'finance' ? <section className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">چرخه‌ی مشتری و سفارش</div>
+              <div className="eyebrow">مالی و وصول</div>
               <h1>فاکتورها و وصول</h1>
               <p>فاکتور فقط از تحویل صادر می‌شود و حذف نمی‌شود؛ دریافت می‌تواند جزئی و میان چند فاکتور تخصیص یابد و اضافه‌پرداخت پیش‌دریافت مشتری می‌ماند. مرجوعی پس از تأیید بررسی بستانکاری می‌شود.</p>
             </div>
@@ -2711,7 +2736,7 @@ export default function App() {
           </section>
 
           {selectedInvoice && (
-            <section className="table-card">
+            <section className="table-card print-area">
               <div className="table-heading">
                 <div>
                   <h2>جزئیات فاکتور {selectedInvoice.invoiceNumber}</h2>
@@ -2720,6 +2745,7 @@ export default function App() {
                     صدور {new Date(selectedInvoice.issuedAt).toLocaleDateString('fa-IR')}، موعد {new Date(selectedInvoice.dueDate).toLocaleDateString('fa-IR')} — {selectedInvoice.statusLabel}
                   </span>
                 </div>
+                <button className="secondary-button no-print" onClick={() => window.print()}>چاپ فاکتور</button>
               </div>
               <div className="table-wrap">
                 <table>
@@ -3006,8 +3032,8 @@ export default function App() {
         </section> : activePage === 'customers' ? <section className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">چرخه‌ی مشتری و سفارش</div>
-              <h1>مشتریان و لیست قیمت</h1>
+              <div className="eyebrow">مالی و وصول</div>
+              <h1>مشتریان و قیمت‌ها</h1>
               <p>مشتری، سقف اعتبار، مهلت پرداخت و قیمت توافقی هر مشتری را مدیریت کنید. قیمت فروش از لیست مشتری، بعد لیست پیش‌فرض و در پایان قیمت پایه‌ی کالا می‌آید.</p>
             </div>
             {can('customers.create') && <button className="primary-button" onClick={openCreateCustomer}>
@@ -3215,7 +3241,7 @@ export default function App() {
             </div>
           </section>
         </section> : <section className="page-content">
-        <div className="page-heading"><div><div className="eyebrow">مدیریت انبار</div><h1>انبار و موجودی</h1><p>موجودی لحظه‌ای، هشدار کمبود و ثبت ورود یا خروج کالا.</p></div></div>
+        <div className="page-heading"><div><div className="eyebrow">لیست‌ها</div><h1>انبار و موجودی</h1><p>موجودی لحظه‌ای، هشدار کمبود و ثبت ورود یا خروج کالا.</p></div></div>
         {error && <div className="alert">{error}</div>}
         <section className="stats-grid">
           <article className="stat-card"><div className="stat-icon violet">▣</div><div><span>اقلام انبار</span><strong>{money(inventory.length)}</strong></div></article>

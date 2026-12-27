@@ -2,11 +2,14 @@
 """داده‌ی نمایشی/تستی حاسب — فقط برای محیط تست و نمایش، هرگز تولید.
 
 این اسکریپت از راه API عمومی و با حساب مدیر سیستم داده‌ی نمونه می‌سازد:
-انبارها، ۲۴ کالا با بچ و تاریخ انقضا (رسید ورود)، ۱۲ مشتری، ۲ تأمین‌کننده،
-مسیر توزیع، خودرو و راننده، و کاربران نمونه‌ی هر نقش (مدیر فروش، ویزیتور،
-انباردار، راننده و مشتری درگاه). همه‌ی ساخت‌ها با کد/نام کاربری و کلید
+انبارها، ۴۰ کالا با بارکد و بچ و تاریخ انقضا (نزدیک، دور و منقضی در
+قرنطینه)، ۱۸ مشتری، ۶ تأمین‌کننده، لیست قیمت، سفارش در وضعیت‌های مختلف،
+سفارش خرید، مسیر و سفر توزیع، خودرو و راننده، فاکتور و چک دریافتی/پرداختی،
+شیفت و فروش صندوق، قفسه‌های پلانوگرام و یک مشاهده‌ی تصویری، و کاربران
+نمونه‌ی نقش‌ها (مدیر فروش، ویزیتور، انباردار، راننده، صندوق‌دار، مالی،
+خرید، توزیع و مشتری درگاه). همه‌ی ساخت‌ها با کد/نام کاربری و کلید
 Idempotency ضدتکرارند؛ اجرای دوباره داده‌ی تکراری نمی‌سازد و رمز کاربران
-موجود را عوض نمی‌کند.
+موجود را عوض نمی‌کند. شیفت صندوق عمداً باز می‌ماند تا بستن روز تست شود.
 
 امنیت:
 - بدون تأیید صریح اجرا نمی‌شود: HASEB_DEMO_SEED=1 یا --confirm-demo.
@@ -42,12 +45,17 @@ import urllib.request
 WAREHOUSES = [
     ("DEMO-MAIN", "انبار اصلی نمونه", "Main"),
     ("DEMO-COLD", "سردخانه نمونه", "Main"),
+    ("DEMO-BRANCH", "انبار شعبه نمونه", "Main"),
     ("DEMO-QUAR", "قرنطینه نمونه", "Quarantine"),
 ]
 
 SUPPLIERS = [
     ("DEMO-SUP-1", "پخش مواد غذایی نمونه", "تهران", 30),
     ("DEMO-SUP-2", "تأمین‌کننده لبنیات نمونه", "کرج", 15),
+    ("DEMO-SUP-3", "کارخانه کنسرو نمونه", "قزوین", 45),
+    ("DEMO-SUP-4", "پخش نوشیدنی نمونه", "تهران", 20),
+    ("DEMO-SUP-5", "تأمین‌کننده خشکبار نمونه", "مشهد", 60),
+    ("DEMO-SUP-6", "پخش پروتئین منجمد نمونه", "تهران", 10),
 ]
 
 # (کد، نام، دسته، واحد، قیمت تومان، عمر مفید روز، نیازمند سردخانه)
@@ -76,7 +84,33 @@ PRODUCTS = [
     ("DEMO-P22", "آرد گندم ۱ کیلوگرم", "غلات", "بسته", 41000, 365, False),
     ("DEMO-P23", "تخم‌مرغ ۳۰ عددی", "پروتئین", "شانه", 215000, 30, True),
     ("DEMO-P24", "مرغ منجمد ۱٫۸ کیلوگرم", "پروتئین", "عدد", 342000, 180, True),
+    ("DEMO-P25", "سس کچاپ ۵۰۰ گرم", "چاشنی", "عدد", 66000, 365, False),
+    ("DEMO-P26", "خیارشور ۶۸۰ گرم", "کنسرو", "عدد", 72000, 540, False),
+    ("DEMO-P27", "کنسرو لوبیا چیتی ۴۲۰ گرم", "کنسرو", "عدد", 68000, 730, False),
+    ("DEMO-P28", "آبمیوه پرتقال ۱ لیتر", "نوشیدنی", "عدد", 59000, 180, False),
+    ("DEMO-P29", "قهوه فوری ۱۰۰ گرم", "نوشیدنی", "عدد", 238000, 730, False),
+    ("DEMO-P30", "عسل طبیعی ۵۰۰ گرم", "صبحانه", "عدد", 390000, 1095, False),
+    ("DEMO-P31", "مربای آلبالو ۳۰۰ گرم", "صبحانه", "عدد", 84000, 540, False),
+    ("DEMO-P32", "پنیر پیتزا رنده‌شده ۵۰۰ گرم", "لبنیات", "بسته", 196000, 120, True),
+    ("DEMO-P33", "بستنی وانیلی ۱ لیتر", "لبنیات", "عدد", 118000, 180, True),
+    ("DEMO-P34", "سبزی مخلوط منجمد ۴۰۰ گرم", "منجمد", "بسته", 64000, 365, True),
+    ("DEMO-P35", "ماهی قزل‌آلا منجمد ۱ کیلوگرم", "پروتئین", "بسته", 485000, 270, True),
+    ("DEMO-P36", "پسته اکبری ۵۰۰ گرم", "خشکبار", "بسته", 720000, 365, False),
+    ("DEMO-P37", "ادویه کاری ۱۰۰ گرم", "چاشنی", "بسته", 54000, 730, False),
+    ("DEMO-P38", "نمک تصفیه‌شده ۵۰۰ گرم", "چاشنی", "بسته", 18000, 1095, False),
+    ("DEMO-P39", "دستمال کاغذی ۱۰۰ برگ", "بهداشتی", "بسته", 46000, 1095, False),
+    ("DEMO-P40", "مایع ظرفشویی ۱ لیتر", "شوینده", "عدد", 88000, 730, False),
 ]
+
+# تبدیل واحد خرید/فروش برای چند کالا: کد کالا ← (نام واحد، ضریب به واحد پایه)
+UNIT_CONVERSIONS = {
+    "DEMO-P01": ("کارتن", 12),
+    "DEMO-P05": ("کارتن", 12),
+    "DEMO-P07": ("کارتن", 24),
+    "DEMO-P13": ("باکس", 6),
+    "DEMO-P14": ("پالت", 60),
+    "DEMO-P15": ("کارتن", 24),
+}
 
 # (کد، نام، نوع، شهر، سقف اعتبار تومان، مهلت پرداخت روز)
 CUSTOMERS = [
@@ -92,10 +126,22 @@ CUSTOMERS = [
     ("DEMO-C10", "سوپرمارکت نمونه ورامین", "Retail", "ورامین", 150_000_000, 15),
     ("DEMO-C11", "فروشگاه نمونه شهریار", "Retail", "شهریار", 220_000_000, 30),
     ("DEMO-C12", "مشتری نقدی نمونه", "Other", "تهران", 0, 0),
+    ("DEMO-C13", "رستوران نمونه ونک", "Other", "تهران", 400_000_000, 15),
+    ("DEMO-C14", "کترینگ نمونه صنعتی", "Wholesale", "شهر قدس", 1_200_000_000, 30),
+    ("DEMO-C15", "سوپرمارکت نمونه سعادت‌آباد", "Retail", "تهران", 350_000_000, 20),
+    ("DEMO-C16", "پخش نمونه البرز", "Distributor", "کرج", 2_500_000_000, 45),
+    ("DEMO-C17", "فروشگاه نمونه دماوند", "Retail", "دماوند", 120_000_000, 10),
+    ("DEMO-C18", "مشتری غیرفعال نمونه", "Retail", "تهران", 100_000_000, 30),
 ]
+# مشتری غیرفعال برای تست اینکه سفارش تازه نمی‌گیرد.
+INACTIVE_CUSTOMERS = {"DEMO-C18"}
 
-ROUTE = ("DEMO-R1", "مسیر نمونه تهران مرکزی", "تهران", "مرکز")
+ROUTES = [
+    ("DEMO-R1", "مسیر نمونه تهران مرکزی", "تهران", "مرکز"),
+    ("DEMO-R2", "مسیر نمونه غرب و کرج", "کرج", "غرب"),
+]
 VEHICLE_PLATE = "DEMO-101"
+VEHICLE2_PLATE = "DEMO-102"
 DRIVER_NAME = "راننده نمونه"
 DRIVER_PHONE = "09120000101"
 
@@ -105,9 +151,46 @@ STAFF_USERS = [
     ("demo.visitor", "ویزیتور نمونه", "sales-rep"),
     ("demo.storekeeper", "انباردار نمونه", "storekeeper"),
     ("demo.driver", "راننده نمونه", "driver"),
+    ("demo.cashier", "صندوق‌دار نمونه", "pos-cashier"),
+    ("demo.finance", "مدیر مالی نمونه", "finance-manager"),
+    ("demo.purchasing", "مدیر خرید نمونه", "purchasing-manager"),
+    ("demo.distribution", "مدیر توزیع نمونه", "distribution-manager"),
 ]
 PORTAL_USERNAME = "demo.customer"
 PORTAL_CUSTOMER_CODE = "DEMO-C01"
+
+# قفسه‌های پلانوگرام در انبار پیش‌فرض سامانه (MAIN) چون صفحه‌ی صندوق و
+# انبارگردانی تصویری همان انبار را نشان می‌دهد.
+# (کد قفسه، محل، نوع محل، کد کالا، ظرفیت، آستانه‌ی کمبود، موجودی خرده‌فروشی)
+SHELF_SLOTS = [
+    ("DEMO-S01", "قفسه نوشیدنی طبقه ۱", "Shelf", "DEMO-P13", 60, 12, 90),
+    ("DEMO-S02", "قفسه کنسرو طبقه ۲", "Shelf", "DEMO-P05", 48, 10, 40),
+    ("DEMO-S03", "قفسه تنقلات طبقه ۱", "Shelf", "DEMO-P15", 40, 10, 6),
+    ("DEMO-S04", "یخچال لبنیات طبقه ۱", "Fridge", "DEMO-P08", 48, 12, 36),
+    ("DEMO-S05", "یخچال لبنیات طبقه ۲", "Fridge", "DEMO-P09", 36, 9, 30),
+    ("DEMO-S06", "استند کنار صندوق", "Stand", "DEMO-P16", 30, 6, 24),
+    ("DEMO-S07", "قفسه روغن طبقه ۱", "Shelf", "DEMO-P01", 36, 8, 30),
+    ("DEMO-S08", "قفسه چای و قهوه", "Shelf", "DEMO-P04", 24, 6, 18),
+]
+
+# سفارش‌های نمونه: (کلید ضدتکرار، کد مشتری، وضعیت هدف، [(کد کالا، تعداد)])
+# کالاها از انبار اصلی نمونه و غیرسردخانه‌ای‌اند تا رزرو/بارگیری ممکن باشد.
+DEMO_ORDERS = [
+    ("demo-order-1", "DEMO-C01", "Draft",
+     [("DEMO-P01", 12), ("DEMO-P06", 20)]),
+    ("demo-order-2", "DEMO-C02", "Reserved",
+     [("DEMO-P13", 30), ("DEMO-P05", 24), ("DEMO-P15", 20)]),
+    ("demo-order-3", "DEMO-C03", "Reserved",
+     [("DEMO-P02", 5), ("DEMO-P04", 10)]),
+    ("demo-order-4", "DEMO-C01", "Delivered",
+     [("DEMO-P01", 10), ("DEMO-P13", 12), ("DEMO-P07", 12)]),
+    ("demo-order-5", "DEMO-C04", "Cancelled",
+     [("DEMO-P03", 15)]),
+    ("demo-order-6", "DEMO-C05", "PartiallyDelivered",
+     [("DEMO-P06", 20), ("DEMO-P20", 10)]),
+    ("demo-order-7", "DEMO-C13", "Loaded",
+     [("DEMO-P25", 12), ("DEMO-P27", 12)]),
+]
 
 
 # ---------------------------------------------------------------- کلاینت API
@@ -121,10 +204,12 @@ class Api:
         self.base = base_url.rstrip("/")
         self.token = None
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, extra_headers=None):
         url = self.base + path
         data = None
         headers = {"Accept": "application/json"}
+        if extra_headers:
+            headers.update(extra_headers)
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -146,8 +231,8 @@ class Api:
         except urllib.error.URLError as error:
             raise ApiError(f"اتصال به API برقرار نشد ({url}): {error}") from error
 
-    def ok(self, method, path, body=None, what=""):
-        status, payload = self.call(method, path, body)
+    def ok(self, method, path, body=None, what="", extra_headers=None):
+        status, payload = self.call(method, path, body, extra_headers)
         if status >= 400:
             message = ""
             if isinstance(payload, dict):
@@ -186,6 +271,14 @@ def ensure(api, list_path, key, value, create_path, body, what):
             return existing, False
     message = payload.get("error", "") if isinstance(payload, dict) else ""
     raise ApiError(f"ساخت {what} ناموفق بود (HTTP {status}): {message}")
+
+
+def demo_barcode(index):
+    """بارکد EAN-13 معتبر و ثابت برای کالای نمونه (پیشوند 626 ایران)."""
+    base = f"626{index + 1:09d}"  # ۱۲ رقم؛ رقم سیزدهم رقم کنترل است
+    total = sum(int(digit) * (1 if position % 2 == 0 else 3)
+                for position, digit in enumerate(base))
+    return base + str((10 - total % 10) % 10)
 
 
 def generate_password():
@@ -279,19 +372,76 @@ def main():
         suppliers[code] = supplier
         note(f"تأمین‌کننده {code}", is_new)
 
-    # کالاها
+    # کالاها (با بارکد؛ کالای موجودِ بدون بارکد فقط بارکد می‌گیرد و
+    # بقیه‌ی فیلدهایش دست نمی‌خورد)
     products = {}
-    for code, name, category, unit, price, shelf_life, refrigerated in PRODUCTS:
+    for index, (code, name, category, unit, price, shelf_life,
+                refrigerated) in enumerate(PRODUCTS):
+        barcode = demo_barcode(index)
+        conversion = UNIT_CONVERSIONS.get(code)
+        conversions = ([{"unitName": conversion[0],
+                         "factorToBase": conversion[1],
+                         "isDefaultForPurchase": True,
+                         "isDefaultForSale": False}]
+                       if conversion else [])
         product, is_new = ensure(
             api, "/api/v1/products", "code", code, "/api/v1/products",
-            {"code": code, "name": name, "category": category, "unit": unit,
+            {"code": code, "name": name, "barcode": barcode,
+             "category": category, "unit": unit,
              "price": price, "isActive": True, "trackBatch": True,
              "trackExpiry": True, "shelfLifeDays": shelf_life,
              "requiresRefrigeration": refrigerated,
-             "weightKgPerUnit": 1},
+             "weightKgPerUnit": 1, "unitConversions": conversions},
             f"کالا {code}")
+        if not is_new and not product.get("barcode"):
+            product = api.ok("PUT", f"/api/v1/products/{product['id']}", {
+                "code": product["code"], "name": product["name"],
+                "barcode": barcode, "category": product.get("category") or "",
+                "unit": product.get("unit") or unit,
+                "price": product.get("price", price),
+                "isActive": product.get("isActive", True),
+                "trackBatch": product.get("trackBatch", True),
+                "trackExpiry": product.get("trackExpiry", True),
+                "shelfLifeDays": product.get("shelfLifeDays"),
+                "taxRatePercent": product.get("taxRatePercent"),
+                "weightKgPerUnit": product.get("weightKgPerUnit"),
+                "volumeM3PerUnit": product.get("volumeM3PerUnit"),
+                "requiresRefrigeration":
+                    product.get("requiresRefrigeration", refrigerated),
+                "unitConversions": [
+                    {"unitName": c["unitName"],
+                     "factorToBase": c["factorToBase"],
+                     "isDefaultForPurchase": c.get("isDefaultForPurchase", False),
+                     "isDefaultForSale": c.get("isDefaultForSale", False)}
+                    for c in product.get("unitConversions") or []],
+            }, what=f"بارکد کالای {code}")
+            note(f"بارکد کالا {code}", True)
         products[code] = product
         note(f"کالا {code}", is_new)
+
+    # لیست قیمت عمده‌ی نمونه و ردیف‌هایش (قیمت کمتر از قیمت پایه)
+    price_list, is_new = ensure(
+        api, "/api/v1/price-lists", "code", "DEMO-WHOLESALE",
+        "/api/v1/price-lists",
+        {"code": "DEMO-WHOLESALE", "name": "لیست قیمت عمده نمونه",
+         "description": "قیمت توافقی مشتریان عمده‌ی نمونه",
+         "isActive": True, "isDefault": False,
+         "idempotencyKey": "demo-seed-price-list"},
+        "لیست قیمت نمونه")
+    note("لیست قیمت DEMO-WHOLESALE", is_new)
+    existing_items = items_of(api.ok(
+        "GET", f"/api/v1/price-lists/{price_list['id']}/items",
+        what="ردیف‌های لیست قیمت"))
+    priced_product_ids = {item.get("productId") for item in existing_items}
+    for code, _name, _cat, _unit, price, _life, _cold in PRODUCTS[:12]:
+        if products[code]["id"] in priced_product_ids:
+            continue
+        api.ok("POST", f"/api/v1/price-lists/{price_list['id']}/items",
+               {"productId": products[code]["id"],
+                "unitPrice": round(price * 0.92),
+                "effectiveFrom": None, "effectiveTo": None},
+               what=f"ردیف قیمت {code}")
+        note(f"ردیف قیمت {code}", True)
 
     # رسید ورود با بچ و انقضا؛ کلید Idempotency ثابت یعنی اجرای دوباره
     # موجودی را دو برابر نمی‌کند. بچ نزدیک انقضا برای دیدن هشدار FEFO است.
@@ -320,6 +470,60 @@ def main():
             }, what=f"رسید {code} بچ {suffix}")
             receipt_count += 1
 
+    # بچ‌های خاص برای هشدارها: منقضی در قرنطینه (با دلیل) و نزدیک انقضای
+    # خیلی نزدیک در سردخانه.
+    special_receipts = [
+        ("DEMO-P08", "DEMO-QUAR", 18, "DEMO-EXPIRED-1", -5,
+         "شیر منقضی نمونه؛ در انتظار تعیین تکلیف قرنطینه"),
+        ("DEMO-P15", "DEMO-QUAR", 25, "DEMO-EXPIRED-2", -12,
+         "بیسکویت منقضی نمونه؛ در انتظار سند حذف"),
+        ("DEMO-P09", "DEMO-COLD", 40, "DEMO-NEAR-EXPIRY", 3,
+         "ماست نزدیک انقضای نمونه برای هشدار FEFO"),
+    ]
+    price_of = {code: price for code, _n, _c, _u, price, _l, _r in PRODUCTS}
+    for code, warehouse_code, quantity, batch_code, expiry_days, reason in \
+            special_receipts:
+        api.ok("POST", "/api/v1/inventory/receipts", {
+            "productId": products[code]["id"],
+            "warehouseId": warehouses[warehouse_code]["id"],
+            "quantity": quantity, "batchCode": batch_code,
+            "productionDate": (today - datetime.timedelta(days=30)).isoformat(),
+            "expiryDate": (today + datetime.timedelta(days=expiry_days)).isoformat(),
+            "unitCost": round(price_of[code] * 0.72),
+            "supplierId": suppliers["DEMO-SUP-2"]["id"],
+            "description": reason,
+            "idempotencyKey": f"demo-seed-{batch_code.lower()}",
+        }, what=f"رسید خاص {batch_code}")
+        receipt_count += 1
+
+    # موجودی خرده‌فروشی در انبار پیش‌فرض سامانه (MAIN)؛ صفحه‌ی صندوق و
+    # انبارگردانی تصویری همان انبار را می‌بیند، نه انبار نمونه‌ی پخش.
+    api.ok("GET", "/api/v1/pos/products", what="انبار پیش‌فرض صندوق")
+    all_warehouses = items_of(api.ok("GET", "/api/v1/warehouses",
+                                     what="فهرست انبارها"))
+    retail_warehouse = find_by(all_warehouses, "code", "MAIN") \
+        or warehouses["DEMO-MAIN"]
+    for slot_code, _loc, _kind, product_code, _cap, _low, quantity in \
+            SHELF_SLOTS:
+        api.ok("POST", "/api/v1/inventory/receipts", {
+            "productId": products[product_code]["id"],
+            "warehouseId": retail_warehouse["id"],
+            "quantity": quantity,
+            "batchCode": f"DEMO-RETAIL-{slot_code}",
+            "productionDate": (today - datetime.timedelta(days=5)).isoformat(),
+            "expiryDate": (today + datetime.timedelta(days=45)).isoformat(),
+            "unitCost": round(price_of[product_code] * 0.72),
+            "supplierId": suppliers["DEMO-SUP-1"]["id"],
+            "description": "موجودی قفسه‌ی نمونه برای صندوق و انبارگردانی تصویری",
+            "idempotencyKey": f"demo-seed-retail-{slot_code.lower()}",
+        }, what=f"موجودی قفسه {slot_code}")
+        receipt_count += 1
+    # حداقل موجودی چند کالا تا هشدار کمبود در نمای موجودی دیده شود.
+    for code, minimum in [("DEMO-P15", 20), ("DEMO-P16", 30),
+                          ("DEMO-P13", 50)]:
+        api.ok("PUT", f"/api/v1/inventory/{products[code]['id']}/minimum",
+               {"minimumQuantity": minimum}, what=f"حداقل موجودی {code}")
+
     # مشتری‌ها
     customers = {}
     for index, (code, name, kind, city, credit, terms) in enumerate(CUSTOMERS):
@@ -331,23 +535,32 @@ def main():
              "phone": f"091200001{index + 1:02d}",
              "address": "نشانی نمونه",
              "creditLimit": credit, "paymentTermsDays": terms,
-             "isActive": True, "idempotencyKey": f"demo-seed-{code.lower()}"},
+             "priceListId": price_list["id"]
+             if kind in ("Wholesale", "Distributor") else None,
+             "isActive": code not in INACTIVE_CUSTOMERS,
+             "idempotencyKey": f"demo-seed-{code.lower()}"},
             f"مشتری {code}")
         customers[code] = customer
         note(f"مشتری {code}", is_new)
 
-    # مسیر توزیع و انتساب شش مشتری اول
-    route, is_new = ensure(
-        api, "/api/v1/fleet/routes?search=DEMO", "code", ROUTE[0],
-        "/api/v1/fleet/routes",
-        {"code": ROUTE[0], "name": ROUTE[1], "city": ROUTE[2],
-         "area": ROUTE[3], "isActive": True,
-         "idempotencyKey": "demo-seed-route"},
-        "مسیر توزیع")
-    note(f"مسیر {ROUTE[0]}", is_new)
-    api.ok("PUT", f"/api/v1/fleet/routes/{route['id']}/customers",
-           {"customerIds": [customers[c[0]]["id"] for c in CUSTOMERS[:6]]},
-           what="انتساب مشتری به مسیر")
+    # مسیرهای توزیع و انتساب مشتری‌ها (شش مشتری اول مسیر یک، بعدی‌ها مسیر دو)
+    routes = {}
+    for route_index, (route_code, route_name, route_city, route_area) in \
+            enumerate(ROUTES):
+        route, is_new = ensure(
+            api, "/api/v1/fleet/routes?search=DEMO", "code", route_code,
+            "/api/v1/fleet/routes",
+            {"code": route_code, "name": route_name, "city": route_city,
+             "area": route_area, "isActive": True,
+             "idempotencyKey": f"demo-seed-route-{route_index + 1}"},
+            "مسیر توزیع")
+        routes[route_code] = route
+        note(f"مسیر {route_code}", is_new)
+        members = CUSTOMERS[:6] if route_index == 0 else CUSTOMERS[6:12]
+        api.ok("PUT", f"/api/v1/fleet/routes/{route['id']}/customers",
+               {"customerIds": [customers[c[0]]["id"] for c in members]},
+               what="انتساب مشتری به مسیر")
+    route = routes["DEMO-R1"]
 
     # کاربران نمونه‌ی هر نقش
     new_passwords = {}
@@ -384,6 +597,16 @@ def main():
          "notes": "خودروی نمونه", "idempotencyKey": "demo-seed-vehicle"},
         "خودرو")
     note(f"خودرو {VEHICLE_PLATE}", is_new)
+    vehicle2, is_new = ensure(
+        api, "/api/v1/fleet/vehicles", "plateNumber", VEHICLE2_PLATE,
+        "/api/v1/fleet/vehicles",
+        {"plateNumber": VEHICLE2_PLATE, "type": "Van",
+         "capacityWeightKg": 2500, "capacityVolumeM3": 10,
+         "isRefrigerated": False, "status": "Active",
+         "notes": "خودروی دوم نمونه (بدون یخچال)",
+         "idempotencyKey": "demo-seed-vehicle-2"},
+        "خودروی دوم")
+    note(f"خودرو {VEHICLE2_PLATE}", is_new)
 
     driver, is_new = ensure(
         api, "/api/v1/fleet/drivers?search=" + urllib.parse.quote(DRIVER_PHONE),
@@ -404,6 +627,298 @@ def main():
             "notes": "راننده نمونه",
         }, what="اتصال راننده به حساب کاربری")
 
+    # ---- سفارش‌های فروش در وضعیت‌های مختلف ----
+    orders = {}
+    for order_key, customer_code, target, order_lines in DEMO_ORDERS:
+        order = api.ok("POST", "/api/v1/orders", {
+            "customerId": customers[customer_code]["id"],
+            "warehouseId": warehouses["DEMO-MAIN"]["id"],
+            "lines": [{"productId": products[code]["id"],
+                       "quantity": quantity, "unit": None,
+                       "unitPrice": None, "discountPercent": 0}
+                      for code, quantity in order_lines],
+            "orderDiscountPercent": 0, "orderDiscountAmount": 0,
+            "notes": f"سفارش نمونه {order_key} (وضعیت هدف: {target})",
+        }, what=f"سفارش {order_key}",
+            extra_headers={"Idempotency-Key": order_key})
+        status = order.get("status")
+        if target == "Cancelled" and status in ("Draft", "Confirmed",
+                                                 "Reserved"):
+            order = api.ok("POST", f"/api/v1/orders/{order['id']}/cancel",
+                           {"reason": "لغو نمونه برای بازبینی"},
+                           what=f"لغو سفارش {order_key}",
+                           extra_headers={
+                               "Idempotency-Key": f"{order_key}-cancel"})
+            status = order.get("status")
+        if target != "Draft" and status == "Draft":
+            order = api.ok("POST", f"/api/v1/orders/{order['id']}/confirm",
+                           {}, what=f"تأیید سفارش {order_key}",
+                           extra_headers={
+                               "Idempotency-Key": f"{order_key}-confirm"})
+            status = order.get("status")
+        if target in ("Loaded", "Delivered", "PartiallyDelivered") \
+                and status == "Reserved":
+            load_lines = [{"orderLineId": line["id"],
+                           "quantity": line["baseQuantity"]}
+                          for line in order.get("lines", [])]
+            result = api.ok("POST", f"/api/v1/orders/{order['id']}/load",
+                            {"lines": load_lines},
+                            what=f"بارگیری سفارش {order_key}",
+                            extra_headers={
+                                "Idempotency-Key": f"{order_key}-load"})
+            order = result.get("order", result)
+            status = order.get("status")
+        if target in ("Delivered", "PartiallyDelivered") \
+                and status in ("Loaded", "PartiallyDelivered"):
+            deliver_lines = []
+            for position, line in enumerate(order.get("lines", [])):
+                remaining = line.get("loadedUndeliveredQuantity")
+                if remaining is None:
+                    remaining = line["baseQuantity"]
+                if remaining <= 0:
+                    continue
+                quantity = remaining
+                if target == "PartiallyDelivered" and position == 0:
+                    quantity = max(1, remaining // 2)
+                deliver_lines.append({"orderLineId": line["id"],
+                                      "quantity": quantity})
+            if deliver_lines:
+                result = api.ok(
+                    "POST", f"/api/v1/orders/{order['id']}/deliver",
+                    {"lines": deliver_lines,
+                     "receiverName": "تحویل‌گیرنده نمونه"},
+                    what=f"تحویل سفارش {order_key}",
+                    extra_headers={
+                        "Idempotency-Key": f"{order_key}-deliver"})
+                order = result.get("order", result)
+                status = order.get("status")
+        orders[order_key] = order
+        note(f"سفارش {order.get('orderNumber', order_key)} ({status})", False)
+
+    # ---- سفارش خرید نمونه (پیش‌نویس و تأییدشده) ----
+    purchase_orders = []
+    for po_key, supplier_code, target, po_lines in [
+            ("demo-po-1", "DEMO-SUP-1", "Draft",
+             [("DEMO-P01", 120), ("DEMO-P06", 200)]),
+            ("demo-po-2", "DEMO-SUP-3", "Confirmed",
+             [("DEMO-P05", 240), ("DEMO-P27", 120)])]:
+        purchase_order = api.ok("POST", "/api/v1/purchase-orders", {
+            "supplierId": suppliers[supplier_code]["id"],
+            "warehouseId": warehouses["DEMO-MAIN"]["id"],
+            "expectedDeliveryDate":
+                (today + datetime.timedelta(days=7)).isoformat(),
+            "orderDiscountPercent": 0, "orderDiscountAmount": 0,
+            "notes": f"سفارش خرید نمونه {po_key}",
+            "lines": [{"productId": products[code]["id"],
+                       "quantity": quantity, "unit": None,
+                       "unitCost": round(price_of[code] * 0.72),
+                       "discountPercent": 0}
+                      for code, quantity in po_lines],
+            "idempotencyKey": po_key,
+        }, what=f"سفارش خرید {po_key}")
+        if target == "Confirmed" \
+                and purchase_order.get("status") == "Draft":
+            purchase_order = api.ok(
+                "POST",
+                f"/api/v1/purchase-orders/{purchase_order['id']}/confirm",
+                {"reason": None, "idempotencyKey": f"{po_key}-confirm"},
+                what=f"تأیید سفارش خرید {po_key}")
+        purchase_orders.append(purchase_order)
+        note(f"سفارش خرید {purchase_order.get('orderNumber', po_key)} "
+             f"({purchase_order.get('status')})", False)
+
+    # ---- سفر توزیع با دو سفارش رزروشده + سفر برنامه‌ریزی‌شده‌ی خالی ----
+    existing_trips = items_of(api.ok("GET", "/api/v1/distribution/trips",
+                                     what="فهرست سفرها"))
+    trip_notes = {trip.get("notes") for trip in existing_trips}
+    reserved_ids = [orders[key]["id"] for key in ("demo-order-2",
+                                                   "demo-order-3")
+                    if orders[key].get("status") == "Reserved"]
+    if "سفر نمونه DEMO-TRIP-1" not in trip_notes and reserved_ids:
+        api.ok("POST", "/api/v1/distribution/trips", {
+            "tripDate": (today + datetime.timedelta(days=1)).isoformat(),
+            "vehicleId": vehicle["id"], "driverId": driver["id"],
+            "routeId": route["id"], "notes": "سفر نمونه DEMO-TRIP-1",
+            "orderIds": reserved_ids, "allowOverCapacity": False,
+            "idempotencyKey": "demo-trip-1",
+        }, what="سفر توزیع نمونه")
+        note("سفر DEMO-TRIP-1", True)
+    if "سفر نمونه DEMO-TRIP-2" not in trip_notes:
+        api.ok("POST", "/api/v1/distribution/trips", {
+            "tripDate": (today + datetime.timedelta(days=2)).isoformat(),
+            "vehicleId": vehicle2["id"], "driverId": driver["id"],
+            "routeId": routes["DEMO-R2"]["id"],
+            "notes": "سفر نمونه DEMO-TRIP-2",
+            "orderIds": [], "allowOverCapacity": False,
+            "idempotencyKey": "demo-trip-2",
+        }, what="سفر دوم نمونه")
+        note("سفر DEMO-TRIP-2", True)
+
+    # ---- دریافت نقد و چک از مشتری روی فاکتور سفارش تحویل‌شده ----
+    documents = api.ok(
+        "GET", f"/api/v1/orders/{orders['demo-order-4']['id']}/documents",
+        what="اسناد سفارش تحویل‌شده")
+    invoices = documents.get("invoices") or []
+    existing_payments = items_of(api.ok(
+        "GET", "/api/v1/payments?includeReversed=true",
+        what="فهرست دریافت‌ها"))
+    payment_refs = {payment.get("reference")
+                    for payment in existing_payments}
+    if invoices:
+        invoice = invoices[0]
+        grand_total = invoice.get("grandTotal") or 0
+        cheque_amount = round(grand_total * 0.4 / 1000) * 1000
+        cash_amount = round(grand_total * 0.3 / 1000) * 1000
+        if "DEMO-PAY-CHQ-1" not in payment_refs and cheque_amount > 0:
+            api.ok("POST", "/api/v1/payments", {
+                "customerId": customers["DEMO-C01"]["id"],
+                "amount": cheque_amount, "method": "Cheque",
+                "paymentDate": None, "reference": "DEMO-PAY-CHQ-1",
+                "allocations": [{"invoiceId": invoice["id"],
+                                 "amount": cheque_amount}],
+                "treasuryAccountId": None,
+                "cheque": {"chequeNumber": "DEMO-CHQ-1001",
+                           "bankName": "بانک نمونه",
+                           "dueDate": (today + datetime.timedelta(
+                               days=20)).isoformat()},
+            }, what="چک دریافتی نمونه",
+                extra_headers={"Idempotency-Key": "demo-pay-cheque-1"})
+            note("چک دریافتی DEMO-CHQ-1001", True)
+        if "DEMO-PAY-CASH-1" not in payment_refs and cash_amount > 0:
+            api.ok("POST", "/api/v1/payments", {
+                "customerId": customers["DEMO-C01"]["id"],
+                "amount": cash_amount, "method": "Cash",
+                "paymentDate": None, "reference": "DEMO-PAY-CASH-1",
+                "allocations": [{"invoiceId": invoice["id"],
+                                 "amount": cash_amount}],
+                "treasuryAccountId": None, "cheque": None,
+            }, what="دریافت نقد نمونه",
+                extra_headers={"Idempotency-Key": "demo-pay-cash-1"})
+            note("دریافت نقد نمونه", True)
+
+    # چک پرداختی به تأمین‌کننده (پیش‌پرداخت؛ تخصیص روی فاکتور خرید ندارد)
+    supplier_payments = items_of(api.ok(
+        "GET", "/api/v1/supplier-payments?pageSize=200",
+        what="پرداخت‌های تأمین‌کننده"))
+    if "DEMO-SUP-PAY-CHQ-1" not in {p.get("reference")
+                                    for p in supplier_payments}:
+        api.ok("POST", "/api/v1/supplier-payments", {
+            "supplierId": suppliers["DEMO-SUP-1"]["id"],
+            "amount": 250_000_000, "method": "Cheque",
+            "paymentDate": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(),
+            "reference": "DEMO-SUP-PAY-CHQ-1",
+            "notes": "چک پرداختی نمونه برای بازبینی",
+            "allocations": [], "varianceApprovalReason": None,
+            "treasuryAccountId": None,
+            "cheque": {"chequeNumber": "DEMO-CHQ-2001",
+                       "bankName": "بانک نمونه",
+                       "dueDate": (today + datetime.timedelta(
+                           days=30)).isoformat()},
+            "idempotencyKey": "demo-supplier-cheque-1",
+        }, what="چک پرداختی نمونه")
+        note("چک پرداختی DEMO-CHQ-2001", True)
+
+    # ---- صندوق: شیفت باز و چند فروش (نقد، کارت، تخفیف و یک برگشت) ----
+    orders_page = api.ok("GET", "/api/v1/orders?pageSize=1",
+                         what="نرخ مالیات فروش")
+    tax_rate = orders_page.get("taxRatePercent", 10) \
+        if isinstance(orders_page, dict) else 10
+    current = api.ok("GET", "/api/v1/pos/shifts/current",
+                     what="شیفت جاری صندوق")
+    shift = current.get("shift") if isinstance(current, dict) else None
+    pos_skipped = False
+    if shift is None:
+        shift = api.ok("POST", "/api/v1/pos/shifts/open", {
+            "warehouseId": retail_warehouse["id"],
+            "openingCash": 5_000_000,
+        }, what="باز کردن شیفت صندوق نمونه")
+        note(f"شیفت صندوق {shift.get('number')}", True)
+    elif shift.get("warehouseId") != retail_warehouse["id"]:
+        # شیفت بازِ دیگری را دست نمی‌زنیم؛ فروش نمونه روی انبار اشتباه
+        # ثبت نمی‌شود و در گزارش گفته می‌شود.
+        pos_skipped = True
+    pos_sales = []
+    if not pos_skipped:
+        sale_specs = [
+            ("demo-pos-sale-1", [("DEMO-P13", 6)], 0, "cash"),
+            ("demo-pos-sale-2", [("DEMO-P05", 2), ("DEMO-P16", 3)], 0,
+             "card"),
+            ("demo-pos-sale-3", [("DEMO-P15", 4)], 8000, "mixed"),
+        ]
+        for sale_key, sale_lines, discount, pay_kind in sale_specs:
+            subtotal = sum(price_of[code] * quantity
+                           for code, quantity in sale_lines)
+            tax = sum(round(price_of[code] * quantity * tax_rate / 100, 2)
+                      for code, quantity in sale_lines)
+            total = subtotal + tax - discount
+            cash_paid = total if pay_kind == "cash" else \
+                round(total * 0.5) if pay_kind == "mixed" else 0
+            card_paid = total - cash_paid
+            sale = api.ok("POST", "/api/v1/pos/sales", {
+                "shiftId": shift["id"],
+                "lines": [{"productId": products[code]["id"],
+                           "quantity": quantity}
+                          for code, quantity in sale_lines],
+                "cashAmount": cash_paid, "cardAmount": card_paid,
+                "discountAmount": discount, "idempotencyKey": sale_key,
+            }, what=f"فروش صندوق {sale_key}")
+            pos_sales.append(sale)
+            note(f"فروش صندوق {sale.get('number')}", False)
+        # برگشت فروش سوم؛ تکرار آن 409 می‌گیرد و یعنی قبلاً برگشت خورده.
+        status, _payload = api.call(
+            "POST", f"/api/v1/pos/sales/{pos_sales[-1]['id']}/return",
+            {"shiftId": shift["id"],
+             "reason": "برگشت نمونه برای بازبینی صندوق"})
+        if status < 400:
+            note("برگشت فروش صندوق نمونه", True)
+        elif status != 409:
+            raise ApiError(f"برگشت فروش صندوق ناموفق بود (HTTP {status})")
+
+    # ---- قفسه‌های پلانوگرام و یک مشاهده‌ی تصویری با مغایرت ----
+    existing_slots = items_of(api.ok(
+        "GET", f"/api/v1/visual/slots?warehouseId={retail_warehouse['id']}",
+        what="قفسه‌های پلانوگرام"))
+    slot_codes = {slot.get("code") for slot in existing_slots}
+    for slot_code, location, kind, product_code, capacity, low, _qty in \
+            SHELF_SLOTS:
+        if slot_code in slot_codes:
+            continue
+        api.ok("POST", "/api/v1/visual/slots", {
+            "warehouseId": retail_warehouse["id"], "code": slot_code,
+            "locationName": location, "locationType": kind,
+            "productId": products[product_code]["id"],
+            "capacity": capacity, "lowThreshold": low,
+            "baselineMediaReference": f"demo://baseline/{slot_code.lower()}",
+        }, what=f"قفسه {slot_code}")
+        note(f"قفسه {slot_code}", True)
+    slots_now = items_of(api.ok(
+        "GET", f"/api/v1/visual/slots?warehouseId={retail_warehouse['id']}",
+        what="قفسه‌های پلانوگرام"))
+    sessions = items_of(api.ok("GET", "/api/v1/visual/sessions",
+                               what="جلسه‌های انبارگردانی تصویری"))
+    if "مشاهده نمونه DEMO-VIS-1" not in {s.get("note") for s in sessions}:
+        counts = []
+        for slot in slots_now:
+            if slot.get("code") not in ("DEMO-S01", "DEMO-S03",
+                                        "DEMO-S04", "DEMO-S06"):
+                continue
+            expected = slot.get("expectedQuantity") or 0
+            observed = max(0, min(slot.get("capacity") or 0, expected - 4))
+            counts.append({"slotId": slot["id"],
+                           "observedQuantity": observed,
+                           "countMethod": "Manual",
+                           "confidencePercent": None,
+                           "note": "شمارش نمونه؛ مغایرت عمدی برای بررسی مدیر"})
+        if counts:
+            api.ok("POST", "/api/v1/visual/sessions", {
+                "warehouseId": retail_warehouse["id"],
+                "mediaReference": "demo://shelf-photo-1",
+                "note": "مشاهده نمونه DEMO-VIS-1",
+                "counts": counts,
+            }, what="مشاهده‌ی تصویری نمونه")
+            note("مشاهده‌ی تصویری DEMO-VIS-1", True)
+
     # مشتری درگاه، وصل به اولین مشتری نمونه
     portal_customer = customers[PORTAL_CUSTOMER_CODE]
     ensure_user(PORTAL_USERNAME, "مشتری نمونه (درگاه)", "customer-portal",
@@ -415,6 +930,17 @@ def main():
              f" ({'، '.join(created)})" if created else ""))
     print(f"  از قبل بود و دست نخورد: {len(existed)} مورد")
     print(f"  رسید ورود (ضدتکرار): {receipt_count} رسید بچ‌دار")
+    print(f"  کالا: {len(PRODUCTS)} با بارکد | مشتری: {len(CUSTOMERS)} | "
+          f"تأمین‌کننده: {len(SUPPLIERS)} | قفسه: {len(SHELF_SLOTS)}")
+    print("  سفارش‌ها: " + "، ".join(
+        f"{orders[key].get('orderNumber', key)}="
+        f"{orders[key].get('status')}" for key in orders))
+    if pos_skipped:
+        print("  هشدار: شیفت باز صندوق روی انبار دیگری بود؛ فروش نمونه‌ی "
+              "صندوق ثبت نشد. شیفت را ببندید و دوباره اجرا کنید.")
+    else:
+        print(f"  شیفت صندوق {shift.get('number')} باز ماند تا بستن روز "
+              "را خودتان تست کنید.")
     if new_passwords:
         print("\nرمز موقت کاربران تازه (فقط همین یک بار چاپ می‌شود؛ "
               "در اولین ورود باید عوض شود):")
