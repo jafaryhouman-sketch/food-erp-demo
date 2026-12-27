@@ -149,6 +149,13 @@ public static class AuthSeed
         ("distribution.shortages.approve", "ثبت و تأیید کسری موجودی خودرو", "سفر توزیع"),
         ("distribution.handovers.create", "تحویل وجه و چک راننده به خزانه", "سفر توزیع"),
         ("distribution.reports.view", "گزارش عملکرد راننده و خودرو و هشدارهای توزیع", "سفر توزیع"),
+        // درگاه مشتری: فقط نقش «مشتری» این‌ها را دارد و مدیر سیستم هم
+        // ندارد؛ درگاه فقط داده‌ی مشتریِ وصل به حساب را نشان می‌دهد و
+        // هیچ endpoint داخلی با این دسترسی‌ها باز نمی‌شود.
+        ("portal.me.view", "مشاهده حساب من در درگاه مشتری", "درگاه مشتری"),
+        ("portal.orders.view", "مشاهده سفارش‌های من در درگاه مشتری", "درگاه مشتری"),
+        ("portal.invoices.view", "مشاهده فاکتورهای من در درگاه مشتری", "درگاه مشتری"),
+        ("portal.balance.view", "مشاهده مانده حساب من در درگاه مشتری", "درگاه مشتری"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -170,6 +177,9 @@ public static class AuthSeed
         // نمی‌کند و سند برگشت نمی‌زند؛ مشاهده‌گر مالی فقط می‌بیند.
         ("finance-operator", "کارشناس مالی", "مشاهده خزانه و دفتر و ثبت سند مالی، بدون مدیریت حساب و برگشت سند"),
         ("finance-viewer", "مشاهده‌گر مالی", "فقط مشاهده حساب‌های خزانه، دفتر و سندهای مالی"),
+        // حساب خودِ مشتری در درگاه؛ فقط داده‌ی همان مشتری، فقط خواندنی،
+        // و با هیچ نقش داخلی ترکیب نمی‌شود (در UserAdminService اجبار می‌شود).
+        ("customer-portal", "مشتری", "مشاهده سفارش، فاکتور و مانده‌ی حساب خود در درگاه مشتری"),
     ];
 
     // ماتریس پیش‌فرض؛ مدیر سیستم همه‌ی دسترسی‌ها را دارد.
@@ -390,6 +400,11 @@ public static class AuthSeed
             "orders.view", "orders.create",
             "invoices.view",
         ],
+        ["customer-portal"] =
+        [
+            "portal.me.view", "portal.orders.view",
+            "portal.invoices.view", "portal.balance.view",
+        ],
     };
 
     // کدهای کاتالوگ برای ساخت policy هر دسترسی در Program.cs (فاز B).
@@ -422,8 +437,13 @@ public static class AuthSeed
             for (var i = 0; i < RoleCatalog.Length; i++)
             {
                 var roleCode = RoleCatalog[i].Code;
+                // مدیر سیستم همه‌ی دسترسی‌های داخلی را دارد؛ دسترسی‌های
+                // درگاه مشتری عمداً بیرون‌اند چون درگاه هویت مشتری می‌خواهد،
+                // نه قدرت مدیر، و حساب مدیر به هیچ مشتری‌ای وصل نیست.
                 var codes = roleCode == "system-admin"
                     ? PermissionCatalog.Select(p => p.Code)
+                        .Where(code => !code.StartsWith(
+                            "portal.", StringComparison.Ordinal))
                     : RoleMatrix[roleCode];
                 foreach (var code in codes)
                     result.Add(new RolePermission
