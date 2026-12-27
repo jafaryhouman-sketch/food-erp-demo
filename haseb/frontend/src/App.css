@@ -368,3 +368,20 @@ tbody tr:hover td { background: #e8f3f0; }
   .barcode-label { border: 1px solid #999; break-inside: avoid; }
   .barcode-bars span { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+/* صفحه امکانات بعدی: حسابداری، حقوق، مودیان، GPS، شمارش تصویری */
+.next-page { max-width: 100%; overflow-x: clip; }
+.next-page .tabs button { flex: 1 1 140px; }
+.next-page .table-card + .table-card { margin-top: 14px; }
+.next-card-title { margin: 0; padding: 14px 16px 0; font-size: 14px; color: #173a4d; }
+.next-note { font-size: 13px; line-height: 1.9; color: #3d5566; margin: 0 0 14px; }
+.next-page .table-card .next-note { padding: 0 16px 14px; margin: 0; }
+.next-route { margin: 0; padding: 4px 36px 16px; display: grid; gap: 8px; font-size: 13px; }
+.next-ai-result { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; flex: 1 1 220px; min-width: 0; font-size: 13px; color: #173a4d; }
+.next-page .form-row .secondary-button { background: #fff; color: #173a4d; border: 1px solid #b9cbd4; }
+.next-page .form-row button:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .next-page .tabs button { flex: 1 1 30%; }
+  .next-ai-result { flex-direction: column; align-items: stretch; }
+  .next-ai-result button { width: 100%; }
+}
