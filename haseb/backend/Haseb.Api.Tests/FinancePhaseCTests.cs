@@ -55,7 +55,7 @@ public class FinancePhaseCTests : IDisposable
     public void Seed_DashboardAndAlertPermissions()
     {
         // کاتالوگ دسترسی‌ها: ۹۰ قبلی + ۲ فاز C = ۹۲.
-        Assert.Equal(145, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(146, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);
@@ -197,7 +197,7 @@ public class FinancePhaseCTests : IDisposable
         };
         _db.SalesDeliveries.Add(delivery);
         await _db.SaveChangesAsync();
-        _db.SalesInvoices.Add(new SalesInvoice
+        var salesInvoice = new SalesInvoice
         {
             InvoiceNumber = "INV-C1", CustomerId = customer.Id,
             SalesOrderId = order.Id, SalesDeliveryId = delivery.Id,
@@ -214,7 +214,8 @@ public class FinancePhaseCTests : IDisposable
                     LineTaxAmount = 90, LineTotal = 990
                 }
             ]
-        });
+        };
+        _db.SalesInvoices.Add(salesInvoice);
         // سفارش در انتظار جدا از فاکتور.
         _db.SalesOrders.Add(new SalesOrder
         {
@@ -232,7 +233,7 @@ public class FinancePhaseCTests : IDisposable
         _db.ChangeTracker.Clear();
 
         // فاکتور خرید: ناخالص ۲۰۰۰، تخفیف ۲۰۰، مالیات ۱۸۰، جمع ۱۹۸۰.
-        _db.PurchaseInvoices.Add(new PurchaseInvoice
+        var purchaseInvoice = new PurchaseInvoice
         {
             InvoiceNumber = "PI-C1",
             DocumentType = PurchaseInvoiceDocumentTypes.Invoice,
@@ -252,18 +253,25 @@ public class FinancePhaseCTests : IDisposable
                     LineTaxAmount = 180, LineTotal = 1980
                 }
             ]
-        });
+        };
+        _db.PurchaseInvoices.Add(purchaseInvoice);
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
+        // تخصیص صریح به فاکتورها؛ دریافت بدون تخصیص پیش‌پرداخت است و
+        // طلب/بدهی فاکتور باز را کم نمی‌کند.
         var receipt = await FulfillmentService.CreatePaymentAsync(_db,
             new CreatePaymentRequest(customer.Id, 500, PaymentMethods.Card,
-                PaymentDate: Today, TreasuryAccountId: bank.Id),
+                PaymentDate: Today, TreasuryAccountId: bank.Id,
+                Allocations: [new PaymentAllocationRequest(
+                    salesInvoice.Id, 500)]),
             actor: FinanceManager);
         Assert.Equal(FulfillmentStatus.Created, receipt.Status);
         var chequeReceipt = await FulfillmentService.CreatePaymentAsync(_db,
             new CreatePaymentRequest(customer.Id, 300,
                 PaymentMethods.Cheque, PaymentDate: Today,
+                Allocations: [new PaymentAllocationRequest(
+                    salesInvoice.Id, 300)],
                 Cheque: new ChequeDetails("7001", "بانک نمونه",
                     TodayOnly.AddDays(3))),
             actor: FinanceManager);
@@ -272,6 +280,8 @@ public class FinancePhaseCTests : IDisposable
             .CreatePaymentAsync(_db,
                 new SupplierPaymentRequest(supplier.Id, 800,
                     PaymentMethods.Transfer, PaymentDate: Today,
+                    Allocations: [new SupplierPaymentAllocationRequest(
+                        purchaseInvoice.Id, 800)],
                     TreasuryAccountId: bank.Id),
                 actor: FinanceManager);
         Assert.Equal(PurchasingStatus.Created, supplierPayment.Status);

@@ -520,9 +520,9 @@ public class PurchasingPhaseATests : IDisposable
     {
         // کاتالوگ در فاز A خرید به ۶۶، در فاز B به ۷۵ و در فاز C
         // (پرداخت و برگشت) به ۸۱ دسترسی رسیده و کدهای خرید در انتهای آن‌اند.
-        Assert.Equal(118, AuthSeed.PermissionCodes.Count);
-        Assert.Equal(118, await _db.Permissions.CountAsync());
-        Assert.Equal(14, await _db.Roles.CountAsync());
+        Assert.Equal(146, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(146, await _db.Permissions.CountAsync());
+        Assert.Equal(16, await _db.Roles.CountAsync());
         foreach (var code in new[]
                  {
                      "suppliers.view", "suppliers.create", "suppliers.update",

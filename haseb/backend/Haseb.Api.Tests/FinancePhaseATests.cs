@@ -91,11 +91,11 @@ public class FinancePhaseATests : IDisposable
         Assert.Equal(TreasuryAccountTypes.Cash, account.Type);
         Assert.True(account.IsActive);
         Assert.True(account.AllowNegativeBalance);
-        Assert.Equal(10, await _db.FinanceCategories.CountAsync());
+        Assert.Equal(11, await _db.FinanceCategories.CountAsync());
         Assert.Equal(0m, await FinanceService.BalanceAsync(_db, account.Id));
 
         // کاتالوگ دسترسی‌ها: ۸۱ قبلی + ۶ مالی = ۸۷.
-        Assert.Equal(145, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(146, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);

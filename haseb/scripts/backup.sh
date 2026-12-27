@@ -199,7 +199,7 @@ prune() {
   if [ "$RETENTION_COUNT" -gt 0 ] 2>/dev/null; then
     # جدیدترین‌ها می‌مانند؛ بقیه حذف می‌شوند. تازه‌ترین پشتیبان هرگز حذف نمی‌شود.
     # shellcheck disable=SC2012 # نام فایل‌ها را خودمان می‌سازیم (تاریخ و پسوند ثابت)
-    ls -1t "$BACKUP_DIR"/haseb-*.dump "$BACKUP_DIR"/haseb-*.dump.age "$BACKUP_DIR"/haseb-*.dump.enc 2>/dev/null | tail -n "+$((RETENTION_COUNT + 1))" \
+    { ls -1t "$BACKUP_DIR"/haseb-*.dump "$BACKUP_DIR"/haseb-*.dump.age "$BACKUP_DIR"/haseb-*.dump.enc 2>/dev/null || true; } | tail -n "+$((RETENTION_COUNT + 1))" \
       | while IFS= read -r old; do
           [ "$old" = "$BACKUP_FILE" ] && continue
           log "حذف پشتیبان اضافی (بیش از $RETENTION_COUNT عدد): $old"

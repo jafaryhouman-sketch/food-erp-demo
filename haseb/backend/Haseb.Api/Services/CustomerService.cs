@@ -517,7 +517,10 @@ public static class CustomerService
         };
         db.PriceListItems.Add(item);
         await db.SaveChangesAsync(ct);
-        item.Product = await db.Products.AsNoTracking()
+        // بارگذاری tracked تا اگر کالا از قبل در همین DbContext ردیابی
+        // می‌شود همان نمونه برگردد؛ نمونه‌ی AsNoTracking روی ردیف tracked
+        // بنشیند، EF نمونه‌ی دوم همان کلید را رد می‌کند.
+        item.Product = await db.Products
             .SingleOrDefaultAsync(p => p.Id == item.ProductId, ct);
         return new PriceListItemResult(CustomerStatus.Created, item);
     }
@@ -540,7 +543,10 @@ public static class CustomerService
         item.EffectiveTo = input.EffectiveTo;
         item.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
-        item.Product = await db.Products.AsNoTracking()
+        // بارگذاری tracked تا اگر کالا از قبل در همین DbContext ردیابی
+        // می‌شود همان نمونه برگردد؛ نمونه‌ی AsNoTracking روی ردیف tracked
+        // بنشیند، EF نمونه‌ی دوم همان کلید را رد می‌کند.
+        item.Product = await db.Products
             .SingleOrDefaultAsync(p => p.Id == item.ProductId, ct);
         return new PriceListItemResult(CustomerStatus.Ok, item);
     }

@@ -24,8 +24,10 @@ public class CustomerPortalTests : IDisposable
         AccessTokenMinutes: 15, RefreshTokenDays: 14,
         MaxFailedLogins: 5, LockoutMinutes: 15, MinPasswordLength: 10);
 
+    // شناسه‌ی مدیر با کاربر ساخته‌شده (نخستین کاربر، شناسه ۱) یکی نیست
+    // تا قاعده‌ی «خودت را غیرفعال نکن» جلوی غیرفعال‌سازی کاربر درگاه را نگیرد.
     private static readonly ActorContext AdminActor = new(
-        1, "admin", "مدیر سیستم", ["system-admin"], ["users.manage", "roles.manage"]);
+        999, "admin", "مدیر سیستم", ["system-admin"], ["users.manage", "roles.manage"]);
 
     public CustomerPortalTests()
     {
