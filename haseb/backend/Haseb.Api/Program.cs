@@ -704,7 +704,7 @@ app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
 
 static object ProductBody(Product p, List<ProductUnitConversion> conversions) => new
 {
-    p.Id, p.Code, p.Name, p.Category, p.Unit, baseUnit = p.Unit, p.Price, p.IsActive,
+    p.Id, p.Code, p.Barcode, p.Name, p.Category, p.Unit, baseUnit = p.Unit, p.Price, p.IsActive,
     p.TrackBatch, p.TrackExpiry, p.ShelfLifeDays, p.TaxRatePercent,
     p.WeightKgPerUnit, p.VolumeM3PerUnit, p.RequiresRefrigeration,
     unitConversions = conversions.Select(c => new
@@ -777,6 +777,7 @@ app.MapPost("/api/v1/products", async (ProductInput input, HasebDbContext db) =>
     {
         Code = input.Code.Trim(),
         Name = input.Name.Trim(),
+        Barcode = string.IsNullOrWhiteSpace(input.Barcode) ? null : input.Barcode.Trim(),
         Category = input.Category ?? "",
         Unit = input.Unit ?? "عدد",
         Price = input.Price,
@@ -813,6 +814,7 @@ app.MapPut("/api/v1/products/{id:int}", async (int id, ProductInput input, Haseb
 
     product.Code = input.Code.Trim();
     product.Name = input.Name.Trim();
+    product.Barcode = string.IsNullOrWhiteSpace(input.Barcode) ? null : input.Barcode.Trim();
     product.Category = input.Category ?? "";
     product.Unit = input.Unit ?? "عدد";
     product.Price = input.Price;
@@ -4909,6 +4911,9 @@ app.MapDistributionEndpoints(distributionSettings, closingSettings);
 // درگاه مشتری (حساب خودِ مشتری): فقط داده‌ی مشتریِ وصل به حساب.
 app.MapPortalEndpoints();
 
+// صندوق فروشگاهی و انبارگردانی تصویری روزانه.
+app.MapRetailEndpoints(salesSettings.TaxRatePercent);
+
 app.Run();
 
 record ProductInput(string Code, string Name, string? Category, string? Unit, decimal Price, bool IsActive = true,
@@ -4917,7 +4922,7 @@ record ProductInput(string Code, string Name, string? Category, string? Unit, de
     decimal? TaxRatePercent = null,
     // وزن/حجم واحد پایه و زنجیره‌ی سرد برای کنترل ظرفیت سفر (فاز B توزیع).
     decimal? WeightKgPerUnit = null, decimal? VolumeM3PerUnit = null,
-    bool RequiresRefrigeration = false);
+    bool RequiresRefrigeration = false, string? Barcode = null);
 record UnitConversionInput(string UnitName, decimal FactorToBase,
     bool IsDefaultForPurchase = false, bool IsDefaultForSale = false);
 record MinimumStockInput(decimal MinimumQuantity);

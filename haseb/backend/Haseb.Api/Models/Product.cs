@@ -7,6 +7,8 @@ public class Product
     public int Id { get; set; }
     public string Code { get; set; } = "";
     public string Name { get; set; } = "";
+    // بارکد فروشگاهی برای جستجوی سریع صندوق؛ اختیاری و یکتا وقتی پر است.
+    public string? Barcode { get; set; }
     public string Category { get; set; } = "";
     // واحد پایه ذخیره مقدار؛ فیلد قبلی Unit همین نقش را دارد تا داده قبلی بی‌معنا نشود.
     public string Unit { get; set; } = "عدد";
