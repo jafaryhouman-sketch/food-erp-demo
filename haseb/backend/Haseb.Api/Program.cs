@@ -459,6 +459,21 @@ if (corsOrigins.Length > 0)
 app.UseRateLimiter();
 app.UseAuthentication();
 
+// ایزولاسیون شعبه‌ای: محدوده‌ی شعبه از claim توکن روی DbContext
+// درخواست تنظیم می‌شود تا فیلترهای سراسری، داده‌ی شعبه‌ی دیگر را در
+// لایه‌ی داده پنهان کنند. مدیر سیستم همیشه همه‌ی شعبه‌ها را می‌بیند.
+app.Use(async (context, next) =>
+{
+    var actor = ActorContext.FromPrincipal(context.User);
+    if (actor is { BranchId: not null, IsSystemAdmin: false })
+    {
+        var db = context.RequestServices
+            .GetRequiredService<HasebDbContext>();
+        db.BranchScopeId = actor.BranchId;
+    }
+    await next();
+});
+
 // Swagger فقط در محیط توسعه و فقط برای کاربر واردشده باز است؛ در
 // Production اصلاً ثبت نمی‌شود.
 if (app.Environment.IsDevelopment())
@@ -1233,6 +1248,20 @@ app.MapGet("/api/v1/inventory/low-stock", async (HasebDbContext db) =>
 }).RequirePermission("inventory.alerts.view");
 
 // انبارها (فاز ۱: خواندن؛ مدیریت انبار در فازهای بعد)
+// فهرست شعبه‌ها برای انتخاب‌گرهای رابط (حساب خزانه، کاربر)؛
+// کاربر شعبه‌دار فقط شعبه‌ی خودش را می‌بیند.
+app.MapGet("/api/v1/branches", async (HasebDbContext db, HttpContext context) =>
+{
+    var actor = Actor(context);
+    var query = db.Branches.AsNoTracking().OrderBy(b => b.Id).AsQueryable();
+    if (actor is { BranchId: not null, IsSystemAdmin: false })
+        query = query.Where(b => b.Id == actor.BranchId.Value);
+    var items = await query
+        .Select(b => new { b.Id, b.CompanyId, b.Name })
+        .ToListAsync();
+    return Results.Ok(new { items, total = items.Count });
+}).RequirePermission("finance.accounts.view");
+
 app.MapGet("/api/v1/warehouses", async (HasebDbContext db) =>
     Results.Ok(await db.Warehouses.AsNoTracking().OrderBy(w => w.Id)
         .Select(w => new { w.Id, w.BranchId, w.Code, w.Name, w.Type, w.IsActive })
@@ -3685,7 +3714,8 @@ static IResult FinanceError(FinanceResult result) => result.Status switch
 
 static object TreasuryAccountBody(TreasuryAccountBalance item) => new
 {
-    item.Account.Id, item.Account.Code, item.Account.Name,
+    item.Account.Id, item.Account.BranchId,
+    item.Account.Code, item.Account.Name,
     item.Account.Type, typeLabel = TreasuryAccountTypes.Label(item.Account.Type),
     item.Account.BankName,
     accountNumberMasked = FinanceService.Mask(item.Account.AccountNumber),
@@ -3785,7 +3815,7 @@ app.MapPost("/api/v1/finance/accounts", async (
         new TreasuryAccountRequest(input.Code, input.Name, input.Type,
             input.BankName, input.AccountNumber, input.Iban,
             input.CardNumber, input.AllowNegativeBalance, input.IsDefault,
-            input.Notes, key),
+            input.Notes, key, input.BranchId),
         actor: Actor(context));
     if (result.Account is null)
         return FinanceError(result);
@@ -5243,7 +5273,8 @@ record TreasuryAccountInput(string? Code, string? Name, string? Type,
     string? BankName = null, string? AccountNumber = null,
     string? Iban = null, string? CardNumber = null,
     bool AllowNegativeBalance = false, bool IsDefault = false,
-    string? Notes = null, string? IdempotencyKey = null);
+    string? Notes = null, string? IdempotencyKey = null,
+    int? BranchId = null);
 record UpdateTreasuryAccountInput(string? Name, string? BankName = null,
     string? AccountNumber = null, string? Iban = null,
     string? CardNumber = null, bool? AllowNegativeBalance = null,

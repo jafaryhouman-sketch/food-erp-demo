@@ -216,6 +216,9 @@ public static class OrderService
         if (warehouse.Type != WarehouseTypes.Main)
             return (null, Bad(
                 "سفارش فقط از انبار اصلی ثبت می‌شود؛ موجودی قرنطینه و در راه قابل فروش نیست."));
+        if (customer.BranchId != warehouse.BranchId)
+            return (null, Bad(
+                "شعبه‌ی مشتری با شعبه‌ی انبار سفارش یکی نیست؛ سفارش بین‌شعبه‌ای ثبت نمی‌شود."));
 
         var lines = new List<SalesOrderLine>();
         var sort = 0;

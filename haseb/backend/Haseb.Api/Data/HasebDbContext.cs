@@ -6,6 +6,12 @@ namespace Haseb.Api.Data;
 public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     : DbContext(options)
 {
+    // محدوده‌ی شعبه‌ی درخواست جاری؛ از claim توکن در میان‌افزار تنظیم
+    // می‌شود. خالی یعنی مدیر سیستم/بدون شعبه و دسترسی همه‌ی شعبه‌ها.
+    // فیلترهای سراسری زیر IDOR شعبه‌ای را در لایه‌ی داده می‌بندند:
+    // رکورد شعبه‌ی دیگر برای کاربر شعبه‌دار اصلاً دیده نمی‌شود (۴۰۴).
+    public int? BranchScopeId { get; set; }
+
     public DbSet<Product> Products => Set<Product>();
     public DbSet<Inventory> Inventories => Set<Inventory>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
@@ -1240,7 +1246,12 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(a => a.IdempotencyKey).IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
             // دقیقاً یک حساب پیش‌فرض در سطح دیتابیس.
-            entity.HasIndex(a => a.IsDefault).IsUnique()
+            entity.HasIndex(a => a.BranchId);
+            entity.HasOne(a => a.Branch).WithMany()
+                .HasForeignKey(a => a.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // دقیقاً یک حساب پیش‌فرض در هر شعبه.
+            entity.HasIndex(a => new { a.BranchId, a.IsDefault }).IsUnique()
                 .HasFilter("\"IsDefault\"");
             entity.HasData(FinanceSeed.TreasuryAccounts);
         });
@@ -1931,6 +1942,74 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(x => x.Confidence).HasPrecision(9, 4);
             entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
         });
+
+        // ایزولاسیون شعبه‌ای (یافته‌ی High ممیزی AppSec): فیلتر سراسری
+        // روی همه‌ی اسناد سفارش/خرید/خزانه و طرف‌های حساب. مدیر سیستم
+        // و کاربر بدون شعبه (BranchScopeId خالی) همه را می‌بینند.
+        modelBuilder.Entity<Warehouse>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<Customer>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<Supplier>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<Vehicle>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<Driver>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<DistributionRoute>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<DistributionTrip>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<TreasuryAccount>().HasQueryFilter(
+            e => BranchScopeId == null || e.BranchId == BranchScopeId);
+        modelBuilder.Entity<SalesOrder>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Warehouse!.BranchId == BranchScopeId);
+        modelBuilder.Entity<PurchaseOrder>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Warehouse!.BranchId == BranchScopeId);
+        modelBuilder.Entity<PurchaseReceipt>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Warehouse!.BranchId == BranchScopeId);
+        modelBuilder.Entity<PosShift>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Warehouse!.BranchId == BranchScopeId);
+        modelBuilder.Entity<ShelfSlot>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Warehouse!.BranchId == BranchScopeId);
+        modelBuilder.Entity<StocktakeSession>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Warehouse!.BranchId == BranchScopeId);
+        modelBuilder.Entity<SalesInvoice>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Customer!.BranchId == BranchScopeId);
+        modelBuilder.Entity<SalesReturn>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Customer!.BranchId == BranchScopeId);
+        modelBuilder.Entity<CustomerPayment>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Customer!.BranchId == BranchScopeId);
+        modelBuilder.Entity<PurchaseInvoice>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Supplier!.BranchId == BranchScopeId);
+        modelBuilder.Entity<SupplierPayment>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Supplier!.BranchId == BranchScopeId);
+        modelBuilder.Entity<PurchaseReturn>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.Supplier!.BranchId == BranchScopeId);
+        modelBuilder.Entity<FinancialDocument>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.TreasuryAccount!.BranchId == BranchScopeId);
+        modelBuilder.Entity<FinancialEntry>().HasQueryFilter(
+            e => BranchScopeId == null
+                || e.TreasuryAccount!.BranchId == BranchScopeId);
+        modelBuilder.Entity<Cheque>().HasQueryFilter(
+            e => BranchScopeId == null
+                || ((e.CustomerId == null
+                        || e.Customer!.BranchId == BranchScopeId)
+                    && (e.SupplierId == null
+                        || e.Supplier!.BranchId == BranchScopeId)));
 
     }
 }

@@ -322,6 +322,9 @@ public static class PurchasingService
         if (warehouse.Type != WarehouseTypes.Main)
             return (null, Bad(
                 "سفارش خرید فقط برای انبار اصلی ثبت می‌شود؛ مقصد رسید خرید قرنطینه یا انبار در راه نیست."));
+        if (supplier.BranchId != warehouse.BranchId)
+            return (null, Bad(
+                "شعبه‌ی تأمین‌کننده با شعبه‌ی انبار مقصد یکی نیست؛ سفارش خرید بین‌شعبه‌ای ثبت نمی‌شود."));
 
         var lines = new List<PurchaseOrderLine>();
         var sort = 0;

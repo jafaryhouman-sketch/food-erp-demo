@@ -21,6 +21,7 @@ public static class FinanceSeed
         new TreasuryAccount
         {
             Id = 1,
+            BranchId = 1,
             Code = "CASH-MAIN",
             Name = "صندوق اصلی",
             Type = TreasuryAccountTypes.Cash,
