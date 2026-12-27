@@ -33,6 +33,7 @@ export function RetailPage() {
   const [cash, setCash] = useState('')
   const [card, setCard] = useState('')
   const [discount, setDiscount] = useState('0')
+  const [discountReason, setDiscountReason] = useState('')
   const [lastSale, setLastSale] = useState<Sale | null>(null)
   const [dayReport, setDayReport] = useState<{ saleCount: number; returnCount: number; grossTotal: number; cashTotal: number; cardTotal: number; items: Sale[] } | null>(null)
   const [slots, setSlots] = useState<Slot[]>([])
@@ -163,6 +164,7 @@ export function RetailPage() {
             </table></div>
             <div className="form-row">
               <label>تخفیف (تومان)<input inputMode="numeric" value={discount} onChange={e => setDiscount(e.target.value)} /></label>
+              <label>دلیل تخفیف<input placeholder="برای تخفیف الزامی است" value={discountReason} onChange={e => setDiscountReason(e.target.value)} /></label>
               <label>نقد (تومان)<input inputMode="numeric" value={cash} onChange={e => setCash(e.target.value)} /></label>
               <label>کارت (تومان)<input inputMode="numeric" value={card} onChange={e => setCard(e.target.value)} /></label>
               <button disabled={!shift || cart.length === 0} onClick={() => run(async () => {
@@ -173,10 +175,13 @@ export function RetailPage() {
                     lines: cart.map(x => ({ productId: x.product.id, quantity: x.quantity })),
                     cashAmount: Number(cash || 0), cardAmount: Number(card || 0),
                     discountAmount: Number(discount || 0),
+                    discountReason: discountReason || null,
+                    // تأیید تخفیف بالاتر از سقف فقط با دسترسی مدیر مغازه.
+                    discountApproved: hasPermission('pos.discount.approve'),
                     idempotencyKey: crypto.randomUUID(),
                   }),
                 }))
-                setLastSale(body); setCart([]); setCash(''); setCard(''); setDiscount('0')
+                setLastSale(body); setCart([]); setCash(''); setCard(''); setDiscount('0'); setDiscountReason('')
                 setNotice(`فروش ${body.number} ثبت شد؛ جمع ${money(body.total)} تومان، برگشت پول ${money(body.changeAmount)} تومان.`)
                 await loadPos()
               })}>ثبت فروش</button>
@@ -193,7 +198,10 @@ export function RetailPage() {
                     if (!reason) return
                     const body = await jsonOrThrow(await apiFetch(`/api/v1/pos/sales/${lastSale.id}/return`, {
                       method: 'POST', headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ shiftId: shift.id, reason }),
+                      body: JSON.stringify({
+                        shiftId: shift.id, reason,
+                        idempotencyKey: crypto.randomUUID(),
+                      }),
                     }))
                     setNotice(`برگشت ${body.number} ثبت شد و کالا به انبار برگشت.`)
                     setLastSale(null); await loadPos()
@@ -217,7 +225,7 @@ export function RetailPage() {
       {tab === 'visual' && (
         <>
           <section className="table-card">
-            <div className="table-heading"><h2>قفسه‌ها و ظرفیت</h2><span>موجودی مورد انتظار از صندوق و انبار محاسبه می‌شود</span></div>
+            <div className="table-heading"><h2>قفسه‌ها و ظرفیت</h2><span>آزمایشی — مورد انتظار، تخصیص موجودی انبار به قفسه‌هاست؛ دفتر قفسه هنوز وجود ندارد</span></div>
             <div className="table-wrap"><table>
               <thead><tr><th>کد</th><th>محل</th><th>کالا</th><th>ظرفیت</th><th>مورد انتظار</th><th>مشاهده امروز</th><th>وضعیت</th></tr></thead>
               <tbody>
@@ -234,7 +242,7 @@ export function RetailPage() {
               </tbody>
             </table></div>
             <div className="form-row">
-              <label>نشانی عکس/فیلم امروز<input dir="ltr" value={mediaRef} onChange={e => setMediaRef(e.target.value)} placeholder="photo/video reference" /></label>
+              <label>نشانی عکس/فیلم امروز<input dir="ltr" value={mediaRef} onChange={e => setMediaRef(e.target.value)} placeholder="https://…/shelf.jpg یا media/shelf.jpg" /></label>
               <button disabled={slots.length === 0} onClick={() => run(async () => {
                 const counts = slots
                   .filter(s => observed[s.id] !== undefined && observed[s.id] !== '')
@@ -248,7 +256,7 @@ export function RetailPage() {
                 setObserved({}); await loadVisual()
               })}>ثبت مشاهده روزانه</button>
             </div>
-            <p>شمارش این نسخه مشاهده انسانی با عکس/فیلم مرجع است؛ اصلاح موجودی فقط پس از تأیید مدیر و با سند انجام می‌شود.</p>
+            <p>شمارش این نسخه مشاهده انسانی با مرجع عکس/فیلم است (https یا media/… یا local-file:نام فایل؛ فایل روی سرور ذخیره نمی‌شود). مغایرت قفسه موجودی انبار را اصلاح نمی‌کند؛ اصلاح فقط با انبارگردانی دوره‌ای کل انبار است.</p>
           </section>
 
           {hasPermission('visual.manage') && (
@@ -296,8 +304,8 @@ export function RetailPage() {
                   <div className="form-row">
                     <button onClick={() => run(async () => {
                       await jsonOrThrow(await apiFetch(`/api/v1/visual/sessions/${session.id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: null }) }))
-                      setNotice('مغایرت تأیید و سند اصلاحی انبار ثبت شد.'); await loadVisual(); await loadPos()
-                    })}>تأیید و سند اصلاحی</button>
+                      setNotice('مغایرت برای پیگیری تأیید شد؛ موجودی انبار تغییر نکرد. اصلاح موجودی فقط با انبارگردانی دوره‌ای کل انبار انجام می‌شود.'); await loadVisual(); await loadPos()
+                    })}>تأیید مغایرت برای پیگیری</button>
                     <button onClick={() => run(async () => {
                       await jsonOrThrow(await apiFetch(`/api/v1/visual/sessions/${session.id}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: null }) }))
                       setNotice('جلسه رد شد؛ موجودی تغییر نکرد.'); await loadVisual()

@@ -242,10 +242,18 @@ public static class OrderService
             if (conversion.Error is not null)
                 return (null, Bad(conversion.Error));
 
-            // قیمت واحد پایه: دستی (Override) یا تعیین سه‌لایه‌ی فاز A.
+            // قیمت مصوب همیشه از تعیین سه‌لایه‌ی فاز A عکس‌برداری می‌شود
+            // تا قیمت دستی پایین‌تر از آن (از جمله صفر) در تأیید به‌عنوان
+            // استثنای قیمتی نیازمند تأیید تخفیف با دلیل شناخته شود؛
+            // پیش‌نویس ساخته می‌شود ولی بدون آن تأیید، تأیید نهایی نمی‌شود.
+            var resolved = await CustomerService.ResolvePriceAsync(
+                db, customer.Id, product.Id, ct: ct);
+            if (resolved.Price is null)
+                return (null, Bad(resolved.Error ?? "قیمت کالا تعیین نشد."));
+            var approvedUnitPrice = resolved.Price.UnitPrice;
             decimal unitPrice;
             string priceSource;
-            int? priceListId = null;
+            int? priceListId = resolved.Price.PriceListId;
             var overridden = item.UnitPrice is not null;
             if (overridden)
             {
@@ -254,13 +262,8 @@ public static class OrderService
             }
             else
             {
-                var resolved = await CustomerService.ResolvePriceAsync(
-                    db, customer.Id, product.Id, ct: ct);
-                if (resolved.Price is null)
-                    return (null, Bad(resolved.Error ?? "قیمت کالا تعیین نشد."));
-                unitPrice = resolved.Price.UnitPrice;
+                unitPrice = approvedUnitPrice;
                 priceSource = resolved.Price.Source;
-                priceListId = resolved.Price.PriceListId;
             }
 
             var lineSubtotal = Money(conversion.BaseQuantity * unitPrice);
@@ -273,6 +276,7 @@ public static class OrderService
                 Unit = Trimmed(item.Unit) ?? product.Unit,
                 BaseQuantity = conversion.BaseQuantity,
                 UnitPrice = unitPrice,
+                ApprovedUnitPrice = approvedUnitPrice,
                 PriceSource = priceSource,
                 PriceListId = priceListId,
                 IsPriceOverridden = overridden,
@@ -291,8 +295,13 @@ public static class OrderService
         var subtotal = lines.Sum(l => l.LineSubtotal);
         var lineDiscountTotal = lines.Sum(l => l.LineDiscountAmount);
         var afterLineDiscount = subtotal - lineDiscountTotal;
+        // مبلغ تخفیف کل بیشتر از مبلغ قابل تخفیف خطای ورودی است، نه
+        // چیزی که بی‌صدا بریده شود (ممیزی امنیتی).
+        if (input.OrderDiscountAmount > afterLineDiscount)
+            return (null, Bad(
+                "مبلغ تخفیف کل سفارش از جمع پس از تخفیف ردیف‌ها بیشتر است."));
         var orderDiscountTotal = input.OrderDiscountAmount > 0
-            ? Money(Math.Min(input.OrderDiscountAmount, afterLineDiscount))
+            ? Money(input.OrderDiscountAmount)
             : Money(afterLineDiscount * input.OrderDiscountPercent / 100m);
 
         var allocated = 0m;
@@ -372,6 +381,23 @@ public static class OrderService
             // شماره‌ی سند از شناسه ساخته می‌شود تا یکتا و ترتیبی باشد.
             order.OrderNumber = $"SO-{order.Id:D6}";
             await db.SaveChangesAsync(ct);
+            // قیمت دستی رویداد حساس است و همان لحظه‌ی ثبت ممیزی می‌شود.
+            if (actor is not null && order.Lines.Any(l => l.IsPriceOverridden))
+            {
+                await AuditService.AppendAsync(db, actor,
+                    "orders.price.override", "SalesOrder", order.Id.ToString(),
+                    afterJson: AuditService.Json(new
+                    {
+                        orderNumber = order.OrderNumber,
+                        customerId = order.CustomerId,
+                        lines = order.Lines.Where(l => l.IsPriceOverridden)
+                            .Select(l => new
+                            {
+                                l.ProductId, l.UnitPrice, l.ApprovedUnitPrice
+                            }).ToArray()
+                    }), ct: ct);
+                await db.SaveChangesAsync(ct);
+            }
         }
         catch (DbUpdateException) when (key is not null)
         {
@@ -389,7 +415,7 @@ public static class OrderService
 
     public static async Task<OrderResult> UpdateDraftAsync(
         HasebDbContext db, int id, OrderRequest input, SalesSettings settings,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ActorContext? actor = null)
     {
         var order = await LoadOrderAsync(db, id, ct);
         if (order is null)
@@ -406,6 +432,22 @@ public static class OrderService
         order.Lines = built!.Lines;
         ApplyBuilt(order, input, settings, built);
         await db.SaveChangesAsync(ct);
+        if (actor is not null && order.Lines.Any(l => l.IsPriceOverridden))
+        {
+            await AuditService.AppendAsync(db, actor,
+                "orders.price.override", "SalesOrder", order.Id.ToString(),
+                afterJson: AuditService.Json(new
+                {
+                    orderNumber = order.OrderNumber,
+                    customerId = order.CustomerId,
+                    lines = order.Lines.Where(l => l.IsPriceOverridden)
+                        .Select(l => new
+                        {
+                            l.ProductId, l.UnitPrice, l.ApprovedUnitPrice
+                        }).ToArray()
+                }), ct: ct);
+            await db.SaveChangesAsync(ct);
+        }
         db.ChangeTracker.Clear();
         return new OrderResult(OrderResultStatus.Ok, await LoadOrderAsync(db, id, ct));
     }
@@ -628,7 +670,28 @@ public static class OrderService
             var afterLineDiscount = order.Subtotal - order.LineDiscountTotal;
             var orderDiscountPercent = afterLineDiscount > 0
                 ? order.OrderDiscountTotal / afterLineDiscount * 100m : 0m;
-            var discountExceeded = order.Lines.Any(
+            // استثنای قیمتی: قیمت دستی پایین‌تر از قیمت مصوب عکس‌برداری‌شده
+            // (صفر هم همین است) بدون تأیید تخفیف با دلیل مجاز نیست.
+            // ردیف قدیمی بدون قیمت مصوب: قیمت دستی صفر استثناست.
+            var priceExceptions = order.Lines.Where(l =>
+                l.IsPriceOverridden
+                && (l.ApprovedUnitPrice > 0
+                    ? l.UnitPrice < l.ApprovedUnitPrice
+                    : l.UnitPrice == 0)).ToList();
+            // تخفیف مؤثر ترکیبی: کاهش قیمت دستی + تخفیف ردیف + تخفیف کل
+            // نسبت به جمع با قیمت مصوب؛ جدا سنجیدن هرکدام راه دورزدن سقف بود.
+            var approvedSubtotal = order.Lines.Sum(l => Money(
+                l.BaseQuantity * (l.ApprovedUnitPrice > 0
+                    ? l.ApprovedUnitPrice : l.UnitPrice)));
+            var netBeforeTax = order.Subtotal - order.LineDiscountTotal
+                - order.OrderDiscountTotal;
+            var effectiveDiscountPercent = approvedSubtotal > 0
+                ? Math.Max(0m, (approvedSubtotal - netBeforeTax)
+                    / approvedSubtotal * 100m)
+                : 0m;
+            var discountExceeded = priceExceptions.Count > 0
+                || effectiveDiscountPercent > settings.MaxDiscountPercent
+                || order.Lines.Any(
                     l => l.DiscountPercent > settings.MaxDiscountPercent)
                 || orderDiscountPercent > settings.MaxDiscountPercent;
 
@@ -649,8 +712,9 @@ public static class OrderService
                         ? $"سقف اعتبار مشتری صفر است (فروش نقدی) و جمع سفارش {Fmt(order.GrandTotal)} تومان است؛ تأیید مدیر با دلیل لازم است"
                         : $"مواجهه‌ی اعتباری مشتری {Fmt(exposure)} تومان و جمع این سفارش {Fmt(order.GrandTotal)} تومان از سقف اعتبار {Fmt(customer.CreditLimit)} تومان رد می‌شود؛ تأیید مدیر با دلیل لازم است");
                 if (!discountApprovalOk)
-                    reasons.Add(
-                        $"تخفیف ردیف یا کل سفارش از سقف بدون تأیید مدیر ({Fmt(settings.MaxDiscountPercent)}٪) بیشتر است؛ تأیید مدیر با دلیل لازم است");
+                    reasons.Add(priceExceptions.Count > 0
+                        ? "قیمت دستی یک یا چند ردیف پایین‌تر از قیمت مصوب است (قیمت صفر هم همین حکم را دارد)؛ تأیید مدیر با دلیل لازم است"
+                        : $"تخفیف مؤثر سفارش ({Fmt(effectiveDiscountPercent)}٪ از قیمت مصوب، شامل تخفیف ردیف و کل) از سقف بدون تأیید مدیر ({Fmt(settings.MaxDiscountPercent)}٪) بیشتر است؛ تأیید مدیر با دلیل لازم است");
                 return new OrderResult(OrderResultStatus.Conflict, order,
                     string.Join("؛ ", reasons) + ".",
                     RequiresCreditApproval: !creditApprovalOk,
@@ -715,6 +779,11 @@ public static class OrderService
                         customerId = order.CustomerId,
                         maxDiscountPercent = settings.MaxDiscountPercent,
                         orderDiscountPercent,
+                        effectiveDiscountPercent,
+                        priceExceptions = priceExceptions.Select(l => new
+                        {
+                            l.ProductId, l.UnitPrice, l.ApprovedUnitPrice
+                        }).ToArray(),
                         grandTotal = order.GrandTotal,
                         selfApprovalException
                     }),
@@ -727,7 +796,14 @@ public static class OrderService
                     customerId = order.CustomerId,
                     grandTotal = order.GrandTotal,
                     creditApproved = input.CreditApproved,
-                    discountApproved = input.DiscountApproved
+                    discountApproved = input.DiscountApproved,
+                    effectiveDiscountPercent,
+                    priceOverrides = order.Lines
+                        .Where(l => l.IsPriceOverridden)
+                        .Select(l => new
+                        {
+                            l.ProductId, l.UnitPrice, l.ApprovedUnitPrice
+                        }).ToArray()
                 }), ct: ct);
             await tx.CommitAsync(ct);
         }

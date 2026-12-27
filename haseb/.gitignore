@@ -10,3 +10,4 @@ dist/
 backups/
 smoke-report.txt
 .setup.lock
+__pycache__/

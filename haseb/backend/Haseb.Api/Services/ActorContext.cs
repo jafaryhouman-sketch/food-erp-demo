@@ -13,13 +13,19 @@ public sealed record ActorContext(
     IReadOnlyList<string> Roles,
     IReadOnlyList<string> Permissions,
     string? IpAddress = null,
-    string? CorrelationId = null)
+    string? CorrelationId = null,
+    // شعبه‌ی کاربر از claim توکن؛ خالی یعنی دسترسی همه‌ی شعبه‌ها.
+    int? BranchId = null)
 {
     public bool HasPermission(string code) =>
         Permissions.Contains(code, StringComparer.Ordinal);
 
     public bool IsSystemAdmin =>
         Roles.Contains("system-admin", StringComparer.Ordinal);
+
+    // ایزولاسیون شعبه‌ای: کاربر شعبه‌دار فقط شعبه‌ی خودش؛ بدون شعبه همه.
+    public bool CanAccessBranch(int branchId) =>
+        BranchId is null || BranchId.Value == branchId;
 
     public static ActorContext? FromPrincipal(
         ClaimsPrincipal principal, string? ipAddress = null,
@@ -34,6 +40,8 @@ public sealed record ActorContext(
             principal.FindFirstValue("display_name") ?? "",
             principal.FindAll("role").Select(c => c.Value).ToList(),
             principal.FindAll("perm").Select(c => c.Value).ToList(),
-            ipAddress, correlationId);
+            ipAddress, correlationId,
+            int.TryParse(principal.FindFirstValue("branch_id"),
+                out var branchId) && branchId > 0 ? branchId : null);
     }
 }

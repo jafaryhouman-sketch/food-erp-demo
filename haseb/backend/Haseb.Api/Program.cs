@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 
@@ -94,6 +95,21 @@ if (trustProxy)
 // TLS قفل نشوند؛ بعد از اطمینان از TLS همه‌ی زیردامنه‌ها می‌توان روشنش کرد.
 builder.Services.AddHsts(options =>
     options.MaxAge = TimeSpan.FromDays(365));
+
+// فشرده‌سازی پاسخ (فاز D کارایی): فهرست‌ها و گزارش‌های JSON بزرگ‌اند و
+// Brotli/Gzip حجم انتقال را کم می‌کند. روی HTTPS عمداً فعال نیست
+// (EnableForHttps=false، پیش‌فرض امن ASP.NET Core در برابر حمله‌ی
+// BREACH روی پاسخ‌های حاوی راز)؛ در تولید، nginx جلوی API پاسخ‌های
+// پروکسی‌شده را gzip می‌کند (gzip_proxied در nginx.conf) و دارایی‌های
+// وب هم همان‌جا فشرده و کش می‌شوند.
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = false;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes
+        .Concat(["application/json", "text/csv"]);
+});
 
 // رمز دیتابیس هیچ مقدار پیش‌فرضی ندارد؛ بدون تنظیمات، برنامه با خطای روشن متوقف می‌شود.
 var connectionString = builder.Configuration.GetConnectionString("Default");
@@ -251,6 +267,12 @@ var refreshCookieSecure = bool.TryParse(
     builder.Configuration["Auth:RefreshCookieSecure"], out var cookieSecure)
     ? cookieSecure
     : (bool?)null;
+// refresh token در بدنه‌ی پاسخ فقط برای اپ موبایل و فقط با فعال‌سازی
+// صریح مدیر سامانه (Auth:AllowMobileRefreshTokenInBody=true) و هدر
+// X-Haseb-Client: mobile داده می‌شود؛ وب هرگز آن را در بدنه نمی‌گیرد و
+// ادعای clientType در بدنه به‌تنهایی هیچ اعتباری ندارد (ممیزی امنیتی).
+var allowMobileRefreshTokenInBody = builder.Configuration.GetValue(
+    "Auth:AllowMobileRefreshTokenInBody", false);
 
 builder.Services.AddSingleton(authSettings);
 builder.Services.AddSingleton(TimeProvider.System);
@@ -354,6 +376,23 @@ var app = builder.Build();
 
 if (trustProxy)
     app.UseForwardedHeaders();
+
+app.UseResponseCompression();
+
+// هدر کش امن (فاز D): پاسخ API و سلامت هرگز در کش مشترک/مرورگر
+// نمی‌ماند — داده‌ی شرکت و وضعیت لحظه‌ای است و کش‌شدنش هم امنیت را
+// خراب می‌کند هم عدد کهنه نشان می‌دهد. کش دارایی‌های وب (نام هش‌دار
+// Vite، یک‌ساله و immutable) در nginx تولیدی است، نه اینجا.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api")
+        || context.Request.Path.StartsWithSegments("/health"))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.Pragma = "no-cache";
+    }
+    await next();
+});
 
 // شناسه‌ی پیگیری هر درخواست: از هدر X-Correlation-Id ورودی (اگر سالم
 // باشد) یا تازه ساخته می‌شود، در پاسخ برمی‌گردد و در لاگ درخواست می‌آید
@@ -526,6 +565,7 @@ using (var scope = app.Services.CreateScope())
 // آمادگی (readiness): اتصال واقعی به دیتابیس را با مهلت کوتاه می‌سنجد؛
 // پاسخ هیچ جزئیات داخلی (رشته اتصال، خطای دیتابیس) افشا نمی‌کند.
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
+app.MapGet("/health/live", () => Results.Ok(new { status = "ok", service = "haseb-api" })).AllowAnonymous();
 app.MapGet("/health/ready", async (HasebDbContext db, CancellationToken cancellationToken) =>
 {
     try
@@ -534,7 +574,7 @@ app.MapGet("/health/ready", async (HasebDbContext db, CancellationToken cancella
             .CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
         return await db.Database.CanConnectAsync(timeout.Token)
-            ? Results.Ok(new { status = "ready", service = "haseb-api" })
+            ? Results.Ok(new { status = "ready", service = "haseb-api", checks = new { database = "ok" } })
             : Results.Json(new { status = "not_ready", service = "haseb-api" },
                 statusCode: StatusCodes.Status503ServiceUnavailable);
     }
@@ -545,6 +585,49 @@ app.MapGet("/health/ready", async (HasebDbContext db, CancellationToken cancella
     }
 }).AllowAnonymous();
 
+// سلامت تفصیلی برای پایش (فقط مدیر تنظیمات): اتصال و مهاجرهای معلق
+// دیتابیس، زمان بالا بودن فرایند و سیاست نگهداری GPS. هیچ راز یا
+// رشته اتصالی برنمی‌گردد. راهنمای هشدار: docs/operations-fa.md بخش پایش.
+var processStartedAt = DateTime.UtcNow;
+app.MapGet("/api/v1/system/health-detail", async (
+    HasebDbContext db, IConfiguration cfg, CancellationToken ct) =>
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var canConnect = false;
+    var pendingMigrations = -1;
+    try
+    {
+        using var timeout = CancellationTokenSource
+            .CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        canConnect = await db.Database.CanConnectAsync(timeout.Token);
+        if (canConnect)
+            pendingMigrations = (await db.Database
+                .GetPendingMigrationsAsync(timeout.Token)).Count();
+    }
+    catch { canConnect = false; }
+    sw.Stop();
+    var body = new
+    {
+        status = canConnect && pendingMigrations == 0 ? "ready" : "degraded",
+        service = "haseb-api",
+        environment = app.Environment.EnvironmentName,
+        uptimeSeconds = (long)(DateTime.UtcNow - processStartedAt).TotalSeconds,
+        checks = new
+        {
+            database = canConnect ? "ok" : "unreachable",
+            databaseLatencyMs = sw.ElapsedMilliseconds,
+            pendingMigrations
+        },
+        gpsRetentionDays = GpsPolicy.RetentionDays(
+            cfg["HASEB_GPS_RETENTION_DAYS"] ?? cfg["Gps:RetentionDays"]),
+        checkedAtUtc = DateTime.UtcNow
+    };
+    return canConnect
+        ? Results.Ok(body)
+        : Results.Json(body, statusCode: StatusCodes.Status503ServiceUnavailable);
+}).RequirePermission("settings.manage");
+
 // بیرون از Development مسیر Swagger صریحاً 404 است (وگرنه سیاست پیش‌فرض
 // احراز هویت روی مسیر ناشناخته 401 می‌دهد و وجود/نبود آن مبهم می‌ماند).
 if (!app.Environment.IsDevelopment())
@@ -554,20 +637,24 @@ app.MapGet("/api/v1", () => Results.Ok(new { name = "حاسب", version = "0.2",
 const string RefreshCookieName = "haseb_refresh";
 
 // احراز هویت (فاز A): ورود، تازه‌سازی نشست، خروج، تغییر رمز و پروفایل.
-// وب refresh token را در کوکی HttpOnly می‌گیرد؛ موبایل با
-// clientType="mobile" آن را در بدنه‌ی پاسخ می‌گیرد.
+// وب refresh token را فقط در کوکی HttpOnly می‌گیرد؛ موبایل فقط با
+// کانفیگ صریح Auth:AllowMobileRefreshTokenInBody و هدر
+// X-Haseb-Client: mobile آن را در بدنه می‌گیرد.
 app.MapPost("/api/v1/auth/login", async (LoginInput input, AuthService auth, HttpContext context) =>
 {
     var result = await auth.LoginAsync(input.Username, input.Password,
         context.Connection.RemoteIpAddress?.ToString(),
         context.Request.Headers.UserAgent.ToString());
     if (result.Status != AuthStatus.Ok) return AuthError(result);
-    return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
+    return TokenResponse(context, result.Value!, input.ClientType,
+        refreshCookieSecure, allowMobileRefreshTokenInBody);
 }).AllowAnonymous().RequireRateLimiting("auth-login");
 
 app.MapPost("/api/v1/auth/refresh", async (RefreshInput input, AuthService auth, HttpContext context) =>
 {
-    var presented = !string.IsNullOrWhiteSpace(input.RefreshToken)
+    // توکن بدنه فقط از موبایلِ مجاز پذیرفته می‌شود؛ وب فقط کوکی.
+    var presented = IsMobileClient(context, allowMobileRefreshTokenInBody)
+            && !string.IsNullOrWhiteSpace(input.RefreshToken)
         ? input.RefreshToken
         : context.Request.Cookies[RefreshCookieName];
     var result = await auth.RefreshAsync(presented,
@@ -578,12 +665,14 @@ app.MapPost("/api/v1/auth/refresh", async (RefreshInput input, AuthService auth,
         ClearRefreshCookie(context, refreshCookieSecure);
         return AuthError(result);
     }
-    return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
+    return TokenResponse(context, result.Value!, input.ClientType,
+        refreshCookieSecure, allowMobileRefreshTokenInBody);
 }).AllowAnonymous().RequireRateLimiting("auth-refresh");
 
 app.MapPost("/api/v1/auth/logout", async (RefreshInput input, AuthService auth, HttpContext context) =>
 {
-    var presented = !string.IsNullOrWhiteSpace(input.RefreshToken)
+    var presented = IsMobileClient(context, allowMobileRefreshTokenInBody)
+            && !string.IsNullOrWhiteSpace(input.RefreshToken)
         ? input.RefreshToken
         : context.Request.Cookies[RefreshCookieName];
     await auth.LogoutAsync(presented);
@@ -609,7 +698,8 @@ app.MapPost("/api/v1/auth/change-password", async (
         context.Connection.RemoteIpAddress?.ToString(),
         context.Request.Headers.UserAgent.ToString());
     if (result.Status != AuthStatus.Ok) return AuthError(result);
-    return TokenResponse(context, result.Value!, input.ClientType, refreshCookieSecure);
+    return TokenResponse(context, result.Value!, input.ClientType,
+        refreshCookieSecure, allowMobileRefreshTokenInBody);
 }).RequireAuthorization();
 
 static int CurrentUserId(ClaimsPrincipal principal) =>
@@ -630,6 +720,7 @@ static object UserProfileBody(UserProfile profile) => new
     roles = profile.Roles.Select(r => new { code = r.Code, name = r.NameFa }),
     permissions = profile.Permissions,
     customerId = profile.CustomerId,
+    branchId = profile.BranchId,
 };
 
 static IResult AuthError<T>(AuthResult<T> result) => result.Status switch
@@ -643,13 +734,20 @@ static IResult AuthError<T>(AuthResult<T> result) => result.Status switch
     _ => Results.BadRequest(new { error = result.Error, code = result.Code }),
 };
 
-// وب: refresh token فقط در کوکی HttpOnly و در بدنه نمی‌آید.
-// موبایل (clientType="mobile"): در بدنه برمی‌گردد تا در انبار امن نگه دارد.
+static bool IsMobileClient(HttpContext context, bool allowMobileInBody) =>
+    allowMobileInBody && string.Equals(
+        context.Request.Headers["X-Haseb-Client"].FirstOrDefault(),
+        "mobile", StringComparison.OrdinalIgnoreCase);
+
+// وب: refresh token فقط در کوکی HttpOnly و هرگز در بدنه نمی‌آید.
+// موبایلِ مجاز (کانفیگ صریح + هدر): در بدنه برمی‌گردد تا در انبار امن
+// نگه دارد. clientType بدنه برای سازگاری پذیرفته ولی نادیده گرفته می‌شود.
 static IResult TokenResponse(HttpContext context, TokenPair pair,
-    string? clientType, bool? cookieSecure)
+    string? clientType, bool? cookieSecure, bool allowMobileInBody)
 {
-    var isMobile = string.Equals(clientType, "mobile",
-        StringComparison.OrdinalIgnoreCase);
+    _ = clientType;
+    context.Response.Headers.CacheControl = "no-store";
+    var isMobile = IsMobileClient(context, allowMobileInBody);
     if (!isMobile)
     {
         context.Response.Cookies.Append(RefreshCookieName, pair.RefreshToken,
@@ -684,13 +782,30 @@ static void ClearRefreshCookie(HttpContext context, bool? cookieSecure) =>
     });
 
 // کالاها
-app.MapGet("/api/v1/products", async (HasebDbContext db) =>
+app.MapGet("/api/v1/products", async (
+    int? page, int? pageSize, HasebDbContext db) =>
 {
-    var products = await db.Products.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
+    var query = db.Products.AsNoTracking().OrderBy(p => p.Id);
+    if (!Pagination.Requested(page, pageSize))
+    {
+        var all = await query.ToListAsync();
+        var allConversions = await db.ProductUnitConversions.AsNoTracking()
+            .OrderBy(c => c.Id).ToListAsync();
+        return Results.Ok(all.Select(p => ProductBody(p,
+            allConversions.Where(c => c.ProductId == p.Id).ToList())));
+    }
+    var (pg, ps) = Pagination.Normalize(page, pageSize);
+    var total = await query.CountAsync();
+    var products = await query.Skip((pg - 1) * ps).Take(ps).ToListAsync();
+    var ids = products.Select(p => p.Id).ToList();
     var conversions = await db.ProductUnitConversions.AsNoTracking()
-        .OrderBy(c => c.Id).ToListAsync();
-    return Results.Ok(products.Select(p => ProductBody(p,
-        conversions.Where(c => c.ProductId == p.Id).ToList())));
+        .Where(c => ids.Contains(c.ProductId)).OrderBy(c => c.Id).ToListAsync();
+    return Results.Ok(new
+    {
+        items = products.Select(p => ProductBody(p,
+            conversions.Where(c => c.ProductId == p.Id).ToList())),
+        total, page = pg, pageSize = ps
+    });
 }).RequirePermission("products.view");
 
 app.MapGet("/api/v1/products/{id:int}", async (int id, HasebDbContext db) =>
@@ -859,7 +974,7 @@ app.MapDelete("/api/v1/products/{id:int}", async (
 
 // نمای موجودی تمام کالاها؛ موجودی فیزیکی، رزروشده و قابل فروش انبار اصلی.
 // هشدار کمبود بر اساس موجودی قابل فروش است (سند طراحی، بخش ۳).
-app.MapGet("/api/v1/inventory", async (HasebDbContext db) =>
+app.MapGet("/api/v1/inventory", async (int? page, int? pageSize, HasebDbContext db) =>
 {
     await ReservationService.ExpireOverdueAsync(db);
     var main = await InventoryService.EnsureDefaultWarehouseAsync(db);
@@ -872,7 +987,7 @@ app.MapGet("/api/v1/inventory", async (HasebDbContext db) =>
     var minimums = await db.Inventories.AsNoTracking()
         .ToDictionaryAsync(i => i.ProductId, i => i.MinimumQuantity);
 
-    return Results.Ok(products.Select(p =>
+    var inventoryItems = products.Select(p =>
     {
         var own = balances.Where(b => b.ProductId == p.Id).ToList();
         var quantity = own.Sum(b => b.Quantity);
@@ -889,7 +1004,15 @@ app.MapGet("/api/v1/inventory", async (HasebDbContext db) =>
             availableQuantity = available, minimumQuantity = minimum,
             isLowStock = available <= minimum
         };
-    }));
+    }).ToList();
+    if (!Pagination.Requested(page, pageSize))
+        return Results.Ok(inventoryItems);
+    var (invPage, invPageSize) = Pagination.Normalize(page, pageSize);
+    return Results.Ok(new
+    {
+        items = Pagination.Slice(inventoryItems, invPage, invPageSize),
+        total = inventoryItems.Count, page = invPage, pageSize = invPageSize
+    });
 }).RequirePermission("inventory.view");
 
 // تنظیم حداقل موجودی
@@ -1016,12 +1139,18 @@ app.MapPost("/api/v1/inventory/receipts", async (
 }).RequirePermission("inventory.receive");
 
 // تاریخچه سراسری گردش انبار؛ جدیدترین ۲۰۰ رویداد
-app.MapGet("/api/v1/inventory/movements", async (HasebDbContext db) =>
+app.MapGet("/api/v1/inventory/movements", async (
+    int? page, int? pageSize, HasebDbContext db) =>
 {
-    var movements = await db.StockMovements.AsNoTracking()
+    var movementQuery = db.StockMovements.AsNoTracking()
         .OrderByDescending(m => m.CreatedAt)
-        .ThenByDescending(m => m.Id)
-        .Take(200)
+        .ThenByDescending(m => m.Id);
+    var (movPage, movPageSize) = Pagination.Normalize(page, pageSize, 200, 500);
+    var movementTotal = Pagination.Requested(page, pageSize)
+        ? await movementQuery.CountAsync() : 0;
+    var movements = await (Pagination.Requested(page, pageSize)
+            ? movementQuery.Skip((movPage - 1) * movPageSize).Take(movPageSize)
+            : movementQuery.Take(200))
         .Select(m => new
         {
             m.Id, m.ProductId, productName = m.Product!.Name, productCode = m.Product.Code,
@@ -1034,7 +1163,13 @@ app.MapGet("/api/v1/inventory/movements", async (HasebDbContext db) =>
         })
         .ToListAsync();
 
-    return Results.Ok(movements);
+    return Pagination.Requested(page, pageSize)
+        ? Results.Ok(new
+        {
+            items = movements, total = movementTotal,
+            page = movPage, pageSize = movPageSize
+        })
+        : Results.Ok(movements);
 }).RequirePermission("inventory.view");
 
 // تاریخچه گردش یک کالا
@@ -2011,6 +2146,7 @@ static object OrderBody(SalesOrder o) => new
         productCode = l.Product?.Code, productName = l.Product?.Name,
         baseUnit = l.Product?.Unit,
         l.Quantity, l.Unit, l.BaseQuantity, l.UnitPrice,
+        l.ApprovedUnitPrice,
         l.PriceSource,
         priceSourceLabel = l.PriceSource == "ManualOverride"
             ? "قیمت دستی" : PriceSources.Label(l.PriceSource),
@@ -2126,10 +2262,11 @@ app.MapPost("/api/v1/orders", async (
 }).RequirePermission("orders.create");
 
 app.MapPut("/api/v1/orders/{id:int}", async (
-    int id, OrderInput input, HasebDbContext db) =>
+    int id, OrderInput input, HasebDbContext db, HttpContext context) =>
 {
     var result = await OrderService.UpdateDraftAsync(
-        db, id, ToOrderRequest(input, null), salesSettings);
+        db, id, ToOrderRequest(input, null), salesSettings,
+        actor: Actor(context));
     return result.Order is null || result.Status is OrderResultStatus.BadRequest
             or OrderResultStatus.NotFound or OrderResultStatus.Conflict
         ? OrderError(result)
@@ -2522,7 +2659,8 @@ app.MapGet("/api/v1/invoices/{id:int}", async (int id, HasebDbContext db) =>
 }).RequirePermission("invoices.view");
 
 app.MapGet("/api/v1/returns", async (
-    int? customerId, int? orderId, string? status, HasebDbContext db) =>
+    int? customerId, int? orderId, string? status,
+    int? page, int? pageSize, HasebDbContext db) =>
 {
     var query = db.SalesReturns.AsNoTracking()
         .Include(r => r.Customer).Include(r => r.SalesOrder)
@@ -2536,8 +2674,17 @@ app.MapGet("/api/v1/returns", async (
         query = query.Where(r => r.SalesOrderId == orderId);
     if (!string.IsNullOrWhiteSpace(status))
         query = query.Where(r => r.Status == status.Trim());
-    var returns = await query.OrderByDescending(r => r.Id).ToListAsync();
-    return Results.Ok(new { items = returns.Select(ReturnBody), total = returns.Count });
+    var returnTotal = await query.CountAsync();
+    var (retPage, retPageSize) = Pagination.Normalize(page, pageSize);
+    var returns = Pagination.Requested(page, pageSize)
+        ? await query.OrderByDescending(r => r.Id)
+            .Skip((retPage - 1) * retPageSize).Take(retPageSize).ToListAsync()
+        : await query.OrderByDescending(r => r.Id).ToListAsync();
+    return Results.Ok(new
+    {
+        items = returns.Select(ReturnBody), total = returnTotal,
+        page = retPage, pageSize = retPageSize
+    });
 }).RequirePermission("returns.view");
 
 app.MapGet("/api/v1/returns/{id:int}", async (int id, HasebDbContext db) =>
@@ -2572,7 +2719,8 @@ app.MapPost("/api/v1/returns/{id:int}/approve", async (
 }).RequirePermission("returns.approve");
 
 app.MapGet("/api/v1/payments", async (
-    int? customerId, bool? includeReversed, HasebDbContext db) =>
+    int? customerId, bool? includeReversed,
+    int? page, int? pageSize, HasebDbContext db) =>
 {
     var query = db.CustomerPayments.AsNoTracking()
         .Include(p => p.Customer)
@@ -2583,10 +2731,16 @@ app.MapGet("/api/v1/payments", async (
         query = query.Where(p => p.CustomerId == customerId);
     if (includeReversed != true)
         query = query.Where(p => !p.IsReversed);
-    var payments = await query.OrderByDescending(p => p.Id).ToListAsync();
+    var paymentTotal = await query.CountAsync();
+    var (payPage, payPageSize) = Pagination.Normalize(page, pageSize);
+    var payments = Pagination.Requested(page, pageSize)
+        ? await query.OrderByDescending(p => p.Id)
+            .Skip((payPage - 1) * payPageSize).Take(payPageSize).ToListAsync()
+        : await query.OrderByDescending(p => p.Id).ToListAsync();
     return Results.Ok(new
     {
-        items = payments.Select(PaymentBody), total = payments.Count
+        items = payments.Select(PaymentBody), total = paymentTotal,
+        page = payPage, pageSize = payPageSize
     });
 }).RequirePermission("payments.view");
 
@@ -3994,9 +4148,10 @@ static (ReportRange? Range, IResult? Error) ReportRangeOrError(
 }
 
 app.MapGet("/api/v1/finance/reports/customer-aging", async (
-    DateOnly? asOf, HasebDbContext db) =>
+    DateOnly? asOf, HasebDbContext db, HttpContext context) =>
     Results.Ok(await ReportService.CustomerAgingAsync(db,
-        asOf ?? DateOnly.FromDateTime(DateTime.UtcNow))))
+        asOf ?? DateOnly.FromDateTime(DateTime.UtcNow),
+        branchId: Actor(context)?.BranchId)))
     .RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/supplier-aging", async (
@@ -4006,11 +4161,12 @@ app.MapGet("/api/v1/finance/reports/supplier-aging", async (
     .RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/customer-due", async (
-    DateOnly? asOf, int? withinDays, HasebDbContext db) =>
+    DateOnly? asOf, int? withinDays, HasebDbContext db,
+    HttpContext context) =>
 {
     var day = asOf ?? DateOnly.FromDateTime(DateTime.UtcNow);
     var items = await ReportService.CustomerDueAsync(db, day,
-        withinDays ?? 7);
+        withinDays ?? 7, branchId: Actor(context)?.BranchId);
     return Results.Ok(new
     {
         asOf = day, withinDays = withinDays ?? 7, items,
@@ -4036,13 +4192,14 @@ app.MapGet("/api/v1/finance/reports/supplier-due", async (
 }).RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/sales", async (
-    DateTime? from, DateTime? to, string? groupBy, HasebDbContext db) =>
+    DateTime? from, DateTime? to, string? groupBy, HasebDbContext db,
+    HttpContext context) =>
 {
     var (range, error) = ReportRangeOrError(from, to);
     if (error is not null)
         return error;
     return Results.Ok(await ReportService.SalesAsync(db, range!,
-        groupBy ?? "day"));
+        groupBy ?? "day", branchId: Actor(context)?.BranchId));
 }).RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/purchases", async (
@@ -4067,17 +4224,20 @@ app.MapGet("/api/v1/finance/reports/cash-flow", async (
 }).RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/inventory-valuation", async (
-    HasebDbContext db) =>
-    Results.Ok(await ReportService.InventoryValuationAsync(db)))
+    HasebDbContext db, HttpContext context) =>
+    Results.Ok(await ReportService.InventoryValuationAsync(db,
+        branchId: Actor(context)?.BranchId)))
     .RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/stock-movements", async (
-    DateTime? from, DateTime? to, HasebDbContext db) =>
+    DateTime? from, DateTime? to, HasebDbContext db,
+    HttpContext context) =>
 {
     var (range, error) = ReportRangeOrError(from, to);
     if (error is not null)
         return error;
-    return Results.Ok(await ReportService.StockMovementsAsync(db, range!));
+    return Results.Ok(await ReportService.StockMovementsAsync(db, range!,
+        branchId: Actor(context)?.BranchId));
 }).RequirePermission("finance.reports.view");
 
 app.MapGet("/api/v1/finance/reports/tax-summary", async (
@@ -4092,7 +4252,7 @@ app.MapGet("/api/v1/finance/reports/tax-summary", async (
 app.MapGet("/api/v1/finance/reports/{report}.csv", async (
     string report, DateTime? from, DateTime? to, string? groupBy,
     DateOnly? asOf, int? withinDays, int? treasuryAccountId,
-    HasebDbContext db) =>
+    HasebDbContext db, HttpContext context) =>
 {
     var (range, error) = ReportRangeOrError(from, to);
     if (error is not null)
@@ -4100,7 +4260,8 @@ app.MapGet("/api/v1/finance/reports/{report}.csv", async (
     var csv = await ReportService.CsvAsync(db, report, range!,
         groupBy ?? (report == "purchases" ? "supplier" : "day"),
         asOf ?? DateOnly.FromDateTime(DateTime.UtcNow),
-        withinDays ?? 7, treasuryAccountId);
+        withinDays ?? 7, treasuryAccountId,
+        branchId: Actor(context)?.BranchId);
     return csv is null
         ? Results.NotFound(new { error = "گزارش پیدا نشد." })
         : Results.File(System.Text.Encoding.UTF8.GetBytes(csv.Value.Content),
@@ -4309,7 +4470,8 @@ static object AdminUserBody(AdminUserView u) => new
     u.Id, u.Username, u.DisplayName, u.IsActive, u.MustChangePassword,
     u.LastLoginAtUtc, u.CreatedAtUtc, roles = u.RoleCodes,
     customerId = u.CustomerId, customerCode = u.CustomerCode,
-    customerName = u.CustomerName
+    customerName = u.CustomerName,
+    branchId = u.BranchId, branchName = u.BranchName
 };
 
 static object AdminRoleBody(AdminRoleView r) => new
@@ -4338,7 +4500,7 @@ app.MapPost("/api/v1/users", async (
 {
     var result = await admin.CreateUserAsync(Actor(context)!,
         input.Username, input.DisplayName, input.TemporaryPassword,
-        input.RoleCodes, input.CustomerId);
+        input.RoleCodes, input.CustomerId, input.BranchId);
     return result.Value is null
         ? AdminError(result)
         : Results.Created($"/api/v1/users/{result.Value.Id}",
@@ -4351,7 +4513,7 @@ app.MapPut("/api/v1/users/{id:int}", async (
 {
     var result = await admin.UpdateUserAsync(Actor(context)!, id,
         input.DisplayName, input.IsActive, input.RoleCodes,
-        input.CustomerId);
+        input.CustomerId, input.BranchId, input.ClearBranch);
     return result.Value is null
         ? AdminError(result)
         : Results.Ok(AdminUserBody(result.Value));
@@ -4918,7 +5080,8 @@ app.MapDistributionEndpoints(distributionSettings, closingSettings);
 app.MapPortalEndpoints();
 
 // صندوق فروشگاهی و انبارگردانی تصویری روزانه.
-app.MapRetailEndpoints(salesSettings.TaxRatePercent);
+app.MapRetailEndpoints(salesSettings.TaxRatePercent,
+    salesSettings.MaxDiscountPercent);
 
 // ورود دسته‌ای کالا/مشتری از CSV/Excel، انبارگردانی دوره‌ای و بارکد.
 app.MapImportStocktakeEndpoints();
@@ -5121,9 +5284,12 @@ record ChangePasswordInput(string? CurrentPassword = null,
 record CreateUserInput(string? Username = null, string? DisplayName = null,
     string? TemporaryPassword = null, List<string>? RoleCodes = null,
     // فقط برای نقش «مشتری» (customer-portal)؛ مشتریِ وصل به حساب درگاه.
-    int? CustomerId = null);
+    int? CustomerId = null,
+    // شعبه‌ی کاربر داخلی برای ایزولاسیون شعبه‌ای؛ خالی یعنی همه‌ی شعبه‌ها.
+    int? BranchId = null);
 record UpdateUserInput(string? DisplayName = null, bool? IsActive = null,
-    List<string>? RoleCodes = null, int? CustomerId = null);
+    List<string>? RoleCodes = null, int? CustomerId = null,
+    int? BranchId = null, bool ClearBranch = false);
 record ResetPasswordInput(string? TemporaryPassword = null);
 record CreateRoleInput(string? Code = null, string? NameFa = null,
     string? DescriptionFa = null, List<string>? PermissionCodes = null);

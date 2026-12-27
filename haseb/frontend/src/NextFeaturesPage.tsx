@@ -20,6 +20,9 @@ const statusFa: Record<string, string> = {
 const sourceFa: Record<string, string> = {
   Sale: 'فروش', Purchase: 'خرید', Payroll: 'حقوق', PayrollPayment: 'پرداخت حقوق',
   Reversal: 'برگشت سند', Manual: 'دستی', Treasury: 'خزانه',
+  SalesInvoice: 'فاکتور فروش', PurchaseInvoice: 'فاکتور خرید',
+  CustomerReceipt: 'دریافت مشتری', SupplierPayment: 'پرداخت تأمین‌کننده',
+  PosSale: 'فروش صندوق', FinancialDocument: 'سند خزانه',
 }
 const fa = (map: Record<string, string>, v: string) => map[v] || v || '—'
 
@@ -37,7 +40,12 @@ export function NextFeaturesPage() {
   const [slots, setSlots] = useState<any[]>([])
   const [emp, setEmp] = useState({ code: '', fullName: '', baseSalary: '' })
   const [period, setPeriod] = useState('')
-  const [buyer, setBuyer] = useState({ buyerName: '', buyerTaxId: '', subtotal: '', taxAmount: '' })
+  const [periodFrom, setPeriodFrom] = useState('')
+  const [periodTo, setPeriodTo] = useState('')
+  const [runs, setRuns] = useState<any[]>([])
+  const [invoices, setInvoices] = useState<any[]>([])
+  const [recon, setRecon] = useState<any>(null)
+  const [buyer, setBuyer] = useState({ salesInvoiceId: '', buyerTaxId: '' })
   const [tripId, setTripId] = useState('')
   const [route, setRoute] = useState<any>(null)
   const [slotId, setSlotId] = useState('')
@@ -46,11 +54,13 @@ export function NextFeaturesPage() {
 
   const load = async () => {
     try {
-      const [a, r, j, e, t, s, tr, sl] = await Promise.all([
+      const [a, r, j, e, t, s, tr, sl, pr, inv, rc] = await Promise.all([
         apiFetch('/api/v1/accounting/accounts'), apiFetch('/api/v1/accounting/reports'),
         apiFetch('/api/v1/accounting/journal'), apiFetch('/api/v1/payroll/employees'),
         apiFetch('/api/v1/tax/einvoices'), apiFetch('/api/v1/visual/ai-suggestions'),
         apiFetch('/api/v1/distribution/trips'), apiFetch('/api/v1/visual/slots'),
+        apiFetch('/api/v1/payroll/runs'), apiFetch('/api/v1/invoices?pageSize=100'),
+        apiFetch('/api/v1/accounting/reconciliation'),
       ])
       if (a.ok) setAccounts(await a.json())
       if (r.ok) setReport(await r.json())
@@ -60,6 +70,9 @@ export function NextFeaturesPage() {
       if (s.ok) setSuggestions(await s.json())
       if (tr.ok) { const d = await tr.json(); setTrips(d.items || []) }
       if (sl.ok) { const d = await sl.json(); setSlots(d.items || []) }
+      if (pr.ok) setRuns(await pr.json())
+      if (inv.ok) { const d = await inv.json(); setInvoices(d.items || []) }
+      if (rc.ok) setRecon(await rc.json())
     } catch (err) { setError(err instanceof Error ? err.message : 'خطا') }
   }
   useEffect(() => { load() }, [])
@@ -67,7 +80,10 @@ export function NextFeaturesPage() {
   const post = async (url: string, data: any, msg: string) => {
     try {
       setError(''); setNotice('')
-      const b = await body(await apiFetch(url, { method: 'POST', body: JSON.stringify(data) }))
+      const b = await body(await apiFetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      }))
       setNotice(msg); await load(); return b
     } catch (err) { setError(err instanceof Error ? err.message : 'خطا') }
   }
@@ -101,7 +117,7 @@ export function NextFeaturesPage() {
         }
         if (size >= 80) components++
       }
-      setAi({ count: components, confidence: components ? 0.55 : 0.2, name: file.name })
+      setAi({ count: components, confidence: null, name: file.name })
       setNotice('شمارش آزمایشی انجام شد؛ حتماً با چشم تأیید کنید.')
     }
     img.src = URL.createObjectURL(file)
@@ -142,6 +158,11 @@ export function NextFeaturesPage() {
             ))}</tbody>
           </table></div>
         </div>
+        <div className="table-card"><h3 className="next-card-title">آشتی اسناد واقعی با دفتر</h3>
+          <p className="next-note">سندخورده: {money(recon?.postedCount)} — جاافتاده: {money(recon?.missingCount)} — ناهم‌خوان: {money(recon?.mismatchedCount)}. سند خودکار فقط از فاکتور، دریافت، پرداخت و سند خزانه‌ی واقعی ساخته می‌شود؛ مبلغ دستی گرفته نمی‌شود.</p>
+          <button className="primary-button" disabled={!recon?.missingCount}
+            onClick={() => post('/api/v1/accounting/reconciliation/post-missing', {}, 'اسناد جاافتاده ثبت شدند.')}>ثبت اسناد جاافتاده</button>
+        </div>
         <div className="table-card"><h3 className="next-card-title">دفتر روزنامه</h3>
           <div className="table-wrap"><table>
             <thead><tr><th>شماره</th><th>شرح</th><th>منبع</th><th>مبلغ</th><th>وضعیت</th></tr></thead>
@@ -167,9 +188,26 @@ export function NextFeaturesPage() {
           <h3 className="next-card-title">محاسبه حقوق دوره</h3>
           <div className="form-row">
             <label>نام دوره<input placeholder="مثل ۱۴۰۵-۰۹" value={period} onChange={e => setPeriod(e.target.value)} /></label>
-            <button className="primary-button" disabled={!period}
-              onClick={async () => { const run = await post('/api/v1/payroll/runs', { periodName: period }, 'حقوق محاسبه شد.'); if (run?.id) setNotice(`حقوق دوره «${period}» محاسبه شد؛ جمع خالص ${money(run.totalNet)} تومان.`) }}>محاسبه حقوق</button>
+            <label>از تاریخ<input type="date" value={periodFrom} onChange={e => setPeriodFrom(e.target.value)} /></label>
+            <label>تا تاریخ<input type="date" value={periodTo} onChange={e => setPeriodTo(e.target.value)} /></label>
+            <button className="primary-button" disabled={!period || !periodFrom || !periodTo}
+              onClick={async () => { const run = await post('/api/v1/payroll/runs', { periodName: period, periodFrom, periodTo }, 'حقوق محاسبه شد.'); if (run?.id) setNotice(`حقوق دوره «${period}» محاسبه شد؛ جمع خالص ${money(run.totalNet)} تومان.`) }}>محاسبه حقوق</button>
           </div>
+          <p className="next-note">حضور و اضافه‌کاری فقط داخل همین بازه حساب می‌شود و برای هر دوره فقط یک اجرا ساخته می‌شود. تأیید و پرداخت باید با نفرهای جدا از سازنده انجام شود.</p>
+        </div>
+        <div className="table-card"><h3 className="next-card-title">اجراهای حقوق</h3>
+          <div className="table-wrap"><table>
+            <thead><tr><th>دوره</th><th>بازه</th><th>ناخالص</th><th>کسورات</th><th>خالص</th><th>وضعیت</th><th>تأیید</th><th>پرداخت</th></tr></thead>
+            <tbody>{runs.map((r: any) => (
+              <tr key={r.id}><td>{r.periodName}</td><td>{r.periodFrom} تا {r.periodTo}</td>
+                <td>{money(r.totalGross)}</td><td>{money(r.totalDeductions)}</td><td>{money(r.totalNet)}</td>
+                <td>{fa(statusFa, r.status)}</td>
+                <td>{r.status === 'Draft'
+                  ? <button onClick={() => post(`/api/v1/payroll/runs/${r.id}/approve`, {}, 'حقوق تأیید و سندش ثبت شد.')}>تأیید</button> : '—'}</td>
+                <td>{r.status === 'Approved'
+                  ? <button onClick={() => post(`/api/v1/payroll/runs/${r.id}/pay`, {}, 'حقوق پرداخت شد.')}>پرداخت</button> : '—'}</td></tr>
+            ))}</tbody>
+          </table></div>
         </div>
         <div className="table-card"><h3 className="next-card-title">کارکنان</h3>
           <div className="table-wrap"><table>
@@ -186,13 +224,19 @@ export function NextFeaturesPage() {
         <div className="table-card">
           <h3 className="next-card-title">آماده‌سازی صورتحساب الکترونیکی</h3>
           <div className="form-row">
-            <label>نام خریدار<input placeholder="نام خریدار" value={buyer.buyerName} onChange={e => setBuyer({ ...buyer, buyerName: e.target.value })} /></label>
-            <label>شناسه مالیاتی خریدار<input placeholder="شناسه مالیاتی" inputMode="numeric" value={buyer.buyerTaxId} onChange={e => setBuyer({ ...buyer, buyerTaxId: e.target.value })} /></label>
-            <label>مبلغ قبل از مالیات (تومان)<input placeholder="مثل ۱۰۰٬۰۰۰" inputMode="numeric" value={buyer.subtotal} onChange={e => setBuyer({ ...buyer, subtotal: e.target.value })} /></label>
-            <label>مالیات (تومان)<input placeholder="مثل ۱۰٬۰۰۰" inputMode="numeric" value={buyer.taxAmount} onChange={e => setBuyer({ ...buyer, taxAmount: e.target.value })} /></label>
-            <button className="primary-button" disabled={!buyer.buyerName || !buyer.subtotal}
-              onClick={() => post('/api/v1/tax/einvoices', { buyerName: buyer.buyerName, buyerTaxId: buyer.buyerTaxId, subtotal: Number(buyer.subtotal.replace(/[^\d]/g, '')), taxAmount: Number(buyer.taxAmount.replace(/[^\d]/g, '') || 0) }, 'صورتحساب آماده شد.')}>آماده‌سازی صورتحساب</button>
+            <label>فاکتور فروش واقعی
+              <select value={buyer.salesInvoiceId} onChange={e => setBuyer({ ...buyer, salesInvoiceId: e.target.value })}>
+                <option value="">فاکتور را انتخاب کنید…</option>
+                {invoices.map((inv: any) => (
+                  <option key={inv.id} value={inv.id}>{inv.invoiceNumber} — {inv.customerName} — {money(inv.grandTotal)} تومان</option>
+                ))}
+              </select>
+            </label>
+            <label>شناسه مالیاتی خریدار (اگر روی مشتری نیست)<input placeholder="شناسه مالیاتی" inputMode="numeric" value={buyer.buyerTaxId} onChange={e => setBuyer({ ...buyer, buyerTaxId: e.target.value })} /></label>
+            <button className="primary-button" disabled={!buyer.salesInvoiceId}
+              onClick={() => post('/api/v1/tax/einvoices', { salesInvoiceId: Number(buyer.salesInvoiceId), buyerTaxId: buyer.buyerTaxId || null }, 'صورتحساب از فاکتور واقعی آماده شد.')}>آماده‌سازی صورتحساب</button>
           </div>
+          <p className="next-note">خریدار و مبلغ‌ها از خود فاکتور فروش خوانده می‌شود؛ مبلغ دستی گرفته نمی‌شود و برای هر فاکتور فقط یک صورتحساب ساخته می‌شود.</p>
         </div>
         <div className="table-card"><h3 className="next-card-title">صورتحساب‌ها</h3>
           <div className="table-wrap"><table>
@@ -226,6 +270,7 @@ export function NextFeaturesPage() {
               onClick={async () => { try { setError(''); setRoute(await body(await apiFetch(`/api/v1/distribution/trips/${tripId}/route-suggestion`))) } catch (err) { setError(err instanceof Error ? err.message : 'خطا') } }}>پیشنهاد ترتیب توقف</button>
           </div>
           {trips.length === 0 && <p className="next-note">سفری برای انتخاب نیست؛ اول در بخش «سفرهای توزیع» سفر بسازید.</p>}
+          <p className="next-note">موقعیت فقط برای سفر باز و راننده‌ی همان سفر ثبت می‌شود؛ سفر تکمیل/بسته/لغوشده موقعیت نمی‌پذیرد و موقعیت‌ها پس از دوره‌ی نگهداری (پیش‌فرض ۹۰ روز) پاک‌سازی می‌شوند.</p>
           {route && (route.stops?.length
             ? <ol className="next-route">{route.stops.map((s: any) => (
                 <li key={s.stopId}>{s.customerName} — <a href={s.mapUrl} target="_blank" rel="noreferrer">نمایش روی نقشه</a></li>))}</ol>
@@ -234,7 +279,7 @@ export function NextFeaturesPage() {
       </>}
 
       {tab === 'ai' && <>
-        <p className="next-note">نمونه آزمایشی: بسته‌های تیره و جدا در عکس شمرده می‌شوند؛ برای قفسه واقعی فقط پیشنهاد است و تأیید انسانی لازم دارد.</p>
+        <p className="next-note">نمونه آزمایشی: بسته‌های تیره و جدا در عکس شمرده می‌شوند؛ دقت آن روی قفسه واقعی اندازه‌گیری نشده، اطمینان کالیبره‌نشده است، عکس روی سرور ذخیره نمی‌شود و تأیید انسانی لازم دارد. تأیید شمارش موجودی انبار را تغییر نمی‌دهد.</p>
         <div className="table-card">
           <h3 className="next-card-title">شمارش تازه از عکس قفسه</h3>
           <div className="form-row">
@@ -248,9 +293,9 @@ export function NextFeaturesPage() {
             </label>
             <label>عکس قفسه<input type="file" accept="image/*" onChange={e => e.target.files?.[0] && analyzeImage(e.target.files[0])} /></label>
             {ai && <div className="next-ai-result">
-              <strong>پیشنهاد شمارش: {ai.count} عدد، اطمینان {Math.round(ai.confidence * 100)}٪</strong>
+              <strong>پیشنهاد شمارش آزمایشی: {ai.count} عدد — اطمینان کالیبره‌نشده و نامشخص؛ عکس روی سرور ذخیره نمی‌شود</strong>
               <button className="primary-button" disabled={!slotId}
-                onClick={() => post('/api/v1/visual/ai-suggestions', { shelfSlotId: Number(slotId), imageRef: ai.name, suggestedCount: ai.count, confidence: ai.confidence }, 'پیشنهاد شمارش ثبت شد؛ حالا در جدول زیر تأییدش کنید.')}>ثبت پیشنهاد</button>
+                onClick={() => post('/api/v1/visual/ai-suggestions', { shelfSlotId: Number(slotId), imageRef: `local-file:${ai.name}`, suggestedCount: ai.count, confidence: null }, 'پیشنهاد شمارش ثبت شد؛ حالا در جدول زیر تأییدش کنید.')}>ثبت پیشنهاد</button>
             </div>}
           </div>
           {slots.length === 0 && <p className="next-note">قفسه‌ای تعریف نشده است؛ اول در «صندوق و انبارگردانی تصویری» قفسه بسازید.</p>}
@@ -259,7 +304,7 @@ export function NextFeaturesPage() {
           <div className="table-wrap"><table>
             <thead><tr><th>قفسه</th><th>پیشنهاد</th><th>اطمینان</th><th>وضعیت</th><th>عدد تأییدشده</th><th>تأیید انسانی</th></tr></thead>
             <tbody>{suggestions.map((s: any) => (
-              <tr key={s.id}><td>{slotName(s.shelfSlotId)}</td><td>{s.suggestedCount}</td><td>{Math.round(s.confidence * 100)}٪</td>
+              <tr key={s.id}><td>{slotName(s.shelfSlotId)}</td><td>{s.suggestedCount}</td><td>{s.confidence == null ? 'نامشخص (کالیبره‌نشده)' : `${Math.round(s.confidence * 100)}٪ (تأییدنشده)`}</td>
                 <td>{fa(statusFa, s.status)}</td>
                 <td>{s.status === 'Confirmed'
                   ? (s.confirmedCount ?? '—')

@@ -22,6 +22,14 @@
 #   حالت مستقیم: PGHOST (پیش‌فرض 127.0.0.1)، PGPORT (پیش‌فرض 5432)،
 #   PGPASSWORD (فقط از محیط خوانده می‌شود و هرگز چاپ نمی‌شود)
 #
+# رمزنگاری اختیاری (پیشنهادشده برای کپی برون‌سروری):
+#   HASEB_BACKUP_ENCRYPT=age     + HASEB_BACKUP_AGE_RECIPIENT=age1...
+#                                (یا HASEB_BACKUP_AGE_RECIPIENT_FILE)
+#   HASEB_BACKUP_ENCRYPT=openssl + HASEB_BACKUP_PASSPHRASE_FILE=/path/pass
+# خروجی رمزنگاری‌شده .dump.age یا .dump.enc است و چک‌سام روی همان
+# فایل رمزنگاری‌شده ساخته می‌شود. کلید خصوصی/رمز عبور را جدا از
+# پشتیبان نگه دارید؛ بدون آن بازیابی ممکن نیست.
+#
 # خروجی: فایل haseb-YYYYMMDD-HHMMSS.dump (قالب custom خود PostgreSQL) و
 # فایل هم‌نام با پسوند .sha256 برای بررسی سلامت فایل هنگام بازیابی.
 # رمز دیتابیس در هیچ خروجی‌ای چاپ نمی‌شود.
@@ -129,6 +137,43 @@ fi
 mv "$TMP_FILE" "$BACKUP_FILE"
 trap - EXIT
 
+# رمزنگاری اختیاری: فایل خام فقط بعد از موفقیت رمزنگاری حذف می‌شود.
+ENCRYPT="${HASEB_BACKUP_ENCRYPT:-}"
+if [ -n "$ENCRYPT" ]; then
+  case "$ENCRYPT" in
+    age)
+      command -v age >/dev/null 2>&1 || fail "ابزار age نصب نیست."
+      if [ -n "${HASEB_BACKUP_AGE_RECIPIENT_FILE:-}" ]; then
+        [ -f "$HASEB_BACKUP_AGE_RECIPIENT_FILE" ] || fail "فایل گیرنده‌ی age پیدا نشد."
+        age -R "$HASEB_BACKUP_AGE_RECIPIENT_FILE" -o "$BACKUP_FILE.age.partial" "$BACKUP_FILE" \
+          || fail "رمزنگاری age ناموفق بود؛ فایل خام نگه داشته شد: $BACKUP_FILE"
+      elif [ -n "${HASEB_BACKUP_AGE_RECIPIENT:-}" ]; then
+        age -r "$HASEB_BACKUP_AGE_RECIPIENT" -o "$BACKUP_FILE.age.partial" "$BACKUP_FILE" \
+          || fail "رمزنگاری age ناموفق بود؛ فایل خام نگه داشته شد: $BACKUP_FILE"
+      else
+        fail "برای age باید HASEB_BACKUP_AGE_RECIPIENT یا HASEB_BACKUP_AGE_RECIPIENT_FILE تنظیم شود."
+      fi
+      mv "$BACKUP_FILE.age.partial" "$BACKUP_FILE.age"
+      rm -f "$BACKUP_FILE"
+      BACKUP_FILE="$BACKUP_FILE.age"
+      ;;
+    openssl)
+      command -v openssl >/dev/null 2>&1 || fail "ابزار openssl نصب نیست."
+      [ -n "${HASEB_BACKUP_PASSPHRASE_FILE:-}" ] || fail "برای openssl باید HASEB_BACKUP_PASSPHRASE_FILE (فایل رمز عبور، chmod 600) تنظیم شود؛ رمز در خط فرمان داده نمی‌شود."
+      [ -f "$HASEB_BACKUP_PASSPHRASE_FILE" ] || fail "فایل رمز عبور پشتیبان پیدا نشد."
+      openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+        -pass "file:$HASEB_BACKUP_PASSPHRASE_FILE" \
+        -in "$BACKUP_FILE" -out "$BACKUP_FILE.enc.partial" \
+        || fail "رمزنگاری openssl ناموفق بود؛ فایل خام نگه داشته شد: $BACKUP_FILE"
+      mv "$BACKUP_FILE.enc.partial" "$BACKUP_FILE.enc"
+      rm -f "$BACKUP_FILE"
+      BACKUP_FILE="$BACKUP_FILE.enc"
+      ;;
+    *) fail "HASEB_BACKUP_ENCRYPT نامعتبر است: $ENCRYPT (فقط age یا openssl یا خالی)" ;;
+  esac
+  log "پشتیبان رمزنگاری شد ($ENCRYPT): $BACKUP_FILE"
+fi
+
 # چک‌سام برای تشخیص خرابی/دست‌کاری فایل هنگام بازیابی.
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$BACKUP_DIR" && sha256sum "$(basename "$BACKUP_FILE")" > "$(basename "$BACKUP_FILE").sha256")
@@ -145,7 +190,7 @@ log "پشتیبان ساخته شد: $BACKUP_FILE ($SIZE)"
 prune() {
   local old
   if [ "$RETENTION_DAYS" -gt 0 ] 2>/dev/null; then
-    find "$BACKUP_DIR" -maxdepth 1 -name 'haseb-*.dump' -type f \
+    find "$BACKUP_DIR" -maxdepth 1 \( -name 'haseb-*.dump' -o -name 'haseb-*.dump.age' -o -name 'haseb-*.dump.enc' \) -type f \
       -mtime "+$RETENTION_DAYS" -print | while IFS= read -r old; do
         log "حذف پشتیبان قدیمی (بیش از $RETENTION_DAYS روز): $old"
         rm -f "$old" "$old.sha256"
@@ -153,7 +198,8 @@ prune() {
   fi
   if [ "$RETENTION_COUNT" -gt 0 ] 2>/dev/null; then
     # جدیدترین‌ها می‌مانند؛ بقیه حذف می‌شوند. تازه‌ترین پشتیبان هرگز حذف نمی‌شود.
-    ls -1t "$BACKUP_DIR"/haseb-*.dump 2>/dev/null | tail -n "+$((RETENTION_COUNT + 1))" \
+    # shellcheck disable=SC2012 # نام فایل‌ها را خودمان می‌سازیم (تاریخ و پسوند ثابت)
+    ls -1t "$BACKUP_DIR"/haseb-*.dump "$BACKUP_DIR"/haseb-*.dump.age "$BACKUP_DIR"/haseb-*.dump.enc 2>/dev/null | tail -n "+$((RETENTION_COUNT + 1))" \
       | while IFS= read -r old; do
           [ "$old" = "$BACKUP_FILE" ] && continue
           log "حذف پشتیبان اضافی (بیش از $RETENTION_COUNT عدد): $old"

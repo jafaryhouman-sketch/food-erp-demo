@@ -54,10 +54,10 @@ git push
 | تست‌های ریشه | `npm test` | موتور سفارش جاوااسکریپت (`test/order-engine.test.js`) |
 | بک‌اند | `dotnet build` + `dotnet test` روی `haseb/backend/Haseb.Api.Tests` | کامپایل API و تست‌های خودکار .NET |
 | فرانت‌اند | `npm ci` + `npm run build` در `haseb/frontend` | تایپ‌چک TypeScript و ساخت React |
-| Compose | `docker compose config` برای هر دو فایل توسعه و تولید | سالم بودن فایل‌های اجرا و متغیرهای اجباری |
+| Compose | `docker compose config` برای توسعه، تولید و تولید+TLS و `shellcheck` اسکریپت‌ها | سالم بودن فایل‌های اجرا، متغیرهای اجباری و اسکریپت پشتیبان/بازیابی |
 | تست دود Docker | `docker compose up` + `haseb/scripts/smoke-test.sh` | کل سیستم واقعاً بالا می‌آید و چرخه‌ی ورود تا فاکتور و وصول و پشتیبان‌گیری کار می‌کند |
 
-تست‌ها روی هر push به `implementation-v0.1` و هر Pull Request به همین شاخه
+تست‌ها روی هر push به `implementation-v0.1` و شاخه‌های `fix/**` و `feature/**` و هر Pull Request به `implementation-v0.1`
 اجرا می‌شوند و از تب Actions هم می‌شود دستی اجراشان کرد (workflow_dispatch).
 
 ## پیشنهاد: محافظت از شاخه (Branch protection)

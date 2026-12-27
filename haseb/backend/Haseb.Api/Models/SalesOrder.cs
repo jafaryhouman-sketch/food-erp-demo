@@ -127,6 +127,10 @@ public class SalesOrderLine
     public string Unit { get; set; } = "";
     public decimal BaseQuantity { get; set; }
     public decimal UnitPrice { get; set; }
+    // قیمت مصوب (لیست قیمت مشتری/پیش‌فرض/پایه) در لحظه‌ی ساخت ردیف؛
+    // قیمت دستی پایین‌تر از این، استثنای قیمتی است و تأیید تخفیف با
+    // دلیل می‌خواهد. ردیف‌های قدیمی صفرند (نامعلوم).
+    public decimal ApprovedUnitPrice { get; set; }
     // منبع قیمت: CustomerPriceList | DefaultPriceList | BasePrice | ManualOverride
     public string PriceSource { get; set; } = "";
     public int? PriceListId { get; set; }

@@ -1,0 +1,19 @@
+# حاسب — Caddy جلوی وب داخلی (nginx)؛ گواهی خودکار Let's Encrypt.
+# دامنه از متغیر محیطی HASEB_DOMAIN می‌آید (docker-compose.tls.yml).
+{$HASEB_DOMAIN} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	# سقف بدنه هم‌اندازه‌ی nginx داخلی (واردات اکسل حداکثر ۵ مگابایت است).
+	request_body {
+		max_size 10MB
+	}
+
+	reverse_proxy web:8080
+}

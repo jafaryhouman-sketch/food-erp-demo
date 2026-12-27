@@ -95,7 +95,7 @@ public class FinancePhaseATests : IDisposable
         Assert.Equal(0m, await FinanceService.BalanceAsync(_db, account.Id));
 
         // کاتالوگ دسترسی‌ها: ۸۱ قبلی + ۶ مالی = ۸۷.
-        Assert.Equal(118, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(145, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);
