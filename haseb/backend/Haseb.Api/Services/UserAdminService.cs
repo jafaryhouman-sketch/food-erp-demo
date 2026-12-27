@@ -23,7 +23,10 @@ public sealed record AdminResult<T>(
 public sealed record AdminUserView(
     int Id, string Username, string DisplayName, bool IsActive,
     bool MustChangePassword, DateTime? LastLoginAtUtc,
-    DateTime CreatedAtUtc, IReadOnlyList<string> RoleCodes);
+    DateTime CreatedAtUtc, IReadOnlyList<string> RoleCodes,
+    // مشتریِ وصل به حساب درگاه (فقط نقش «مشتری»)؛ داخلی‌ها خالی‌اند.
+    int? CustomerId = null, string? CustomerCode = null,
+    string? CustomerName = null);
 
 public sealed record AdminRoleView(
     int Id, string Code, string NameFa, string? DescriptionFa,
@@ -40,7 +43,8 @@ public sealed class UserAdminService(
 
     public async Task<AdminResult<AdminUserView>> CreateUserAsync(
         ActorContext actor, string? username, string? displayName,
-        string? temporaryPassword, IReadOnlyList<string>? roleCodes)
+        string? temporaryPassword, IReadOnlyList<string>? roleCodes,
+        int? customerId = null)
     {
         if (AuthService.ValidateUsername(username) is { } usernameError)
             return AdminResult<AdminUserView>.Fail(
@@ -56,6 +60,10 @@ public sealed class UserAdminService(
         if (roles is null)
             return AdminResult<AdminUserView>.Fail(AdminStatus.BadRequest,
                 "یکی از نقش‌های انتخاب‌شده وجود ندارد.", "unknown_role");
+        if (await ValidatePortalLinkAsync(
+                roles.Select(r => r.Code).ToList(), customerId) is { } linkError)
+            return AdminResult<AdminUserView>.Fail(
+                AdminStatus.BadRequest, linkError.Error, linkError.Code);
         var normalized = AuthService.NormalizeUsername(username!);
         if (await db.Users.AnyAsync(u => u.UsernameNormalized == normalized))
             return AdminResult<AdminUserView>.Fail(AdminStatus.Conflict,
@@ -71,6 +79,7 @@ public sealed class UserAdminService(
             MustChangePassword = true,
             CreatedAtUtc = NowUtc,
             UpdatedAtUtc = NowUtc,
+            CustomerId = customerId,
         };
         user.PasswordHash = AuthService.HashPassword(user, temporaryPassword!);
         db.Users.Add(user);
@@ -87,7 +96,8 @@ public sealed class UserAdminService(
             {
                 username = user.Username,
                 displayName = user.DisplayName,
-                roles = roles.Select(r => r.Code).ToArray()
+                roles = roles.Select(r => r.Code).ToArray(),
+                customerId = user.CustomerId
             }));
         return AdminResult<AdminUserView>.Success(
             (await BuildUserViewsAsync([user]))[0], created: true);
@@ -95,7 +105,8 @@ public sealed class UserAdminService(
 
     public async Task<AdminResult<AdminUserView>> UpdateUserAsync(
         ActorContext actor, int userId, string? displayName,
-        bool? isActive, IReadOnlyList<string>? roleCodes)
+        bool? isActive, IReadOnlyList<string>? roleCodes,
+        int? customerId = null)
     {
         var user = await db.Users.SingleOrDefaultAsync(u => u.Id == userId);
         if (user is null)
@@ -122,6 +133,19 @@ public sealed class UserAdminService(
                     "یکی از نقش‌های انتخاب‌شده وجود ندارد.", "unknown_role");
         }
 
+        // اتصال درگاه: اگر نقش‌ها فرستاده شوند customerId همان اتصال تازه
+        // است (خالی یعنی قطع اتصال)؛ اگر فقط customerId بیاید اتصال عوض
+        // می‌شود؛ هیچ‌کدام نیاید اتصال فعلی می‌ماند.
+        var effectiveRoleCodes = roles?.Select(r => r.Code).ToList()
+            ?? before.RoleCodes.ToList();
+        var effectiveCustomerId = roleCodes is not null || customerId is not null
+            ? customerId
+            : user.CustomerId;
+        if (await ValidatePortalLinkAsync(
+                effectiveRoleCodes, effectiveCustomerId) is { } linkError)
+            return AdminResult<AdminUserView>.Fail(
+                AdminStatus.BadRequest, linkError.Error, linkError.Code);
+
         var deactivating = isActive == false && user.IsActive;
         if (deactivating && user.Id == actor.UserId)
             return AdminResult<AdminUserView>.Fail(AdminStatus.BadRequest,
@@ -140,6 +164,7 @@ public sealed class UserAdminService(
 
         if (isActive is not null)
             user.IsActive = isActive.Value;
+        user.CustomerId = effectiveCustomerId;
         user.UpdatedAtUtc = NowUtc;
 
         if (roles is not null)
@@ -167,13 +192,15 @@ public sealed class UserAdminService(
             {
                 displayName = before.DisplayName,
                 isActive = before.IsActive,
-                roles = before.RoleCodes
+                roles = before.RoleCodes,
+                customerId = before.CustomerId
             }),
             afterJson: AuditService.Json(new
             {
                 displayName = after.DisplayName,
                 isActive = after.IsActive,
-                roles = after.RoleCodes
+                roles = after.RoleCodes,
+                customerId = after.CustomerId
             }));
         return AdminResult<AdminUserView>.Success(after);
     }
@@ -246,6 +273,11 @@ public sealed class UserAdminService(
             return AdminResult<AdminRoleView>.Fail(AdminStatus.BadRequest,
                 "یکی از دسترسی‌های انتخاب‌شده در کاتالوگ نیست.",
                 "unknown_permission");
+        if (permissions.Any(p => p.Code.StartsWith(
+                "portal.", StringComparison.Ordinal)))
+            return AdminResult<AdminRoleView>.Fail(AdminStatus.BadRequest,
+                "دسترسی‌های درگاه مشتری فقط برای نقش «مشتری» است و به نقش دیگری داده نمی‌شود.",
+                "portal_permission_reserved");
 
         var role = new Role
         {
@@ -285,11 +317,22 @@ public sealed class UserAdminService(
             return AdminResult<AdminRoleView>.Fail(AdminStatus.BadRequest,
                 "دسترسی‌های نقش مدیر سیستم قابل ویرایش نیست؛ این نقش همیشه همه‌ی دسترسی‌ها را دارد.",
                 "admin_role_immutable");
+        // نقش مشتری هم ثابت است: فقط چهار دسترسی درگاه، نه کمتر نه بیشتر،
+        // تا حساب مشتری هیچ‌وقت به داده‌ی داخلی نرسد.
+        if (role.Code == PortalService.CustomerRoleCode)
+            return AdminResult<AdminRoleView>.Fail(AdminStatus.BadRequest,
+                "دسترسی‌های نقش «مشتری» قابل ویرایش نیست؛ این نقش فقط دسترسی‌های درگاه مشتری را دارد.",
+                "portal_role_immutable");
         var permissions = await ResolvePermissionsAsync(permissionCodes);
         if (permissions is null)
             return AdminResult<AdminRoleView>.Fail(AdminStatus.BadRequest,
                 "یکی از دسترسی‌های انتخاب‌شده در کاتالوگ نیست.",
                 "unknown_permission");
+        if (permissions.Any(p => p.Code.StartsWith(
+                "portal.", StringComparison.Ordinal)))
+            return AdminResult<AdminRoleView>.Fail(AdminStatus.BadRequest,
+                "دسترسی‌های درگاه مشتری فقط برای نقش «مشتری» است و به نقش دیگری داده نمی‌شود.",
+                "portal_permission_reserved");
 
         var before = (await ListRolesAsync())
             .Single(r => r.Id == role.Id).PermissionCodes;
@@ -312,6 +355,36 @@ public sealed class UserAdminService(
             }));
         return AdminResult<AdminRoleView>.Success(
             (await ListRolesAsync()).Single(r => r.Id == role.Id));
+    }
+
+    // قواعد اتصال درگاه مشتری: نقش «مشتری» تنها نقش حساب است و حتماً به
+    // یک مشتری فعال وصل است؛ حساب داخلی هیچ اتصال مشتری ندارد. این‌طوری
+    // هیچ حسابی هم‌زمان هم کارمند است هم مشتری.
+    private async Task<(string Error, string Code)?> ValidatePortalLinkAsync(
+        IReadOnlyList<string> roleCodes, int? customerId)
+    {
+        var hasPortalRole = roleCodes.Contains(
+            PortalService.CustomerRoleCode, StringComparer.Ordinal);
+        if (hasPortalRole && roleCodes.Count > 1)
+            return ("نقش «مشتری» با هیچ نقش داخلی ترکیب نمی‌شود؛ حساب مشتری فقط درگاه را می‌بیند.",
+                "portal_role_exclusive");
+        if (hasPortalRole && customerId is null)
+            return ("برای نقش «مشتری» باید مشتریِ وصل به حساب انتخاب شود.",
+                "portal_customer_required");
+        if (!hasPortalRole && customerId is not null)
+            return ("اتصال به مشتری فقط برای نقش «مشتری» ممکن است.",
+                "portal_customer_not_allowed");
+        if (customerId is not null)
+        {
+            var customer = await db.Customers.AsNoTracking()
+                .SingleOrDefaultAsync(c => c.Id == customerId.Value);
+            if (customer is null)
+                return ("مشتری انتخاب‌شده پیدا نشد.", "customer_not_found");
+            if (!customer.IsActive)
+                return ("مشتری انتخاب‌شده غیرفعال است و حساب درگاه نمی‌گیرد.",
+                    "customer_inactive");
+        }
+        return null;
     }
 
     private async Task<List<Role>?> ResolveRolesAsync(
@@ -364,10 +437,24 @@ public sealed class UserAdminService(
             .Join(db.Roles.AsNoTracking(), ur => ur.RoleId, r => r.Id,
                 (ur, r) => new { ur.UserId, r.Code })
             .ToListAsync();
+        var customerIds = users.Where(u => u.CustomerId is not null)
+            .Select(u => u.CustomerId!.Value).Distinct().ToList();
+        var customers = customerIds.Count == 0
+            ? new Dictionary<int, (string Code, string Name)>()
+            : await db.Customers.AsNoTracking()
+                .Where(c => customerIds.Contains(c.Id))
+                .ToDictionaryAsync(c => c.Id, c => (c.Code, c.Name));
         return users.Select(u => new AdminUserView(
             u.Id, u.Username, u.DisplayName, u.IsActive,
             u.MustChangePassword, u.LastLoginAtUtc, u.CreatedAtUtc,
             roleRows.Where(r => r.UserId == u.Id).Select(r => r.Code)
-                .OrderBy(c => c).ToList())).ToList();
+                .OrderBy(c => c).ToList(),
+            u.CustomerId,
+            u.CustomerId is not null
+                && customers.TryGetValue(u.CustomerId.Value, out var linked)
+                ? linked.Code : null,
+            u.CustomerId is not null
+                && customers.TryGetValue(u.CustomerId.Value, out var linked2)
+                ? linked2.Name : null)).ToList();
     }
 }

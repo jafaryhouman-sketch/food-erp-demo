@@ -17,7 +17,7 @@ namespace Haseb.Api.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.0")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -32,6 +32,9 @@ namespace Haseb.Api.Migrations
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CustomerId")
+                        .HasColumnType("integer");
 
                     b.Property<string>("DisplayName")
                         .IsRequired()
@@ -75,6 +78,8 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("character varying(50)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CustomerId");
 
                     b.HasIndex("UsernameNormalized")
                         .IsUnique();
@@ -2305,6 +2310,34 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "سفر توزیع",
                             Code = "distribution.reports.view",
                             NameFa = "گزارش عملکرد راننده و خودرو و هشدارهای توزیع"
+                        },
+                        new
+                        {
+                            Id = 115,
+                            CategoryFa = "درگاه مشتری",
+                            Code = "portal.me.view",
+                            NameFa = "مشاهده حساب من در درگاه مشتری"
+                        },
+                        new
+                        {
+                            Id = 116,
+                            CategoryFa = "درگاه مشتری",
+                            Code = "portal.orders.view",
+                            NameFa = "مشاهده سفارش‌های من در درگاه مشتری"
+                        },
+                        new
+                        {
+                            Id = 117,
+                            CategoryFa = "درگاه مشتری",
+                            Code = "portal.invoices.view",
+                            NameFa = "مشاهده فاکتورهای من در درگاه مشتری"
+                        },
+                        new
+                        {
+                            Id = 118,
+                            CategoryFa = "درگاه مشتری",
+                            Code = "portal.balance.view",
+                            NameFa = "مشاهده مانده حساب من در درگاه مشتری"
                         });
                 });
 
@@ -3602,6 +3635,14 @@ namespace Haseb.Api.Migrations
                             DescriptionFa = "فقط مشاهده حساب‌های خزانه، دفتر و سندهای مالی",
                             IsSystem = true,
                             NameFa = "مشاهده‌گر مالی"
+                        },
+                        new
+                        {
+                            Id = 14,
+                            Code = "customer-portal",
+                            DescriptionFa = "مشاهده سفارش، فاکتور و مانده‌ی حساب خود در درگاه مشتری",
+                            IsSystem = true,
+                            NameFa = "مشتری"
                         });
                 });
 
@@ -5484,6 +5525,26 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 13,
                             PermissionId = 92
+                        },
+                        new
+                        {
+                            RoleId = 14,
+                            PermissionId = 115
+                        },
+                        new
+                        {
+                            RoleId = 14,
+                            PermissionId = 116
+                        },
+                        new
+                        {
+                            RoleId = 14,
+                            PermissionId = 117
+                        },
+                        new
+                        {
+                            RoleId = 14,
+                            PermissionId = 118
                         });
                 });
 
@@ -7276,6 +7337,16 @@ namespace Haseb.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("WarehouseProductSettings");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.AppUser", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Customer", "Customer")
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Customer");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Branch", b =>

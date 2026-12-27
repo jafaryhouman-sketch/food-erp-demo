@@ -132,6 +132,9 @@ cd frontend && npm ci && npm run build
 | [طراحی خرید و تأمین‌کننده](../docs/design/purchasing-suppliers-fa.md) | سفارش خرید تا پرداخت |
 | [طراحی مالی و گزارش‌ها](../docs/design/finance-reports-fa.md) | خزانه‌داری، چک، گزارش‌ها |
 | [طراحی توزیع و ناوگان](../docs/design/distribution-fleet-fa.md) | سفر، تحویل، تسویه‌ی راننده |
+| [مرجع الگوی حاسب ملی](../docs/design/haseb-melli-reference-fa.md) | الگوی منو/لیست آشنا، بدون کپی ظاهر |
+| [ممیزی کمبودهای بنکداری](../docs/design/bonakdari-gap-audit-fa.md) | موجود/کمبود/اولویت از صفر تا صد |
+| [انبارگردانی تصویری](../docs/design/visual-inventory-fa.md) | طراحی پایلوت شمارش قفسه با دوربین |
 
 ## محدودیت‌ها و کارهای باقی‌مانده (صادقانه)
 

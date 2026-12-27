@@ -230,7 +230,7 @@ public class AuthPhaseBTests : IDisposable
                 .ToListAsync()).ToHashSet();
 
         var admin = await PermsOf("system-admin");
-        Assert.Equal(AuthSeed.PermissionCodes.Count, admin.Count);
+        Assert.Equal(AuthSeed.PermissionCodes.Count - 4, admin.Count);
 
         var driver = await PermsOf("driver");
         Assert.DoesNotContain("payments.view", driver);

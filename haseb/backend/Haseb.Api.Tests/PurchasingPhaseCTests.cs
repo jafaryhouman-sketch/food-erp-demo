@@ -713,7 +713,7 @@ public class PurchasingPhaseCTests : IDisposable
     [Fact]
     public void PermissionCatalog_PhaseC()
     {
-        Assert.Equal(114, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(118, AuthSeed.PermissionCodes.Count);
         Assert.Contains("purchase-returns.view", AuthSeed.PermissionCodes);
         Assert.Contains("purchase-returns.create", AuthSeed.PermissionCodes);
         Assert.Contains("purchase-returns.approve", AuthSeed.PermissionCodes);
@@ -740,6 +740,6 @@ public class PurchasingPhaseCTests : IDisposable
             grants["purchasing-specialist"]);
         Assert.Contains("purchase-returns.create", grants["storekeeper"]);
         Assert.DoesNotContain("supplier-payments.view", grants["storekeeper"]);
-        Assert.Equal(81, grants["system-admin"].Count);
+        Assert.Equal(114, grants["system-admin"].Count);
     }
 }
