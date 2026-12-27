@@ -37,7 +37,7 @@ public class DistributionPhaseATests : IDisposable
     public void Seed_FleetPermissionsAndRoleMatrix()
     {
         // کاتالوگ دسترسی‌ها: ۹۲ قبلی + ۱۰ فاز A ناوگان + ۸ فاز B سفر = ۱۱۰.
-        Assert.Equal(114, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(118, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);
