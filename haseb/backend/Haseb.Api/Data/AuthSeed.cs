@@ -175,6 +175,17 @@ public static class AuthSeed
         ("stocktake.create", "ساخت و لغو جلسه‌ی انبارگردانی دوره‌ای", "انبارگردانی دوره‌ای"),
         ("stocktake.count", "ثبت شمارش انبارگردانی دوره‌ای", "انبارگردانی دوره‌ای"),
         ("stocktake.approve", "تأیید انبارگردانی و سند اصلاحی موجودی", "انبارگردانی دوره‌ای"),
+        ("accounting.view", "مشاهده حسابداری و گزارش‌ها", "حسابداری"),
+        ("accounting.manage", "مدیریت کدینگ و دوره مالی", "حسابداری"),
+        ("accounting.post", "ثبت و برگشت سند حسابداری", "حسابداری"),
+        ("payroll.view", "مشاهده حقوق و دستمزد", "حقوق و دستمزد"),
+        ("payroll.manage", "مدیریت کارکنان، حضور و محاسبه حقوق", "حقوق و دستمزد"),
+        ("payroll.approve", "تأیید و پرداخت حقوق", "حقوق و دستمزد"),
+        ("tax.view", "مشاهده صورتحساب الکترونیکی", "سامانه مودیان"),
+        ("tax.manage", "آماده‌سازی صورتحساب الکترونیکی", "سامانه مودیان"),
+        ("gps.ping", "ثبت موقعیت سفر خودم", "GPS و مسیر"),
+        ("gps.view", "مشاهده موقعیت و پیشنهاد مسیر", "GPS و مسیر"),
+        ("visual.ai", "شمارش تصویری آزمایشی", "انبارگردانی تصویری"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -322,7 +333,7 @@ public static class AuthSeed
             // سفارش‌ها برداشته شد تا تحویل سفارش دیگران ممکن نباشد.
             "distribution.my-trips.view",
             "distribution.my-trips.deliver",
-            "distribution.my-trips.collect",
+            "distribution.my-trips.collect", "gps.ping", "gps.ping",
         ],
         ["finance-manager"] =
         [
@@ -353,7 +364,7 @@ public static class AuthSeed
             "finance.cheques.view", "finance.cheques.manage",
             "finance.reports.view",
             // داشبورد مدیریتی و هشدارهای مالی فاز C با مدیر مالی است.
-            "finance.dashboard.view", "finance.alerts.view",
+            "finance.dashboard.view", "finance.alerts.view", "accounting.view", "accounting.manage", "accounting.post", "payroll.view", "payroll.manage", "payroll.approve", "tax.view", "tax.manage", "gps.view",
             // مانده‌ی وصول راننده‌ها برای تحویل وجه به خزانه (فاز C).
             "distribution.trips.view", "distribution.collections.view",
             // تحویل وجه/چک راننده به خزانه و گزارش توزیع با مدیر مالی.
@@ -386,7 +397,7 @@ public static class AuthSeed
             "finance.accounts.view", "finance.entries.view",
             "finance.documents.view",
             "finance.cheques.view", "finance.reports.view",
-            "finance.dashboard.view", "finance.alerts.view",
+            "finance.dashboard.view", "finance.alerts.view", "accounting.view", "accounting.manage", "accounting.post", "payroll.view", "payroll.manage", "payroll.approve", "tax.view", "tax.manage", "gps.view",
         ],
         ["purchasing-manager"] =
         [
@@ -492,7 +503,7 @@ public static class AuthSeed
                         .Where(code => !code.StartsWith(
                             "portal.", StringComparison.Ordinal))
                     : RoleMatrix[roleCode];
-                foreach (var code in codes)
+                foreach (var code in codes.Distinct())
                     result.Add(new RolePermission
                     {
                         RoleId = i + 1,
