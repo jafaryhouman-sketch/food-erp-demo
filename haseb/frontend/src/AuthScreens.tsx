@@ -37,7 +37,7 @@ export function LoginScreen({ onLoggedIn }: {
         <label>
           نام کاربری
           <input
-            value={username} autoFocus autoComplete="username" dir="ltr"
+            value={username} autoFocus autoComplete="username" dir="ltr" className="ltr-input"
             onChange={e => setUsername(e.target.value)}
             placeholder="username"
           />
@@ -45,7 +45,7 @@ export function LoginScreen({ onLoggedIn }: {
         <label>
           رمز عبور
           <input
-            type="password" value={password} autoComplete="current-password"
+            type="password" value={password} autoComplete="current-password" dir="ltr" className="ltr-input"
             onChange={e => setPassword(e.target.value)}
             placeholder="••••••••"
           />
@@ -110,7 +110,7 @@ export function ChangePasswordScreen({ user, onChanged, onLogout }: {
         <label>
           رمز فعلی (موقت)
           <input
-            type="password" value={currentPassword} autoFocus
+            type="password" value={currentPassword} autoFocus dir="ltr" className="ltr-input"
             autoComplete="current-password"
             onChange={e => setCurrentPassword(e.target.value)}
           />
@@ -118,14 +118,14 @@ export function ChangePasswordScreen({ user, onChanged, onLogout }: {
         <label>
           رمز تازه
           <input
-            type="password" value={newPassword} autoComplete="new-password"
+            type="password" value={newPassword} autoComplete="new-password" dir="ltr" className="ltr-input"
             onChange={e => setNewPassword(e.target.value)}
           />
         </label>
         <label>
           تکرار رمز تازه
           <input
-            type="password" value={confirmPassword}
+            type="password" value={confirmPassword} dir="ltr" className="ltr-input"
             autoComplete="new-password"
             onChange={e => setConfirmPassword(e.target.value)}
           />
