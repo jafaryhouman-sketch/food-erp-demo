@@ -285,6 +285,9 @@ public static class CustomerService
         var customer = await db.Customers.SingleOrDefaultAsync(c => c.Id == id, ct);
         if (customer is null)
             return new CustomerResult(CustomerStatus.NotFound, Error: "مشتری پیدا نشد.");
+        if (await db.Users.AnyAsync(u => u.CustomerId == id, ct))
+            return new CustomerResult(CustomerStatus.Conflict,
+                Error: "این مشتری حساب کاربری درگاه دارد و قابل حذف نیست؛ اول اتصال حساب درگاه را در مدیریت کاربران قطع کنید.");
         if (await db.SalesOrders.AnyAsync(o => o.CustomerId == id, ct)
             || await db.SalesInvoices.AnyAsync(i => i.CustomerId == id, ct)
             || await db.CustomerPayments.AnyAsync(p => p.CustomerId == id, ct)
