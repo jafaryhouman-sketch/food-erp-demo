@@ -300,6 +300,15 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("CompanyId");
 
                     b.ToTable("Branches");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            CompanyId = 1,
+                            IsActive = true,
+                            Name = "شعبه اصلی"
+                        });
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.ChartAccount", b =>
@@ -483,6 +492,14 @@ namespace Haseb.Api.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Companies");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            IsActive = true,
+                            Name = "شرکت پیش‌فرض"
+                        });
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Customer", b =>
