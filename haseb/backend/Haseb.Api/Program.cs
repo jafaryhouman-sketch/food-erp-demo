@@ -4922,6 +4922,7 @@ app.MapRetailEndpoints(salesSettings.TaxRatePercent);
 
 // ورود دسته‌ای کالا/مشتری از CSV/Excel، انبارگردانی دوره‌ای و بارکد.
 app.MapImportStocktakeEndpoints();
+app.MapNextFeaturesEndpoints();
 
 app.Run();
 

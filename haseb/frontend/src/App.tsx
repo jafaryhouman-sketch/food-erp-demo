@@ -13,6 +13,7 @@ import DashboardPage, { FinanceAlertsPanel, type DashboardTarget } from './Dashb
 import { PortalPage } from './PortalPage'
 import { RetailPage } from './RetailPage'
 import ReviewToolsPage from './ReviewToolsPage'
+import { NextFeaturesPage } from './NextFeaturesPage'
 import FleetPage from './FleetPage'
 import TripsPage, { DriverTripsPage } from './TripsPage'
 import { parseJalaliInput } from './jalali'
@@ -303,7 +304,7 @@ const money = (value: number) =>
 
 type Page = 'products' | 'inventory' | 'customers' | 'orders' | 'finance'
   | 'purchasing' | 'treasury' | 'reports' | 'dashboard' | 'fleet' | 'trips'
-  | 'my-trips' | 'admin' | 'portal' | 'retail' | 'review-tools'
+  | 'my-trips' | 'admin' | 'portal' | 'retail' | 'review-tools' | 'next-features'
 // مسیرنما هم‌نام با گروه و عنوان منوی اصلی است تا عنوان صفحه‌ها گم نشود.
 const breadcrumbs: Record<Page, [string, string]> = {
   dashboard: ['مدیریت', 'داشبورد مدیریتی'],
@@ -322,6 +323,7 @@ const breadcrumbs: Record<Page, [string, string]> = {
   'my-trips': ['توزیع', 'سفرهای من'],
   'review-tools': ['سیستم', 'ورود اطلاعات، انبارگردانی و چاپ برچسب'],
   admin: ['سیستم', 'کاربران، نقش‌ها و ممیزی'],
+  'next-features': ['مالی و وصول', 'حسابداری، حقوق، مودیان، GPS و شمارش تصویری'],
 }
 
 export default function App() {
@@ -2227,6 +2229,7 @@ export default function App() {
           {canAny(['suppliers.view', 'purchase-orders.view', 'purchase-receipts.view', 'purchase-invoices.view', 'supplier-payments.view', 'purchase-returns.view']) && <button className={`nav-item ${activePage === 'purchasing' ? 'selected' : ''}`} onClick={() => setActivePage('purchasing')}><span>⇩</span> خرید و تأمین‌کنندگان</button>}
           {can('finance.accounts.view') && <button className={`nav-item ${activePage === 'treasury' ? 'selected' : ''}`} onClick={() => setActivePage('treasury')}><span>▦</span> خزانه‌داری، چک و اسناد مالی</button>}
           {can('finance.reports.view') && <button className={`nav-item ${activePage === 'reports' ? 'selected' : ''}`} onClick={() => setActivePage('reports')}><span>▤</span> گزارش‌های مالی و عملیاتی</button>}
+          {canAny(['accounting.view','payroll.view','tax.view','gps.view','visual.view']) && <button className={`nav-item ${activePage === 'next-features' ? 'selected' : ''}`} onClick={() => setActivePage('next-features')}><span>▦</span> حسابداری، حقوق، مودیان و GPS</button>}
           <div className="nav-group">توزیع</div>
           {canAny(['fleet.vehicles.view', 'fleet.drivers.view', 'fleet.routes.view']) && <button className={`nav-item ${activePage === 'fleet' ? 'selected' : ''}`} onClick={() => setActivePage('fleet')}><span>▣</span> ناوگان و مسیرهای توزیع</button>}
           {can('distribution.trips.view') && <button className={`nav-item ${activePage === 'trips' ? 'selected' : ''}`} onClick={() => setActivePage('trips')}><span>⇪</span> سفرهای توزیع</button>}
@@ -2255,7 +2258,7 @@ export default function App() {
           </div>
         </header>
 
-        {activePage === 'review-tools' ? <ReviewToolsPage /> : activePage === 'retail' ? <RetailPage /> : activePage === 'portal' ? <PortalPage /> : activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
+        {activePage === 'next-features' ? <NextFeaturesPage /> : activePage === 'review-tools' ? <ReviewToolsPage /> : activePage === 'retail' ? <RetailPage /> : activePage === 'portal' ? <PortalPage /> : activePage === 'fleet' ? <FleetPage /> : activePage === 'trips' ? <TripsPage /> : activePage === 'my-trips' ? <DriverTripsPage /> : activePage === 'admin' ? <AdminPage /> : activePage === 'purchasing' ? <PurchasingPage /> : activePage === 'treasury' ? <FinancePage /> : activePage === 'dashboard' ? <DashboardPage onNavigate={(target: DashboardTarget) => { setActivePage(target); if (target === 'inventory') { setLoading(true); loadInventory().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'orders') { setLoading(true); loadOrders().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } else if (target === 'finance') { setLoading(true); loadFinance().catch((err: Error) => setError(err.message)).finally(() => setLoading(false)) } }} /> : activePage === 'reports' ? <ReportsPage /> : activePage === 'products' ? <section className="page-content">
           <div className="page-heading">
             <div>
               <div className="eyebrow">لیست‌ها</div>

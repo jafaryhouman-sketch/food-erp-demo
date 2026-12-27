@@ -22,6 +22,68 @@ namespace Haseb.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Haseb.Api.Models.AccountingPeriod", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateOnly>("From")
+                        .HasColumnType("date");
+
+                    b.Property<bool>("IsLocked")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("To")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("AccountingPeriods");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.AiCountSuggestion", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("Confidence")
+                        .HasColumnType("numeric");
+
+                    b.Property<int?>("ConfirmedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ImageRef")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("ShelfSlotId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("SuggestedCount")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("AiCountSuggestions");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.AppUser", b =>
                 {
                     b.Property<int>("Id")
@@ -85,6 +147,34 @@ namespace Haseb.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Attendance", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<int>("EmployeeId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Hours")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("OvertimeHours")
+                        .HasColumnType("numeric");
+
+                    b.Property<bool>("Present")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Attendances");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.AuditLog", b =>
@@ -194,6 +284,37 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("CompanyId");
 
                     b.ToTable("Branches");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.ChartAccount", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("ParentId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("ChartAccounts");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Cheque", b =>
@@ -1047,6 +1168,113 @@ namespace Haseb.Api.Migrations
                     b.ToTable("DriverHandoverLines");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.DriverLocation", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("DistributionTripId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DriverUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Latitude")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Longitude")
+                        .HasColumnType("numeric");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DriverLocations");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.EInvoice", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BuyerName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("BuyerTaxId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("SalesInvoiceId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<decimal>("Subtotal")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("TaxAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Total")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ValidationErrors")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("EInvoices");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Employee", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("BaseSalary")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("FullName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("NationalId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Phone")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Employees");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.FinanceCategory", b =>
                 {
                     b.Property<int>("Id")
@@ -1455,6 +1683,85 @@ namespace Haseb.Api.Migrations
                     b.ToTable("InventoryBalances");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.JournalEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Number")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("ReversalOfId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("JournalEntries");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.JournalLine", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("ChartAccountId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Credit")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Debit")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text");
+
+                    b.Property<int>("JournalEntryId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChartAccountId");
+
+                    b.HasIndex("JournalEntryId");
+
+                    b.ToTable("JournalLines");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.PaymentAllocation", b =>
                 {
                     b.Property<int>("Id")
@@ -1480,6 +1787,82 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("SalesInvoiceId");
 
                     b.ToTable("PaymentAllocations");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PayrollRun", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("JournalEntryId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PeriodName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<decimal>("TotalDeductions")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("TotalGross")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("TotalNet")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PayrollRuns");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Payslip", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ComponentsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("EmployeeId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Gross")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Insurance")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("Net")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal>("OtherDeductions")
+                        .HasColumnType("numeric");
+
+                    b.Property<int>("PayrollRunId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Tax")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PayrollRunId");
+
+                    b.ToTable("Payslips");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Permission", b =>
@@ -2443,6 +2826,83 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "انبارگردانی دوره‌ای",
                             Code = "stocktake.approve",
                             NameFa = "تأیید انبارگردانی و سند اصلاحی موجودی"
+                        },
+                        new
+                        {
+                            Id = 134,
+                            CategoryFa = "حسابداری",
+                            Code = "accounting.view",
+                            NameFa = "مشاهده حسابداری و گزارش‌ها"
+                        },
+                        new
+                        {
+                            Id = 135,
+                            CategoryFa = "حسابداری",
+                            Code = "accounting.manage",
+                            NameFa = "مدیریت کدینگ و دوره مالی"
+                        },
+                        new
+                        {
+                            Id = 136,
+                            CategoryFa = "حسابداری",
+                            Code = "accounting.post",
+                            NameFa = "ثبت و برگشت سند حسابداری"
+                        },
+                        new
+                        {
+                            Id = 137,
+                            CategoryFa = "حقوق و دستمزد",
+                            Code = "payroll.view",
+                            NameFa = "مشاهده حقوق و دستمزد"
+                        },
+                        new
+                        {
+                            Id = 138,
+                            CategoryFa = "حقوق و دستمزد",
+                            Code = "payroll.manage",
+                            NameFa = "مدیریت کارکنان، حضور و محاسبه حقوق"
+                        },
+                        new
+                        {
+                            Id = 139,
+                            CategoryFa = "حقوق و دستمزد",
+                            Code = "payroll.approve",
+                            NameFa = "تأیید و پرداخت حقوق"
+                        },
+                        new
+                        {
+                            Id = 140,
+                            CategoryFa = "سامانه مودیان",
+                            Code = "tax.view",
+                            NameFa = "مشاهده صورتحساب الکترونیکی"
+                        },
+                        new
+                        {
+                            Id = 141,
+                            CategoryFa = "سامانه مودیان",
+                            Code = "tax.manage",
+                            NameFa = "آماده‌سازی صورتحساب الکترونیکی"
+                        },
+                        new
+                        {
+                            Id = 142,
+                            CategoryFa = "GPS و مسیر",
+                            Code = "gps.ping",
+                            NameFa = "ثبت موقعیت سفر خودم"
+                        },
+                        new
+                        {
+                            Id = 143,
+                            CategoryFa = "GPS و مسیر",
+                            Code = "gps.view",
+                            NameFa = "مشاهده موقعیت و پیشنهاد مسیر"
+                        },
+                        new
+                        {
+                            Id = 144,
+                            CategoryFa = "انبارگردانی تصویری",
+                            Code = "visual.ai",
+                            NameFa = "شمارش تصویری آزمایشی"
                         });
                 });
 
@@ -4618,6 +5078,61 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 134
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 135
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 136
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 137
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 138
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 139
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 140
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 141
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 142
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 143
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 144
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -5368,6 +5883,11 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 7,
+                            PermissionId = 142
+                        },
+                        new
+                        {
                             RoleId = 8,
                             PermissionId = 1
                         },
@@ -5545,6 +6065,51 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 8,
                             PermissionId = 92
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 134
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 135
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 136
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 137
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 138
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 139
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 140
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 141
+                        },
+                        new
+                        {
+                            RoleId = 8,
+                            PermissionId = 143
                         },
                         new
                         {
@@ -5950,6 +6515,51 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 13,
                             PermissionId = 92
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 134
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 135
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 136
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 137
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 138
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 139
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 140
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 141
+                        },
+                        new
+                        {
+                            RoleId = 13,
+                            PermissionId = 143
                         },
                         new
                         {
@@ -8582,6 +9192,25 @@ namespace Haseb.Api.Migrations
                     b.Navigation("Warehouse");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.JournalLine", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.ChartAccount", "ChartAccount")
+                        .WithMany()
+                        .HasForeignKey("ChartAccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Haseb.Api.Models.JournalEntry", "JournalEntry")
+                        .WithMany("Lines")
+                        .HasForeignKey("JournalEntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ChartAccount");
+
+                    b.Navigation("JournalEntry");
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.PaymentAllocation", b =>
                 {
                     b.HasOne("Haseb.Api.Models.CustomerPayment", "CustomerPayment")
@@ -8599,6 +9228,17 @@ namespace Haseb.Api.Migrations
                     b.Navigation("CustomerPayment");
 
                     b.Navigation("SalesInvoice");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Payslip", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.PayrollRun", "PayrollRun")
+                        .WithMany("Payslips")
+                        .HasForeignKey("PayrollRunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("PayrollRun");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.PosSale", b =>
@@ -9772,6 +10412,16 @@ namespace Haseb.Api.Migrations
             modelBuilder.Entity("Haseb.Api.Models.FinancialDocument", b =>
                 {
                     b.Navigation("Entries");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.JournalEntry", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.PayrollRun", b =>
+                {
+                    b.Navigation("Payslips");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.PosSale", b =>
