@@ -527,8 +527,11 @@ public static class InventoryService
             await db.SaveChangesAsync(cancellationToken);
         }
 
+        // کاربر شعبه‌دار: انبار پیش‌فرض همان شعبه‌ی خودش است.
         var branch = await db.Branches
-            .Where(b => b.CompanyId == company.Id)
+            .Where(b => b.CompanyId == company.Id
+                && (db.BranchScopeId == null
+                    || b.Id == db.BranchScopeId))
             .OrderBy(b => b.Id)
             .FirstOrDefaultAsync(cancellationToken);
         if (branch is null)

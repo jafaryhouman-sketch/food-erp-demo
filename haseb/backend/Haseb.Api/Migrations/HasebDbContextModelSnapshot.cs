@@ -8448,6 +8448,9 @@ namespace Haseb.Api.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<int>("BranchId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("CardNumber")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
@@ -8498,6 +8501,8 @@ namespace Haseb.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("BranchId");
+
                     b.HasIndex("Code")
                         .IsUnique();
 
@@ -8505,7 +8510,7 @@ namespace Haseb.Api.Migrations
                         .IsUnique()
                         .HasFilter("\"IdempotencyKey\" IS NOT NULL");
 
-                    b.HasIndex("IsDefault")
+                    b.HasIndex("BranchId", "IsDefault")
                         .IsUnique()
                         .HasFilter("\"IsDefault\"");
 
@@ -8516,6 +8521,7 @@ namespace Haseb.Api.Migrations
                         {
                             Id = 1,
                             AllowNegativeBalance = true,
+                            BranchId = 1,
                             Code = "CASH-MAIN",
                             CreatedAt = new DateTime(2026, 12, 26, 0, 0, 0, 0, DateTimeKind.Utc),
                             IsActive = true,
@@ -10427,6 +10433,17 @@ namespace Haseb.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("StockTransfer");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.TreasuryAccount", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Branch", "Branch")
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Branch");
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.TripStockDisposition", b =>

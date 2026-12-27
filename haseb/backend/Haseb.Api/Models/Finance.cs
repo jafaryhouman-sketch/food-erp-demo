@@ -29,6 +29,8 @@ public static class TreasuryAccountTypes
 public class TreasuryAccount
 {
     public int Id { get; set; }
+    // شعبه‌ی مالک حساب؛ کاربر شعبه‌دار فقط حساب شعبه‌ی خودش را می‌بیند.
+    public int BranchId { get; set; }
     // کد یکتای حساب؛ پس از ساخت تغییر نمی‌کند.
     public string Code { get; set; } = "";
     public string Name { get; set; } = "";
@@ -48,6 +50,7 @@ public class TreasuryAccount
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public string? IdempotencyKey { get; set; }
+    public Branch? Branch { get; set; }
 }
 
 public static class FinanceCategoryKinds

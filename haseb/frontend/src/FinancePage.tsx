@@ -8,7 +8,7 @@ import { formatJalali } from './jalali'
 // می‌شوند و سند نهایی فقط با سند برگشتی اصلاح می‌شود.
 
 export type TreasuryAccount = {
-  id: number; code: string; name: string; type: string; typeLabel: string
+  id: number; branchId?: number; code: string; name: string; type: string; typeLabel: string
   bankName?: string | null
   accountNumberMasked?: string | null; ibanMasked?: string | null
   cardNumberMasked?: string | null
@@ -97,6 +97,8 @@ export default function FinancePage() {
   const [accCode, setAccCode] = useState('')
   const [accName, setAccName] = useState('')
   const [accType, setAccType] = useState('Bank')
+  const [accBranchId, setAccBranchId] = useState('')
+  const [branches, setBranches] = useState<{ id: number; name: string }[]>([])
   const [accBankName, setAccBankName] = useState('')
   const [accAccountNumber, setAccAccountNumber] = useState('')
   const [accIban, setAccIban] = useState('')
@@ -120,6 +122,9 @@ export default function FinancePage() {
     if (!accountsResponse.ok)
       throw new Error(accountsBody?.error || 'دریافت حساب‌های خزانه ناموفق بود.')
     setAccounts(accountsBody.items as TreasuryAccount[])
+    const branchesResponse = await apiFetch('/api/v1/branches')
+    const branchesBody = await readBody(branchesResponse)
+    if (branchesResponse.ok) setBranches(branchesBody.items)
     setSummary({
       totalBalance: accountsBody.totalBalance,
       cashBalance: accountsBody.cashBalance,
@@ -247,6 +252,7 @@ export default function FinancePage() {
           cardNumber: accCardNumber.trim() || null,
           allowNegativeBalance: accAllowNegative,
           isDefault: accIsDefault,
+          branchId: accBranchId ? Number(accBranchId) : null,
           idempotencyKey: accountKeyRef.current,
         }),
       })
@@ -376,6 +382,13 @@ export default function FinancePage() {
               <input aria-label="نام حساب" value={accName}
                 onChange={e => setAccName(e.target.value)}
                 placeholder="نام حساب" />
+              <select aria-label="شعبه حساب" value={accBranchId}
+                onChange={e => setAccBranchId(e.target.value)}>
+                <option value="">شعبه‌ی پیش‌فرض</option>
+                {branches.map(b => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
               <select aria-label="نوع حساب" value={accType}
                 onChange={e => setAccType(e.target.value)}>
                 <option value="Cash">صندوق</option>

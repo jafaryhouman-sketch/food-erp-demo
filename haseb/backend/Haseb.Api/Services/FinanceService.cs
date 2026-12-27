@@ -26,7 +26,8 @@ public record TreasuryAccountRequest(
     string? BankName = null, string? AccountNumber = null,
     string? Iban = null, string? CardNumber = null,
     bool AllowNegativeBalance = false, bool IsDefault = false,
-    string? Notes = null, string? IdempotencyKey = null);
+    string? Notes = null, string? IdempotencyKey = null,
+    int? BranchId = null);
 
 // در ویرایش، شناسه‌ی بانکی null یعنی «بدون تغییر» و رشته‌ی خالی یعنی
 // «پاک شود»؛ مقدار کامل شناسه‌ها هیچ‌وقت در پاسخ برنمی‌گردد (ماسک‌شده).
@@ -290,8 +291,17 @@ public static class FinanceService
         {
             if (await db.TreasuryAccounts.AnyAsync(a => a.Code == code, ct))
                 return Conflict($"حساب خزانه با کد {code} قبلاً وجود دارد.");
+            // شعبه‌ی حساب: کاربر شعبه‌دار مجبور به شعبه‌ی خودش است؛
+            // مدیر می‌تواند شعبه را انتخاب کند، وگرنه شعبه‌ی اصلی.
+            var branchId = actor is { BranchId: not null, IsSystemAdmin: false }
+                ? actor.BranchId.Value
+                : input.BranchId
+                    ?? (await InventoryService.EnsureDefaultWarehouseAsync(db, ct)).BranchId;
+            if (!await db.Branches.AnyAsync(b => b.Id == branchId, ct))
+                return Bad("شعبه‌ی انتخاب‌شده پیدا نشد.");
             var account = new TreasuryAccount
             {
+                BranchId = branchId,
                 Code = code, Name = name, Type = type,
                 BankName = Trimmed(input.BankName),
                 AccountNumber = Trimmed(input.AccountNumber),
