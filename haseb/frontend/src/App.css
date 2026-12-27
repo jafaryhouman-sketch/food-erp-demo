@@ -284,3 +284,39 @@ tbody tr:hover td { background: #e8f3f0; }
   .nav-group { grid-column: 1 / -1; padding-top: 8px; }
   .page-content { padding: 14px 10px 32px; }
 }
+
+/* صندوق و انبارگردانی: فرم، تب، رسید و نمای موبایل */
+.tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.tabs button { border: 1px solid #b9cbd4; background: #fff; border-radius: 6px; padding: 9px 18px; font: inherit; font-size: 13px; cursor: pointer; color: #173a4d; }
+.tabs button.selected { background: #1f7a6d; border-color: #1f7a6d; color: #fff; font-weight: 800; }
+.form-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding: 14px 16px; }
+.form-row label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #173a4d; flex: 1 1 160px; min-width: 0; }
+.form-row input, .form-row select { width: 100%; min-width: 0; border: 1px solid #b9cbd4; border-radius: 6px; padding: 10px 12px; font: inherit; font-size: 14px; background: #fff; }
+.form-row > input { flex: 1 1 200px; min-width: 0; border: 1px solid #b9cbd4; border-radius: 6px; padding: 10px 12px; font: inherit; font-size: 14px; }
+.form-row button { border: 0; background: #1f7a6d; color: #fff; border-radius: 6px; padding: 11px 20px; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.form-row button:disabled { opacity: .55; cursor: not-allowed; }
+.table-card + .table-card, .table-card + .stats-grid { margin-top: 14px; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+.table-wrap table { min-width: 560px; }
+.table-wrap td input { width: 90px; max-width: 100%; border: 1px solid #b9cbd4; border-radius: 6px; padding: 7px 9px; font: inherit; }
+.table-wrap td button { border: 1px solid #1f7a6d; background: #e8f3f0; color: #14532d; border-radius: 6px; padding: 7px 14px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.receipt { margin: 0 16px 16px; border: 1px dashed #b9cbd4; border-radius: 8px; padding: 14px 16px; display: grid; gap: 6px; font-size: 13px; }
+.receipt button { justify-self: start; border: 1px solid #b9cbd4; background: #fff; border-radius: 6px; padding: 8px 16px; font: inherit; cursor: pointer; }
+.auth-success { background: #eaf6ee; color: #1e6b3a; border: 1px solid #bfe3cc; border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.9; margin-bottom: 14px; }
+@media (max-width: 760px) {
+  .form-row { flex-direction: column; align-items: stretch; padding: 12px; }
+  .form-row label, .form-row > input { flex: none; width: 100%; }
+  .form-row button { width: 100%; padding: 13px; }
+  .tabs button { flex: 1; padding: 11px 8px; }
+  .table-wrap table { min-width: 520px; }
+  th, td { padding: 8px 10px; }
+  .topbar { padding: 0 12px; }
+  .breadcrumb { font-size: 11px; }
+  .today-label { display: none; }
+}
+@media (max-width: 760px) {
+  .table-wrap table { min-width: 0; white-space: normal; }
+  .table-wrap td, .table-wrap th { padding: 8px 6px; font-size: 11px; overflow-wrap: anywhere; }
+  .table-wrap td button { padding: 7px 8px; }
+  .table-wrap td input { width: 64px; padding: 7px 6px; }
+}
