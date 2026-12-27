@@ -717,6 +717,11 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(u => u.UsernameNormalized).IsUnique();
             entity.Property(u => u.DisplayName).HasMaxLength(200).IsRequired();
             entity.Property(u => u.PasswordHash).HasMaxLength(500).IsRequired();
+            // مشتریِ دارای حساب درگاه حذف فیزیکی نمی‌شود تا حساب بی‌صاحب نماند.
+            entity.HasIndex(u => u.CustomerId);
+            entity.HasOne(u => u.Customer).WithMany()
+                .HasForeignKey(u => u.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<Role>(entity =>
