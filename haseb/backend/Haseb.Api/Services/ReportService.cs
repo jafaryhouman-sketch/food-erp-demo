@@ -148,24 +148,38 @@ public static class ReportService
     // ---- سن طلب مشتریان و سن بدهی تأمین‌کنندگان ----
 
     // branchId: ایزولاسیون شعبه‌ای؛ خالی یعنی همه‌ی شعبه‌ها.
+    private record OpenInvoice(int PartyId, decimal Remaining, DateOnly DueDate);
+
+    // سن طلب/بدهی با کوئری‌های تجمیعی دسته‌ای: قبلاً برای هر طرف حساب
+    // ComputeFinancials/ComputePayable جداگانه صدا زده می‌شد (ده‌ها کوئری
+    // به‌ازای هر مشتری/تأمین‌کننده) و داشبورد با چندصد طرف حساب چند ثانیه
+    // طول می‌کشید. تعریف‌ها دقیقاً همان قبلی‌اند: مانده = فاکتورها −
+    // بستانکاری مرجوعی تأییدشده − پرداخت‌های برگشت‌نخورده (برای تأمین‌کننده
+    // اسناد برگشتی خرید هم کم می‌شود) و بستانکاری مصرف‌نشده جمع مانده‌ی
+    // مثبت هر منبع (پیش‌دریافت/پیش‌پرداخت و مرجوعی) پس از تخصیص و اعمال
+    // بستانکاری است.
     public static async Task<AgingReport> CustomerAgingAsync(
         HasebDbContext db, DateOnly asOf, CancellationToken ct = default,
         int? branchId = null)
     {
         var invoices = await db.SalesInvoices.AsNoTracking()
-            .Include(i => i.Customer)
             .Where(i => branchId == null || i.Customer!.BranchId == branchId)
+            .Select(i => new
+            {
+                i.Id, i.CustomerId, i.GrandTotal, i.DueDate
+            })
             .ToListAsync(ct);
         var paid = await FulfillmentService.InvoicePaidAmountsAsync(
             db, invoices.Select(i => i.Id).ToList(), ct);
         var open = invoices
-            .Select(i => (Invoice: i,
-                Remaining: i.GrandTotal - Math.Min(paid[i.Id], i.GrandTotal)))
+            .Select(i => new OpenInvoice(i.CustomerId,
+                i.GrandTotal - Math.Min(paid[i.Id], i.GrandTotal),
+                DateOnly.FromDateTime(i.DueDate)))
             .Where(x => x.Remaining > 0).ToList();
 
         // مشتری دارای پیش‌دریافت بدون فاکتور باز هم در گزارش می‌آید تا
         // بستانکاری مصرف‌نشده گم نشود.
-        var candidateIds = open.Select(x => x.Invoice.CustomerId)
+        var candidateIds = open.Select(x => x.PartyId)
             .Union(await db.CustomerPayments.AsNoTracking()
                 .Where(p => !p.IsReversed).Select(p => p.CustomerId)
                 .Distinct().ToListAsync(ct))
@@ -177,52 +191,142 @@ public static class ReportService
         var customers = await db.Customers.AsNoTracking()
             .Where(c => candidateIds.Contains(c.Id)
                 && (branchId == null || c.BranchId == branchId))
+            .Select(c => new { c.Id, c.Code, c.Name })
             .ToDictionaryAsync(c => c.Id, ct);
+        var (unapplied, balances) =
+            await CustomerCreditAndBalancesAsync(db, candidateIds, ct);
 
+        var openByCustomer = open
+            .GroupBy(x => x.PartyId)
+            .ToDictionary(g => g.Key, g => g.ToList());
         var rows = new List<AgingRow>();
         foreach (var customerId in candidateIds)
         {
             if (!customers.TryGetValue(customerId, out var customer))
                 continue;
             var buckets = new decimal[5];
-            var mine = open.Where(x => x.Invoice.CustomerId == customerId)
-                .ToList();
-            foreach (var (invoice, remaining) in mine)
-            {
-                var age = asOf.DayNumber
-                    - DateOnly.FromDateTime(invoice.DueDate).DayNumber;
-                buckets[BucketIndex(age)] += remaining;
-            }
-            var financials = await FulfillmentService
-                .ComputeFinancialsAsync(db, customerId, ct);
-            if (mine.Count == 0 && financials.UnappliedCredit <= 0)
+            var mine = openByCustomer.GetValueOrDefault(customerId);
+            var mineCount = mine?.Count ?? 0;
+            if (mine is not null)
+                foreach (var invoice in mine)
+                    buckets[BucketIndex(
+                        asOf.DayNumber - invoice.DueDate.DayNumber)]
+                        += invoice.Remaining;
+            var credit = unapplied.GetValueOrDefault(customerId);
+            if (mineCount == 0 && credit <= 0)
                 continue;
             rows.Add(new AgingRow(customer.Id, customer.Code, customer.Name,
                 buckets[0], buckets[1], buckets[2], buckets[3], buckets[4],
-                buckets.Sum(), buckets.Skip(1).Sum(), mine.Count,
-                financials.UnappliedCredit, financials.Balance));
+                buckets.Sum(), buckets.Skip(1).Sum(), mineCount,
+                credit, balances.GetValueOrDefault(customerId)));
         }
         rows = rows.OrderByDescending(r => r.TotalOpen)
             .ThenBy(r => r.PartyName).ToList();
         return new AgingReport("customer", asOf, rows, TotalsOf(rows));
     }
 
+    // بستانکاری مصرف‌نشده و مانده‌ی همه‌ی مشتریان نامزد با چند کوئری
+    // تجمیعی (همان تعریف FulfillmentService.ComputeFinancialsAsync و
+    // UnappliedCreditSourcesAsync، بدون فراخوانی به‌ازای هر مشتری).
+    private static async Task<(
+        Dictionary<int, decimal> Unapplied,
+        Dictionary<int, decimal> Balances)>
+        CustomerCreditAndBalancesAsync(
+            HasebDbContext db, List<int> customerIds, CancellationToken ct)
+    {
+        var unapplied = new Dictionary<int, decimal>();
+        var balances = new Dictionary<int, decimal>();
+        if (customerIds.Count == 0)
+            return (unapplied, balances);
+
+        var invoiceTotals = await db.SalesInvoices.AsNoTracking()
+            .Where(i => customerIds.Contains(i.CustomerId))
+            .GroupBy(i => i.CustomerId)
+            .Select(g => new { CustomerId = g.Key, Total = g.Sum(i => i.GrandTotal) })
+            .ToDictionaryAsync(x => x.CustomerId, x => x.Total, ct);
+        var returnTotals = await db.SalesReturns.AsNoTracking()
+            .Where(r => customerIds.Contains(r.CustomerId)
+                && r.Status == SalesReturnStatuses.Approved)
+            .GroupBy(r => r.CustomerId)
+            .Select(g => new { CustomerId = g.Key, Total = g.Sum(r => r.CreditAmount) })
+            .ToDictionaryAsync(x => x.CustomerId, x => x.Total, ct);
+        var payments = await db.CustomerPayments.AsNoTracking()
+            .Where(p => customerIds.Contains(p.CustomerId) && !p.IsReversed)
+            .Select(p => new { p.Id, p.CustomerId, p.Amount })
+            .ToListAsync(ct);
+        var paymentTotals = payments.GroupBy(p => p.CustomerId)
+            .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+        foreach (var id in customerIds)
+            balances[id] = invoiceTotals.GetValueOrDefault(id)
+                - returnTotals.GetValueOrDefault(id)
+                - paymentTotals.GetValueOrDefault(id);
+
+        var paymentIds = payments.Select(p => p.Id).ToList();
+        var allocated = await db.PaymentAllocations.AsNoTracking()
+            .Where(a => paymentIds.Contains(a.CustomerPaymentId))
+            .GroupBy(a => a.CustomerPaymentId)
+            .Select(g => new { PaymentId = g.Key, Total = g.Sum(a => a.Amount) })
+            .ToDictionaryAsync(x => x.PaymentId, x => x.Total, ct);
+        var applications = await db.CustomerCreditApplications.AsNoTracking()
+            .Where(a => customerIds.Contains(a.CustomerId))
+            .GroupBy(a => new { a.SourceType, a.SourceId })
+            .Select(g => new
+            {
+                g.Key.SourceType, g.Key.SourceId,
+                Total = g.Sum(a => a.Amount)
+            })
+            .ToListAsync(ct);
+        var appliedBySource = applications.ToDictionary(
+            a => (a.SourceType, a.SourceId), a => a.Total);
+        foreach (var payment in payments)
+        {
+            var remaining = payment.Amount
+                - allocated.GetValueOrDefault(payment.Id)
+                - appliedBySource.GetValueOrDefault(("Payment", payment.Id));
+            if (remaining > 0)
+                unapplied[payment.CustomerId] =
+                    unapplied.GetValueOrDefault(payment.CustomerId)
+                    + remaining;
+        }
+        var returns = await db.SalesReturns.AsNoTracking()
+            .Where(r => customerIds.Contains(r.CustomerId)
+                && r.Status == SalesReturnStatuses.Approved
+                && r.CreditAmount > 0)
+            .Select(r => new { r.Id, r.CustomerId, r.CreditAmount })
+            .ToListAsync(ct);
+        foreach (var salesReturn in returns)
+        {
+            var remaining = salesReturn.CreditAmount
+                - appliedBySource.GetValueOrDefault(
+                    ("SalesReturn", salesReturn.Id));
+            if (remaining > 0)
+                unapplied[salesReturn.CustomerId] =
+                    unapplied.GetValueOrDefault(salesReturn.CustomerId)
+                    + remaining;
+        }
+        return (unapplied, balances);
+    }
+
     public static async Task<AgingReport> SupplierAgingAsync(
         HasebDbContext db, DateOnly asOf, CancellationToken ct = default)
     {
         var invoices = await db.PurchaseInvoices.AsNoTracking()
-            .Include(i => i.Supplier)
             .Where(i => i.DocumentType == PurchaseInvoiceDocumentTypes.Invoice
                 && i.Status == PurchaseInvoiceStatuses.Finalized)
+            .Select(i => new
+            {
+                i.Id, i.SupplierId, i.GrandTotal, i.DueDate
+            })
             .ToListAsync(ct);
         var paid = await SupplierFinanceService.InvoicePaidAmountsAsync(
             db, invoices.Select(i => i.Id).ToList(), ct);
         var open = invoices
-            .Select(i => (Invoice: i,
-                Remaining: i.GrandTotal - Math.Min(paid[i.Id], i.GrandTotal)))
+            .Select(i => new OpenInvoice(i.SupplierId,
+                i.GrandTotal - Math.Min(paid[i.Id], i.GrandTotal),
+                i.DueDate))
             .Where(x => x.Remaining > 0).ToList();
 
-        var candidateIds = open.Select(x => x.Invoice.SupplierId)
+        var candidateIds = open.Select(x => x.PartyId)
             .Union(await db.SupplierPayments.AsNoTracking()
                 .Where(p => !p.IsReversed).Select(p => p.SupplierId)
                 .Distinct().ToListAsync(ct))
@@ -233,32 +337,345 @@ public static class ReportService
             .ToList();
         var suppliers = await db.Suppliers.AsNoTracking()
             .Where(s => candidateIds.Contains(s.Id))
+            .Select(s => new { s.Id, s.Code, s.Name })
             .ToDictionaryAsync(s => s.Id, ct);
+        var (unapplied, balances) =
+            await SupplierCreditAndBalancesAsync(db, candidateIds, ct);
 
+        var openBySupplier = open
+            .GroupBy(x => x.PartyId)
+            .ToDictionary(g => g.Key, g => g.ToList());
         var rows = new List<AgingRow>();
         foreach (var supplierId in candidateIds)
         {
             if (!suppliers.TryGetValue(supplierId, out var supplier))
                 continue;
             var buckets = new decimal[5];
-            var mine = open.Where(x => x.Invoice.SupplierId == supplierId)
-                .ToList();
-            foreach (var (invoice, remaining) in mine)
-                buckets[BucketIndex(asOf.DayNumber - invoice.DueDate.DayNumber)]
-                    += remaining;
-            var payable = await SupplierFinanceService
-                .ComputePayableAsync(db, supplierId, ct);
-            var unapplied = payable?.PrepaymentBalance ?? 0m;
-            if (mine.Count == 0 && unapplied <= 0)
+            var mine = openBySupplier.GetValueOrDefault(supplierId);
+            var mineCount = mine?.Count ?? 0;
+            if (mine is not null)
+                foreach (var invoice in mine)
+                    buckets[BucketIndex(
+                        asOf.DayNumber - invoice.DueDate.DayNumber)]
+                        += invoice.Remaining;
+            var credit = unapplied.GetValueOrDefault(supplierId);
+            if (mineCount == 0 && credit <= 0)
                 continue;
             rows.Add(new AgingRow(supplier.Id, supplier.Code, supplier.Name,
                 buckets[0], buckets[1], buckets[2], buckets[3], buckets[4],
-                buckets.Sum(), buckets.Skip(1).Sum(), mine.Count,
-                unapplied, payable?.PayableBalance ?? 0m));
+                buckets.Sum(), buckets.Skip(1).Sum(), mineCount,
+                credit, balances.GetValueOrDefault(supplierId)));
         }
         rows = rows.OrderByDescending(r => r.TotalOpen)
             .ThenBy(r => r.PartyName).ToList();
         return new AgingReport("supplier", asOf, rows, TotalsOf(rows));
+    }
+
+    // همان تعریف SupplierFinanceService.ComputePayableAsync و
+    // UnappliedCreditSourcesAsync به‌صورت دسته‌ای برای همه‌ی تأمین‌کنندگان.
+    private static async Task<(
+        Dictionary<int, decimal> Unapplied,
+        Dictionary<int, decimal> Balances)>
+        SupplierCreditAndBalancesAsync(
+            HasebDbContext db, List<int> supplierIds, CancellationToken ct)
+    {
+        var unapplied = new Dictionary<int, decimal>();
+        var balances = new Dictionary<int, decimal>();
+        if (supplierIds.Count == 0)
+            return (unapplied, balances);
+
+        var documentTotals = await db.PurchaseInvoices.AsNoTracking()
+            .Where(i => supplierIds.Contains(i.SupplierId))
+            .GroupBy(i => new { i.SupplierId, i.DocumentType })
+            .Select(g => new
+            {
+                g.Key.SupplierId, g.Key.DocumentType,
+                Total = g.Sum(i => i.GrandTotal)
+            })
+            .ToListAsync(ct);
+        var invoiced = documentTotals
+            .Where(x => x.DocumentType
+                == PurchaseInvoiceDocumentTypes.Invoice)
+            .ToDictionary(x => x.SupplierId, x => x.Total);
+        var creditNotes = documentTotals
+            .Where(x => x.DocumentType
+                == PurchaseInvoiceDocumentTypes.CreditNote)
+            .ToDictionary(x => x.SupplierId, x => x.Total);
+        var returnTotals = await db.PurchaseReturns.AsNoTracking()
+            .Where(r => supplierIds.Contains(r.SupplierId)
+                && r.Status == PurchaseReturnStatuses.Approved)
+            .GroupBy(r => r.SupplierId)
+            .Select(g => new { SupplierId = g.Key, Total = g.Sum(r => r.CreditAmount) })
+            .ToDictionaryAsync(x => x.SupplierId, x => x.Total, ct);
+        var payments = await db.SupplierPayments.AsNoTracking()
+            .Where(p => supplierIds.Contains(p.SupplierId) && !p.IsReversed)
+            .Select(p => new { p.Id, p.SupplierId, p.Amount })
+            .ToListAsync(ct);
+        var paymentTotals = payments.GroupBy(p => p.SupplierId)
+            .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
+        foreach (var id in supplierIds)
+            balances[id] = invoiced.GetValueOrDefault(id)
+                - creditNotes.GetValueOrDefault(id)
+                - returnTotals.GetValueOrDefault(id)
+                - paymentTotals.GetValueOrDefault(id);
+
+        var paymentIds = payments.Select(p => p.Id).ToList();
+        var allocated = await db.SupplierPaymentAllocations.AsNoTracking()
+            .Where(a => paymentIds.Contains(a.SupplierPaymentId))
+            .GroupBy(a => a.SupplierPaymentId)
+            .Select(g => new { PaymentId = g.Key, Total = g.Sum(a => a.Amount) })
+            .ToDictionaryAsync(x => x.PaymentId, x => x.Total, ct);
+        var applications = await db.SupplierCreditApplications.AsNoTracking()
+            .Where(a => supplierIds.Contains(a.SupplierId))
+            .GroupBy(a => new { a.SourceType, a.SourceId })
+            .Select(g => new
+            {
+                g.Key.SourceType, g.Key.SourceId,
+                Total = g.Sum(a => a.Amount)
+            })
+            .ToListAsync(ct);
+        var appliedBySource = applications.ToDictionary(
+            a => (a.SourceType, a.SourceId), a => a.Total);
+        foreach (var payment in payments)
+        {
+            var remaining = payment.Amount
+                - allocated.GetValueOrDefault(payment.Id)
+                - appliedBySource.GetValueOrDefault(
+                    (SupplierCreditSourceTypes.Payment, payment.Id));
+            if (remaining > 0)
+                unapplied[payment.SupplierId] =
+                    unapplied.GetValueOrDefault(payment.SupplierId)
+                    + remaining;
+        }
+        var returns = await db.PurchaseReturns.AsNoTracking()
+            .Where(r => supplierIds.Contains(r.SupplierId)
+                && r.Status == PurchaseReturnStatuses.Approved
+                && r.CreditAmount > 0)
+            .Select(r => new { r.Id, r.SupplierId, r.CreditAmount })
+            .ToListAsync(ct);
+        foreach (var purchaseReturn in returns)
+        {
+            var remaining = purchaseReturn.CreditAmount
+                - appliedBySource.GetValueOrDefault(
+                    (SupplierCreditSourceTypes.PurchaseReturn,
+                        purchaseReturn.Id));
+            if (remaining > 0)
+                unapplied[purchaseReturn.SupplierId] =
+                    unapplied.GetValueOrDefault(purchaseReturn.SupplierId)
+                    + remaining;
+        }
+        return (unapplied, balances);
+    }
+
+
+    // جمع‌های سن طلب/بدهی برای داشبورد (بدون ردیف هر طرف حساب و بدون
+    // مانده‌ی هر طرف) + شمارش فاکتورهای سررسیدگذشته برای هشدار مالی تا
+    // همان فاکتورها دوباره خوانده نشوند. تعریف‌ها با گزارش کامل یکی است:
+    // سررسیدگذشته یعنی مانده‌ی مثبت و سررسید قبل از امروز؛ بحرانی یعنی
+    // بیش از ۳۰ روز گذشته (همان قاعده‌ی هشدار مالی).
+    public record AgingTotals(
+        decimal TotalOpen, decimal OverdueTotal, int OpenInvoiceCount,
+        decimal UnappliedCredit, int OverdueInvoiceCount,
+        int OverdueCriticalCount);
+
+    public static async Task<AgingTotals> CustomerAgingTotalsAsync(
+        HasebDbContext db, DateOnly asOf, CancellationToken ct = default)
+    {
+        var invoices = await db.SalesInvoices.AsNoTracking()
+            .Select(i => new { i.Id, i.GrandTotal, i.DueDate })
+            .ToListAsync(ct);
+        var paid = await FulfillmentService.InvoicePaidAmountsAsync(
+            db, invoices.Select(i => i.Id).ToList(), ct);
+        decimal totalOpen = 0m, overdueTotal = 0m;
+        var openCount = 0;
+        var overdueCount = 0;
+        var criticalCount = 0;
+        foreach (var invoice in invoices)
+        {
+            var remaining = invoice.GrandTotal
+                - Math.Min(paid[invoice.Id], invoice.GrandTotal);
+            if (remaining <= 0)
+                continue;
+            openCount++;
+            totalOpen += remaining;
+            var age = asOf.DayNumber
+                - DateOnly.FromDateTime(invoice.DueDate).DayNumber;
+            if (age > 0)
+            {
+                overdueTotal += remaining;
+                overdueCount++;
+                if (age > 30)
+                    criticalCount++;
+            }
+        }
+        var unapplied = await CustomerUnappliedTotalAsync(db, ct);
+        return new AgingTotals(totalOpen, overdueTotal, openCount,
+            unapplied, overdueCount, criticalCount);
+    }
+
+    private static async Task<decimal> CustomerUnappliedTotalAsync(
+        HasebDbContext db, CancellationToken ct)
+    {
+        var payments = await db.CustomerPayments.AsNoTracking()
+            .Where(p => !p.IsReversed)
+            .Select(p => new { p.Id, p.Amount })
+            .ToListAsync(ct);
+        var paymentIds = payments.Select(p => p.Id).ToList();
+        var allocated = await db.PaymentAllocations.AsNoTracking()
+            .Where(a => paymentIds.Contains(a.CustomerPaymentId))
+            .GroupBy(a => a.CustomerPaymentId)
+            .Select(g => new { PaymentId = g.Key, Total = g.Sum(a => a.Amount) })
+            .ToDictionaryAsync(x => x.PaymentId, x => x.Total, ct);
+        var appliedBySource = (await db.CustomerCreditApplications
+                .AsNoTracking()
+                .GroupBy(a => new { a.SourceType, a.SourceId })
+                .Select(g => new
+                {
+                    g.Key.SourceType, g.Key.SourceId,
+                    Total = g.Sum(a => a.Amount)
+                })
+                .ToListAsync(ct))
+            .ToDictionary(a => (a.SourceType, a.SourceId), a => a.Total);
+        decimal total = 0m;
+        foreach (var payment in payments)
+        {
+            var remaining = payment.Amount
+                - allocated.GetValueOrDefault(payment.Id)
+                - appliedBySource.GetValueOrDefault(("Payment", payment.Id));
+            if (remaining > 0)
+                total += remaining;
+        }
+        var returns = await db.SalesReturns.AsNoTracking()
+            .Where(r => r.Status == SalesReturnStatuses.Approved
+                && r.CreditAmount > 0)
+            .Select(r => new { r.Id, r.CreditAmount })
+            .ToListAsync(ct);
+        foreach (var salesReturn in returns)
+        {
+            var remaining = salesReturn.CreditAmount
+                - appliedBySource.GetValueOrDefault(
+                    ("SalesReturn", salesReturn.Id));
+            if (remaining > 0)
+                total += remaining;
+        }
+        return total;
+    }
+
+    public static async Task<AgingTotals> SupplierAgingTotalsAsync(
+        HasebDbContext db, DateOnly asOf, CancellationToken ct = default)
+    {
+        var invoices = await db.PurchaseInvoices.AsNoTracking()
+            .Where(i => i.DocumentType == PurchaseInvoiceDocumentTypes.Invoice
+                && i.Status == PurchaseInvoiceStatuses.Finalized)
+            .Select(i => new { i.Id, i.GrandTotal, i.DueDate })
+            .ToListAsync(ct);
+        var paid = await SupplierFinanceService.InvoicePaidAmountsAsync(
+            db, invoices.Select(i => i.Id).ToList(), ct);
+        decimal totalOpen = 0m, overdueTotal = 0m;
+        var openCount = 0;
+        var overdueCount = 0;
+        var criticalCount = 0;
+        foreach (var invoice in invoices)
+        {
+            var remaining = invoice.GrandTotal
+                - Math.Min(paid[invoice.Id], invoice.GrandTotal);
+            if (remaining <= 0)
+                continue;
+            openCount++;
+            totalOpen += remaining;
+            var age = asOf.DayNumber - invoice.DueDate.DayNumber;
+            if (age > 0)
+            {
+                overdueTotal += remaining;
+                overdueCount++;
+                if (age > 30)
+                    criticalCount++;
+            }
+        }
+        var unapplied = await SupplierUnappliedTotalAsync(db, ct);
+        return new AgingTotals(totalOpen, overdueTotal, openCount,
+            unapplied, overdueCount, criticalCount);
+    }
+
+    private static async Task<decimal> SupplierUnappliedTotalAsync(
+        HasebDbContext db, CancellationToken ct)
+    {
+        var payments = await db.SupplierPayments.AsNoTracking()
+            .Where(p => !p.IsReversed)
+            .Select(p => new { p.Id, p.Amount })
+            .ToListAsync(ct);
+        var paymentIds = payments.Select(p => p.Id).ToList();
+        var allocated = await db.SupplierPaymentAllocations.AsNoTracking()
+            .Where(a => paymentIds.Contains(a.SupplierPaymentId))
+            .GroupBy(a => a.SupplierPaymentId)
+            .Select(g => new { PaymentId = g.Key, Total = g.Sum(a => a.Amount) })
+            .ToDictionaryAsync(x => x.PaymentId, x => x.Total, ct);
+        var appliedBySource = (await db.SupplierCreditApplications
+                .AsNoTracking()
+                .GroupBy(a => new { a.SourceType, a.SourceId })
+                .Select(g => new
+                {
+                    g.Key.SourceType, g.Key.SourceId,
+                    Total = g.Sum(a => a.Amount)
+                })
+                .ToListAsync(ct))
+            .ToDictionary(a => (a.SourceType, a.SourceId), a => a.Total);
+        decimal total = 0m;
+        foreach (var payment in payments)
+        {
+            var remaining = payment.Amount
+                - allocated.GetValueOrDefault(payment.Id)
+                - appliedBySource.GetValueOrDefault(
+                    (SupplierCreditSourceTypes.Payment, payment.Id));
+            if (remaining > 0)
+                total += remaining;
+        }
+        var returns = await db.PurchaseReturns.AsNoTracking()
+            .Where(r => r.Status == PurchaseReturnStatuses.Approved
+                && r.CreditAmount > 0)
+            .Select(r => new { r.Id, r.CreditAmount })
+            .ToListAsync(ct);
+        foreach (var purchaseReturn in returns)
+        {
+            var remaining = purchaseReturn.CreditAmount
+                - appliedBySource.GetValueOrDefault(
+                    (SupplierCreditSourceTypes.PurchaseReturn,
+                        purchaseReturn.Id));
+            if (remaining > 0)
+                total += remaining;
+        }
+        return total;
+    }
+
+    // خالص خرید دوره برای داشبورد (همان Totals.Net گزارش خرید) با
+    // تجمیع SQL، بدون ردیف‌های گروه‌بندی و دسته‌بندی هزینه/درآمد.
+    public static async Task<decimal> PurchasesNetAsync(
+        HasebDbContext db, ReportRange range, CancellationToken ct = default)
+    {
+        var documentTotals = await db.PurchaseInvoices.AsNoTracking()
+            .Where(i => i.IssueDate >= range.FromDate
+                && i.IssueDate <= range.ToDate)
+            .GroupBy(i => i.DocumentType)
+            .Select(g => new
+            {
+                DocumentType = g.Key,
+                Total = g.Sum(i => i.GrandTotal)
+            })
+            .ToListAsync(ct);
+        var returnCredits = await db.PurchaseReturns.AsNoTracking()
+            .Where(r => r.Status == PurchaseReturnStatuses.Approved
+                && r.DecidedAt >= range.From
+                && r.DecidedAt < range.ToExclusive)
+            .SumAsync(r => (decimal?)r.CreditAmount, ct) ?? 0m;
+        return documentTotals
+                .Where(x => x.DocumentType
+                    == PurchaseInvoiceDocumentTypes.Invoice)
+                .Sum(x => x.Total)
+            - documentTotals
+                .Where(x => x.DocumentType
+                    == PurchaseInvoiceDocumentTypes.CreditNote)
+                .Sum(x => x.Total)
+            - returnCredits;
     }
 
     private static AgingRow TotalsOf(IReadOnlyList<AgingRow> rows) => new(
@@ -276,10 +693,16 @@ public static class ReportService
     {
         var limit = asOf.AddDays(Math.Clamp(withinDays, 0, 365));
         var invoices = await db.SalesInvoices.AsNoTracking()
-            .Include(i => i.Customer)
             .Where(i => (branchId == null || i.Customer!.BranchId == branchId)
                 && i.DueDate < limit.AddDays(1)
                 .ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc))
+            .Select(i => new
+            {
+                i.Id, i.CustomerId, i.InvoiceNumber, i.DueDate,
+                i.GrandTotal,
+                PartyCode = i.Customer != null ? i.Customer.Code : "",
+                PartyName = i.Customer != null ? i.Customer.Name : ""
+            })
             .ToListAsync(ct);
         var paid = await FulfillmentService.InvoicePaidAmountsAsync(
             db, invoices.Select(i => i.Id).ToList(), ct);
@@ -291,8 +714,7 @@ public static class ReportService
                 var due = DateOnly.FromDateTime(x.Invoice.DueDate);
                 var age = asOf.DayNumber - due.DayNumber;
                 return new DueInvoiceRow(x.Invoice.CustomerId,
-                    x.Invoice.Customer?.Code ?? "",
-                    x.Invoice.Customer?.Name ?? "", x.Invoice.Id,
+                    x.Invoice.PartyCode, x.Invoice.PartyName, x.Invoice.Id,
                     x.Invoice.InvoiceNumber, due, age,
                     BucketLabels[BucketIndex(age)], x.Invoice.GrandTotal,
                     x.Paid, x.Invoice.GrandTotal - x.Paid);
@@ -306,10 +728,16 @@ public static class ReportService
     {
         var limit = asOf.AddDays(Math.Clamp(withinDays, 0, 365));
         var invoices = await db.PurchaseInvoices.AsNoTracking()
-            .Include(i => i.Supplier)
             .Where(i => i.DocumentType == PurchaseInvoiceDocumentTypes.Invoice
                 && i.Status == PurchaseInvoiceStatuses.Finalized
                 && i.DueDate <= limit)
+            .Select(i => new
+            {
+                i.Id, i.SupplierId, i.InvoiceNumber, i.DueDate,
+                i.GrandTotal,
+                PartyCode = i.Supplier != null ? i.Supplier.Code : "",
+                PartyName = i.Supplier != null ? i.Supplier.Name : ""
+            })
             .ToListAsync(ct);
         var paid = await SupplierFinanceService.InvoicePaidAmountsAsync(
             db, invoices.Select(i => i.Id).ToList(), ct);
@@ -320,8 +748,7 @@ public static class ReportService
             {
                 var age = asOf.DayNumber - x.Invoice.DueDate.DayNumber;
                 return new DueInvoiceRow(x.Invoice.SupplierId,
-                    x.Invoice.Supplier?.Code ?? "",
-                    x.Invoice.Supplier?.Name ?? "", x.Invoice.Id,
+                    x.Invoice.PartyCode, x.Invoice.PartyName, x.Invoice.Id,
                     x.Invoice.InvoiceNumber, x.Invoice.DueDate, age,
                     BucketLabels[BucketIndex(age)], x.Invoice.GrandTotal,
                     x.Paid, x.Invoice.GrandTotal - x.Paid);
@@ -334,20 +761,30 @@ public static class ReportService
     // سهم بدون مالیات بستانکاری مرجوعی: بستانکاری سهمی از جمع ردیف
     // سفارش (با مالیات) است، پس سهم مالیات با همان نسبت ردیف جدا
     // می‌شود؛ حدس نرخ تازه‌ای زده نمی‌شود.
+    private record ReturnLineRow(
+        int SalesReturnId, int SalesOrderLineId, int ProductId,
+        string ProductCode, string ProductName, decimal CreditAmount,
+        decimal? AcceptedQuantity, decimal? UnitCost);
+
+    private record ReturnHeaderRow(
+        int Id, int CustomerId, string CustomerCode, string CustomerName,
+        decimal CreditAmount, DateTime At);
+
     private static async Task<(decimal ExTax, decimal Tax)>
         SalesReturnTaxSplitAsync(
-            HasebDbContext db, IReadOnlyList<SalesReturn> returns,
+            HasebDbContext db, IReadOnlyList<ReturnLineRow> lines,
             CancellationToken ct)
     {
-        if (returns.Count == 0)
+        if (lines.Count == 0)
             return (0m, 0m);
-        var lineIds = returns.SelectMany(r => r.Lines)
-            .Select(l => l.SalesOrderLineId).Distinct().ToList();
+        var lineIds = lines.Select(l => l.SalesOrderLineId)
+            .Distinct().ToList();
         var orderLines = await db.SalesOrderLines.AsNoTracking()
             .Where(l => lineIds.Contains(l.Id))
+            .Select(l => new { l.Id, l.LineTaxAmount, l.LineTotal })
             .ToDictionaryAsync(l => l.Id, ct);
         decimal exTax = 0m, tax = 0m;
-        foreach (var line in returns.SelectMany(r => r.Lines))
+        foreach (var line in lines)
         {
             if (orderLines.TryGetValue(line.SalesOrderLineId, out var ol)
                 && ol.LineTotal > 0)
@@ -363,41 +800,80 @@ public static class ReportService
         return (exTax, tax);
     }
 
-    private static async Task<List<SalesReturn>> ApprovedSalesReturnsAsync(
-        HasebDbContext db, ReportRange range, CancellationToken ct)
+    // مرجوعی‌های تأییدشده‌ی بازه با فیلتر تاریخ داخل دیتابیس و پروجکشن
+    // سبک؛ قبلاً همه‌ی مرجوعی‌های تأییدشده‌ی تاریخ با گراف کامل خوانده و
+    // در حافظه فیلتر می‌شدند.
+    private static async Task<(
+        List<ReturnHeaderRow> Headers, List<ReturnLineRow> Lines)>
+        ApprovedSalesReturnsAsync(
+            HasebDbContext db, ReportRange range, int? branchId,
+            CancellationToken ct)
     {
-        var returns = await db.SalesReturns.AsNoTracking()
-            .Include(r => r.Customer)
-            .Include(r => r.Lines).ThenInclude(l => l.Product)
-            .Include(r => r.Lines).ThenInclude(l => l.StockBatch)
-            .Where(r => r.Status == SalesReturnStatuses.Approved)
+        var query = db.SalesReturns.AsNoTracking()
+            .Where(r => r.Status == SalesReturnStatuses.Approved
+                && (r.InspectedAt ?? r.CreatedAt) >= range.From
+                && (r.InspectedAt ?? r.CreatedAt) < range.ToExclusive
+                && (branchId == null || r.Customer!.BranchId == branchId));
+        var headers = await query
+            .Select(r => new ReturnHeaderRow(
+                r.Id, r.CustomerId,
+                r.Customer != null ? r.Customer.Code : "",
+                r.Customer != null ? r.Customer.Name : "",
+                r.CreditAmount, r.InspectedAt ?? r.CreatedAt))
             .ToListAsync(ct);
-        return returns.Where(r =>
-        {
-            var at = r.InspectedAt ?? r.CreatedAt;
-            return at >= range.From && at < range.ToExclusive;
-        }).ToList();
+        if (headers.Count == 0)
+            return (headers, new List<ReturnLineRow>());
+        var returnIds = headers.Select(h => h.Id).ToList();
+        var lines = await db.SalesReturnLines.AsNoTracking()
+            .Where(l => returnIds.Contains(l.SalesReturnId))
+            .Select(l => new ReturnLineRow(
+                l.SalesReturnId, l.SalesOrderLineId, l.ProductId,
+                l.Product != null ? l.Product.Code : "",
+                l.Product != null ? l.Product.Name : "",
+                l.CreditAmount, l.AcceptedQuantity,
+                l.StockBatch != null ? l.StockBatch.UnitCost : null))
+            .ToListAsync(ct);
+        return (headers, lines);
     }
 
     public static async Task<SalesReport> SalesAsync(
         HasebDbContext db, ReportRange range, string groupBy,
         CancellationToken ct = default, int? branchId = null)
     {
+        // سربرگ فاکتورها و جمع مقدار ردیف‌ها با پروجکشن/تجمیع SQL؛ گراف
+        // کامل فاکتور+ردیف+کالا+مشتری خوانده نمی‌شود.
         var invoices = await db.SalesInvoices.AsNoTracking()
-            .Include(i => i.Customer)
-            .Include(i => i.Lines).ThenInclude(l => l.Product)
             .Where(i => i.IssuedAt >= range.From
                 && i.IssuedAt < range.ToExclusive
                 && (branchId == null || i.Customer!.BranchId == branchId))
+            .Select(i => new
+            {
+                i.Id, i.CustomerId, i.SalesDeliveryId, i.IssuedAt,
+                i.Subtotal, i.LineDiscountTotal, i.OrderDiscountTotal,
+                i.TaxTotal, i.GrandTotal,
+                CustomerCode = i.Customer != null ? i.Customer.Code : "",
+                CustomerName = i.Customer != null ? i.Customer.Name : ""
+            })
             .ToListAsync(ct);
-        var returns = (await ApprovedSalesReturnsAsync(db, range, ct))
-            .Where(r => branchId == null || r.Customer?.BranchId == branchId)
-            .ToList();
+        var quantityByInvoice = await db.SalesInvoiceLines.AsNoTracking()
+            .Where(l => db.SalesInvoices.Any(i => i.Id == l.SalesInvoiceId
+                && i.IssuedAt >= range.From
+                && i.IssuedAt < range.ToExclusive
+                && (branchId == null || i.Customer!.BranchId == branchId)))
+            .GroupBy(l => l.SalesInvoiceId)
+            .Select(g => new
+            {
+                InvoiceId = g.Key,
+                Quantity = g.Sum(l => l.Quantity)
+            })
+            .ToDictionaryAsync(x => x.InvoiceId, x => x.Quantity, ct);
+        var (returns, returnLines) =
+            await ApprovedSalesReturnsAsync(db, range, branchId, ct);
         var (returnsExTax, _) =
-            await SalesReturnTaxSplitAsync(db, returns, ct);
+            await SalesReturnTaxSplitAsync(db, returnLines, ct);
 
         var totals = new SalesReportRow("", "جمع کل", invoices.Count,
-            invoices.SelectMany(i => i.Lines).Sum(l => l.Quantity),
+            quantityByInvoice.Values.Sum(),
             invoices.Sum(i => i.Subtotal),
             invoices.Sum(i => i.LineDiscountTotal + i.OrderDiscountTotal),
             invoices.Sum(i => i.TaxTotal),
@@ -407,18 +883,24 @@ public static class ReportService
         var netExTax = totals.GrandTotal - totals.Tax - returnsExTax;
 
         // بهای تمام‌شده از بچ تحویل‌شده‌ی همان فاکتورها؛ ردیف بدون
-        // بهای بچ جدا شمرده می‌شود و سود «ناقص» برچسب می‌خورد.
+        // بهای بچ جدا شمرده می‌شود و سود «ناقص» برچسب می‌خورد. گرد کردن
+        // به‌ازای هر ردیف مثل قبل در حافظه انجام می‌شود.
         var deliveryIds = invoices.Select(i => i.SalesDeliveryId)
             .Distinct().ToList();
         var deliveryLines = await db.SalesDeliveryLines.AsNoTracking()
-            .Include(l => l.StockBatch)
             .Where(l => deliveryIds.Contains(l.SalesDeliveryId))
+            .Select(l => new
+            {
+                l.Quantity,
+                UnitCost = l.StockBatch != null
+                    ? l.StockBatch.UnitCost : null
+            })
             .ToListAsync(ct);
         decimal cogs = 0m, unknownQty = 0m;
         var unknownLines = 0;
         foreach (var line in deliveryLines)
         {
-            if (line.StockBatch?.UnitCost is { } cost)
+            if (line.UnitCost is { } cost)
                 cogs += Money(line.Quantity * cost);
             else
             {
@@ -427,12 +909,12 @@ public static class ReportService
             }
         }
         decimal returnCost = 0m;
-        foreach (var line in returns.SelectMany(r => r.Lines))
+        foreach (var line in returnLines)
         {
             var accepted = line.AcceptedQuantity ?? 0m;
             if (accepted <= 0)
                 continue;
-            if (line.StockBatch?.UnitCost is { } cost)
+            if (line.UnitCost is { } cost)
                 returnCost += Money(accepted * cost);
             else
             {
@@ -446,22 +928,46 @@ public static class ReportService
         List<SalesReportRow> rows;
         if (groupBy == "product")
         {
-            var byProduct = invoices.SelectMany(i => i.Lines)
-                .GroupBy(l => l.ProductId)
-                .ToDictionary(g => g.Key, g => new SalesReportRow(
-                    g.Key.ToString(),
-                    $"{g.First().Product?.Code} — {g.First().Product?.Name}",
-                    g.Select(l => l.SalesInvoiceId).Distinct().Count(),
-                    g.Sum(l => l.Quantity), g.Sum(l => l.LineSubtotal),
-                    g.Sum(l => l.LineDiscountAmount
+            var productRows = await db.SalesInvoiceLines.AsNoTracking()
+                .Where(l => db.SalesInvoices.Any(i =>
+                    i.Id == l.SalesInvoiceId
+                    && i.IssuedAt >= range.From
+                    && i.IssuedAt < range.ToExclusive
+                    && (branchId == null
+                        || i.Customer!.BranchId == branchId)))
+                .GroupBy(l => new
+                {
+                    l.ProductId,
+                    Code = l.Product != null ? l.Product.Code : "",
+                    Name = l.Product != null ? l.Product.Name : ""
+                })
+                .Select(g => new
+                {
+                    g.Key.ProductId, g.Key.Code, g.Key.Name,
+                    DocumentCount = g.Select(l => l.SalesInvoiceId)
+                        .Distinct().Count(),
+                    Quantity = g.Sum(l => l.Quantity),
+                    Gross = g.Sum(l => l.LineSubtotal),
+                    Discount = g.Sum(l => l.LineDiscountAmount
                         + l.OrderDiscountAllocated),
-                    g.Sum(l => l.LineTaxAmount), g.Sum(l => l.LineTotal),
-                    0m, 0m));
-            foreach (var line in returns.SelectMany(r => r.Lines))
+                    Tax = g.Sum(l => l.LineTaxAmount),
+                    GrandTotal = g.Sum(l => l.LineTotal),
+                    FirstLineId = g.Min(l => l.Id)
+                })
+                .ToListAsync(ct);
+            var firstLineByProduct = productRows.ToDictionary(
+                r => r.ProductId, r => r.FirstLineId);
+            var byProduct = productRows.ToDictionary(
+                r => r.ProductId,
+                r => new SalesReportRow(
+                    r.ProductId.ToString(), $"{r.Code} — {r.Name}",
+                    r.DocumentCount, r.Quantity, r.Gross, r.Discount,
+                    r.Tax, r.GrandTotal, 0m, 0m));
+            foreach (var line in returnLines)
             {
                 byProduct.TryGetValue(line.ProductId, out var row);
                 row ??= new SalesReportRow(line.ProductId.ToString(),
-                    $"{line.Product?.Code} — {line.Product?.Name}",
+                    $"{line.ProductCode} — {line.ProductName}",
                     0, 0m, 0m, 0m, 0m, 0m, 0m, 0m);
                 byProduct[line.ProductId] = row with
                 {
@@ -470,16 +976,19 @@ public static class ReportService
             }
             rows = byProduct.Values
                 .Select(r => r with { Net = r.GrandTotal - r.Returns })
-                .OrderByDescending(r => r.Net).ToList();
+                .OrderByDescending(r => r.Net)
+                .ThenBy(r => firstLineByProduct.GetValueOrDefault(
+                    int.Parse(r.Key), int.MaxValue))
+                .ToList();
         }
         else if (groupBy == "customer")
         {
             var byCustomer = invoices.GroupBy(i => i.CustomerId)
                 .ToDictionary(g => g.Key, g => new SalesReportRow(
                     g.Key.ToString(),
-                    $"{g.First().Customer?.Code} — {g.First().Customer?.Name}",
+                    $"{g.First().CustomerCode} — {g.First().CustomerName}",
                     g.Count(),
-                    g.SelectMany(i => i.Lines).Sum(l => l.Quantity),
+                    g.Sum(i => quantityByInvoice.GetValueOrDefault(i.Id)),
                     g.Sum(i => i.Subtotal),
                     g.Sum(i => i.LineDiscountTotal + i.OrderDiscountTotal),
                     g.Sum(i => i.TaxTotal), g.Sum(i => i.GrandTotal),
@@ -489,7 +998,7 @@ public static class ReportService
                 byCustomer.TryGetValue(salesReturn.CustomerId, out var row);
                 row ??= new SalesReportRow(
                     salesReturn.CustomerId.ToString(),
-                    $"{salesReturn.Customer?.Code} — {salesReturn.Customer?.Name}",
+                    $"{salesReturn.CustomerCode} — {salesReturn.CustomerName}",
                     0, 0m, 0m, 0m, 0m, 0m, 0m, 0m);
                 byCustomer[salesReturn.CustomerId] = row with
                 {
@@ -508,15 +1017,14 @@ public static class ReportService
                 .ToDictionary(g => g.Key, g => new SalesReportRow(
                     g.Key.ToString("yyyy-MM-dd"),
                     g.Key.ToString("yyyy-MM-dd"), g.Count(),
-                    g.SelectMany(i => i.Lines).Sum(l => l.Quantity),
+                    g.Sum(i => quantityByInvoice.GetValueOrDefault(i.Id)),
                     g.Sum(i => i.Subtotal),
                     g.Sum(i => i.LineDiscountTotal + i.OrderDiscountTotal),
                     g.Sum(i => i.TaxTotal), g.Sum(i => i.GrandTotal),
                     0m, 0m));
             foreach (var salesReturn in returns)
             {
-                var day = DateOnly.FromDateTime(
-                    salesReturn.InspectedAt ?? salesReturn.CreatedAt);
+                var day = DateOnly.FromDateTime(salesReturn.At);
                 byDay.TryGetValue(day, out var row);
                 row ??= new SalesReportRow(day.ToString("yyyy-MM-dd"),
                     day.ToString("yyyy-MM-dd"), 0, 0m, 0m, 0m, 0m, 0m,
@@ -544,45 +1052,75 @@ public static class ReportService
             HasebDbContext db, ReportRange range, string documentType,
             CancellationToken ct)
     {
-        var documents = await db.FinancialDocuments.AsNoTracking()
-            .Include(d => d.FinanceCategory)
+        var rows = await db.FinancialDocuments.AsNoTracking()
             .Where(d => d.Type == documentType
                 && d.Status == FinancialDocumentStatuses.Finalized
                 && d.DocumentDate >= range.From
                 && d.DocumentDate < range.ToExclusive)
-            .ToListAsync(ct);
-        return documents.GroupBy(d => d.FinanceCategoryId)
-            .Select(g => new CategoryTotalRow(g.Key,
-                g.First().FinanceCategory?.Name ?? "بدون دسته‌بندی",
+            .GroupBy(d => new
+            {
+                d.FinanceCategoryId,
+                Name = d.FinanceCategory != null
+                    ? d.FinanceCategory.Name : "بدون دسته‌بندی"
+            })
+            .Select(g => new CategoryTotalRow(
+                g.Key.FinanceCategoryId, g.Key.Name,
                 g.Sum(d => d.Amount), g.Count()))
-            .OrderByDescending(r => r.Amount).ToList();
+            .ToListAsync(ct);
+        return rows.OrderByDescending(r => r.Amount).ToList();
     }
 
     public static async Task<PurchaseReport> PurchasesAsync(
         HasebDbContext db, ReportRange range, string groupBy,
         CancellationToken ct = default)
     {
+        // سربرگ اسناد و جمع مقدار ردیف‌ها با پروجکشن/تجمیع SQL؛ گراف
+        // کامل سند+ردیف+کالا+تأمین‌کننده خوانده نمی‌شود.
         var documents = await db.PurchaseInvoices.AsNoTracking()
-            .Include(i => i.Supplier)
-            .Include(i => i.Lines).ThenInclude(l => l.Product)
             .Where(i => i.IssueDate >= range.FromDate
                 && i.IssueDate <= range.ToDate)
+            .Select(i => new
+            {
+                i.Id, i.DocumentType, i.SupplierId, i.IssueDate,
+                i.Subtotal, i.DiscountTotal, i.TaxTotal, i.GrandTotal,
+                SupplierCode = i.Supplier != null ? i.Supplier.Code : "",
+                SupplierName = i.Supplier != null ? i.Supplier.Name : ""
+            })
             .ToListAsync(ct);
         var invoices = documents.Where(d =>
             d.DocumentType == PurchaseInvoiceDocumentTypes.Invoice).ToList();
         var creditNotes = documents.Where(d =>
             d.DocumentType == PurchaseInvoiceDocumentTypes.CreditNote)
             .ToList();
+        var quantityByInvoice = await db.PurchaseInvoiceLines.AsNoTracking()
+            .Where(l => db.PurchaseInvoices.Any(i =>
+                i.Id == l.PurchaseInvoiceId
+                && i.IssueDate >= range.FromDate
+                && i.IssueDate <= range.ToDate
+                && i.DocumentType
+                    == PurchaseInvoiceDocumentTypes.Invoice))
+            .GroupBy(l => l.PurchaseInvoiceId)
+            .Select(g => new
+            {
+                InvoiceId = g.Key,
+                Quantity = g.Sum(l => l.BaseQuantity)
+            })
+            .ToDictionaryAsync(x => x.InvoiceId, x => x.Quantity, ct);
         var returns = await db.PurchaseReturns.AsNoTracking()
-            .Include(r => r.Supplier)
-            .Include(r => r.Lines).ThenInclude(l => l.Product)
             .Where(r => r.Status == PurchaseReturnStatuses.Approved
                 && r.DecidedAt >= range.From
                 && r.DecidedAt < range.ToExclusive)
+            .Select(r => new
+            {
+                r.Id, r.SupplierId, r.CreditAmount, r.DecidedAt,
+                r.CreatedAt,
+                SupplierCode = r.Supplier != null ? r.Supplier.Code : "",
+                SupplierName = r.Supplier != null ? r.Supplier.Name : ""
+            })
             .ToListAsync(ct);
 
         var totals = new PurchaseReportRow("", "جمع کل", invoices.Count,
-            invoices.SelectMany(i => i.Lines).Sum(l => l.BaseQuantity),
+            quantityByInvoice.Values.Sum(),
             invoices.Sum(i => i.Subtotal),
             invoices.Sum(i => i.DiscountTotal),
             invoices.Sum(i => i.TaxTotal),
@@ -600,36 +1138,84 @@ public static class ReportService
         {
             // ردیف فاکتور مثبت و ردیف سند برگشتی منفی شمرده می‌شود تا
             // جمع ردیف‌های کالا با جمع کل آشتی کند.
+            var lineRows = await db.PurchaseInvoiceLines.AsNoTracking()
+                .Where(l => db.PurchaseInvoices.Any(i =>
+                    i.Id == l.PurchaseInvoiceId
+                    && i.IssueDate >= range.FromDate
+                    && i.IssueDate <= range.ToDate
+                    && (i.DocumentType
+                            == PurchaseInvoiceDocumentTypes.Invoice
+                        || i.DocumentType
+                            == PurchaseInvoiceDocumentTypes.CreditNote)))
+                .GroupBy(l => new
+                {
+                    l.ProductId,
+                    Code = l.Product != null ? l.Product.Code : "",
+                    Name = l.Product != null ? l.Product.Name : "",
+                    DocumentType = l.PurchaseInvoice!.DocumentType
+                })
+                .Select(g => new
+                {
+                    g.Key.ProductId, g.Key.Code, g.Key.Name,
+                    g.Key.DocumentType,
+                    Quantity = g.Sum(l => l.BaseQuantity),
+                    Gross = g.Sum(l => l.LineSubtotal),
+                    Discount = g.Sum(l => l.LineDiscountAmount),
+                    Tax = g.Sum(l => l.LineTaxAmount),
+                    GrandTotal = g.Sum(l => l.LineTotal),
+                    FirstLineId = g.Min(l => l.Id)
+                })
+                .ToListAsync(ct);
+            var firstLineByProduct = lineRows
+                .GroupBy(r => r.ProductId)
+                .ToDictionary(g => g.Key, g => g.Min(r => r.FirstLineId));
             var byProduct = new Dictionary<int, PurchaseReportRow>();
-            void AddLine(PurchaseInvoiceLine line, int sign)
+            foreach (var line in lineRows)
             {
+                var sign = line.DocumentType
+                    == PurchaseInvoiceDocumentTypes.Invoice ? 1 : -1;
                 byProduct.TryGetValue(line.ProductId, out var row);
                 row ??= new PurchaseReportRow(line.ProductId.ToString(),
-                    $"{line.Product?.Code} — {line.Product?.Name}",
+                    $"{line.Code} — {line.Name}",
                     0, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m);
                 byProduct[line.ProductId] = row with
                 {
-                    Quantity = row.Quantity + sign * line.BaseQuantity,
-                    Gross = row.Gross + sign * line.LineSubtotal,
-                    Discount = row.Discount
-                        + sign * line.LineDiscountAmount,
-                    Tax = row.Tax + sign * line.LineTaxAmount,
-                    GrandTotal = row.GrandTotal + sign * line.LineTotal
+                    Quantity = row.Quantity + sign * line.Quantity,
+                    Gross = row.Gross + sign * line.Gross,
+                    Discount = row.Discount + sign * line.Discount,
+                    Tax = row.Tax + sign * line.Tax,
+                    GrandTotal = row.GrandTotal + sign * line.GrandTotal
                 };
             }
-            foreach (var line in invoices.SelectMany(i => i.Lines))
-                AddLine(line, 1);
-            foreach (var line in creditNotes.SelectMany(i => i.Lines))
-                AddLine(line, -1);
-            foreach (var line in returns.SelectMany(r => r.Lines))
+            var returnIds = returns.Select(r => r.Id).ToList();
+            var returnLineRows = returnIds.Count == 0
+                ? new List<(int ProductId, string Code, string Name,
+                    decimal Credit)>()
+                : (await db.PurchaseReturnLines.AsNoTracking()
+                    .Where(l => returnIds.Contains(l.PurchaseReturnId))
+                    .GroupBy(l => new
+                    {
+                        l.ProductId,
+                        Code = l.Product != null ? l.Product.Code : "",
+                        Name = l.Product != null ? l.Product.Name : ""
+                    })
+                    .Select(g => new
+                    {
+                        g.Key.ProductId, g.Key.Code, g.Key.Name,
+                        Credit = g.Sum(l => l.CreditAmount)
+                    })
+                    .ToListAsync(ct))
+                    .Select(x => (x.ProductId, x.Code, x.Name, x.Credit))
+                    .ToList();
+            foreach (var line in returnLineRows)
             {
                 byProduct.TryGetValue(line.ProductId, out var row);
                 row ??= new PurchaseReportRow(line.ProductId.ToString(),
-                    $"{line.Product?.Code} — {line.Product?.Name}",
+                    $"{line.Code} — {line.Name}",
                     0, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m);
                 byProduct[line.ProductId] = row with
                 {
-                    ReturnCredits = row.ReturnCredits + line.CreditAmount
+                    ReturnCredits = row.ReturnCredits + line.Credit
                 };
             }
             rows = byProduct.Values
@@ -637,7 +1223,10 @@ public static class ReportService
                 {
                     Net = r.GrandTotal - r.CreditNotes - r.ReturnCredits
                 })
-                .OrderByDescending(r => r.Net).ToList();
+                .OrderByDescending(r => r.Net)
+                .ThenBy(r => firstLineByProduct.GetValueOrDefault(
+                    int.Parse(r.Key), int.MaxValue))
+                .ToList();
         }
         else if (groupBy == "day")
         {
@@ -645,7 +1234,7 @@ public static class ReportService
                 .ToDictionary(g => g.Key, g => new PurchaseReportRow(
                     g.Key.ToString("yyyy-MM-dd"),
                     g.Key.ToString("yyyy-MM-dd"), g.Count(),
-                    g.SelectMany(i => i.Lines).Sum(l => l.BaseQuantity),
+                    g.Sum(i => quantityByInvoice.GetValueOrDefault(i.Id)),
                     g.Sum(i => i.Subtotal), g.Sum(i => i.DiscountTotal),
                     g.Sum(i => i.TaxTotal), g.Sum(i => i.GrandTotal),
                     0m, 0m, 0m));
@@ -687,9 +1276,9 @@ public static class ReportService
             var bySupplier = invoices.GroupBy(i => i.SupplierId)
                 .ToDictionary(g => g.Key, g => new PurchaseReportRow(
                     g.Key.ToString(),
-                    $"{g.First().Supplier?.Code} — {g.First().Supplier?.Name}",
+                    $"{g.First().SupplierCode} — {g.First().SupplierName}",
                     g.Count(),
-                    g.SelectMany(i => i.Lines).Sum(l => l.BaseQuantity),
+                    g.Sum(i => quantityByInvoice.GetValueOrDefault(i.Id)),
                     g.Sum(i => i.Subtotal), g.Sum(i => i.DiscountTotal),
                     g.Sum(i => i.TaxTotal), g.Sum(i => i.GrandTotal),
                     0m, 0m, 0m));
@@ -697,7 +1286,7 @@ public static class ReportService
             {
                 bySupplier.TryGetValue(note.SupplierId, out var row);
                 row ??= new PurchaseReportRow(note.SupplierId.ToString(),
-                    $"{note.Supplier?.Code} — {note.Supplier?.Name}",
+                    $"{note.SupplierCode} — {note.SupplierName}",
                     0, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m);
                 bySupplier[note.SupplierId] = row with
                 {
@@ -710,7 +1299,7 @@ public static class ReportService
                     out var row);
                 row ??= new PurchaseReportRow(
                     purchaseReturn.SupplierId.ToString(),
-                    $"{purchaseReturn.Supplier?.Code} — {purchaseReturn.Supplier?.Name}",
+                    $"{purchaseReturn.SupplierCode} — {purchaseReturn.SupplierName}",
                     0, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m);
                 bySupplier[purchaseReturn.SupplierId] = row with
                 {
@@ -748,57 +1337,81 @@ public static class ReportService
         HasebDbContext db, ReportRange range, int? treasuryAccountId,
         CancellationToken ct = default)
     {
-        var query = db.FinancialEntries.AsNoTracking()
-            .Include(e => e.FinanceCategory).AsQueryable();
+        // تجمیع سمت دیتابیس بر اساس نوع سند و دسته؛ قبلاً همه‌ی ردیف‌های
+        // دفتر بازه با گراف دسته خوانده و در حافظه جمع می‌شدند. جمع‌های
+        // decimal در PostgreSQL دقیق‌اند و نتیجه با قبل یکی است.
+        var query = db.FinancialEntries.AsNoTracking().AsQueryable();
         if (treasuryAccountId is not null)
             query = query.Where(e =>
                 e.TreasuryAccountId == treasuryAccountId);
         var openingBalance = await query
             .Where(e => e.EntryDate < range.From)
             .SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
-        var entries = await query
+        var byTypeRows = await query
             .Where(e => e.EntryDate >= range.From
                 && e.EntryDate < range.ToExclusive)
+            .GroupBy(e => e.EntryType)
+            .Select(g => new
+            {
+                EntryType = g.Key,
+                Inflow = g.Sum(e => e.Amount > 0 ? e.Amount : 0m),
+                Outflow = g.Sum(e => e.Amount < 0 ? -e.Amount : 0m),
+                Net = g.Sum(e => e.Amount),
+                Count = g.Count()
+            })
             .ToListAsync(ct);
 
-        var operating = entries
-            .Where(e => !IsTransferOrOpening(e.EntryType)).ToList();
-        var inflow = operating.Where(e => e.Amount > 0).Sum(e => e.Amount);
-        var outflow = -operating.Where(e => e.Amount < 0)
-            .Sum(e => e.Amount);
-        var transfersNet = entries.Where(e => e.EntryType is
+        var operating = byTypeRows
+            .Where(r => !IsTransferOrOpening(r.EntryType)).ToList();
+        var inflow = operating.Sum(r => r.Inflow);
+        var outflow = operating.Sum(r => r.Outflow);
+        var transfersNet = byTypeRows.Where(r => r.EntryType is
                 FinancialEntryTypes.TransferIn
                 or FinancialEntryTypes.TransferOut
                 or FinancialEntryTypes.TransferInReversal
                 or FinancialEntryTypes.TransferOutReversal)
-            .Sum(e => e.Amount);
-        var openingDocuments = entries.Where(e => e.EntryType is
+            .Sum(r => r.Net);
+        var openingDocuments = byTypeRows.Where(r => r.EntryType is
                 FinancialEntryTypes.Opening
                 or FinancialEntryTypes.OpeningReversal)
-            .Sum(e => e.Amount);
+            .Sum(r => r.Net);
         var net = inflow - outflow;
         var closing = openingBalance + net + transfersNet
             + openingDocuments;
 
-        var byType = entries.GroupBy(e => e.EntryType)
-            .Select(g => new CashFlowTypeRow(g.Key,
-                FinancialEntryTypes.Label(g.Key),
-                g.Where(e => e.Amount > 0).Sum(e => e.Amount),
-                -g.Where(e => e.Amount < 0).Sum(e => e.Amount),
-                g.Sum(e => e.Amount), g.Count()))
+        var byType = byTypeRows
+            .Select(r => new CashFlowTypeRow(r.EntryType,
+                FinancialEntryTypes.Label(r.EntryType),
+                r.Inflow, r.Outflow, r.Net, r.Count))
             .OrderBy(r => r.EntryType).ToList();
 
         // تفکیک دسته‌ای از روی ردیف دفتر (با برگشت‌ها خنثی‌شده) تا با
         // ورودی/خروجی گردش نقدی آشتی کند.
-        List<CategoryTotalRow> ByCategory(string positive, string negative)
+        async Task<List<CategoryTotalRow>> ByCategoryAsync(
+            string positive, string negative)
         {
-            return entries
-                .Where(e => e.EntryType == positive
-                    || e.EntryType == negative)
-                .GroupBy(e => e.FinanceCategoryId)
-                .Select(g => new CategoryTotalRow(g.Key,
-                    g.First().FinanceCategory?.Name ?? "بدون دسته‌بندی",
-                    Math.Abs(g.Sum(e => e.Amount)), g.Count()))
+            var rows = await query
+                .Where(e => e.EntryDate >= range.From
+                    && e.EntryDate < range.ToExclusive
+                    && (e.EntryType == positive
+                        || e.EntryType == negative))
+                .GroupBy(e => new
+                {
+                    e.FinanceCategoryId,
+                    Name = e.FinanceCategory != null
+                        ? e.FinanceCategory.Name : "بدون دسته‌بندی"
+                })
+                .Select(g => new
+                {
+                    g.Key.FinanceCategoryId, g.Key.Name,
+                    Amount = g.Sum(e => e.Amount),
+                    Count = g.Count()
+                })
+                .ToListAsync(ct);
+            return rows
+                .Select(r => new CategoryTotalRow(
+                    r.FinanceCategoryId, r.Name,
+                    Math.Abs(r.Amount), r.Count))
                 .Where(r => r.Amount != 0)
                 .OrderByDescending(r => r.Amount).ToList();
         }
@@ -806,9 +1419,9 @@ public static class ReportService
         return new CashFlowReport(range.FromDate, range.ToDate,
             treasuryAccountId, openingBalance, inflow, outflow, net,
             transfersNet, openingDocuments, closing, byType,
-            ByCategory(FinancialEntryTypes.Expense,
+            await ByCategoryAsync(FinancialEntryTypes.Expense,
                 FinancialEntryTypes.ExpenseReversal),
-            ByCategory(FinancialEntryTypes.Income,
+            await ByCategoryAsync(FinancialEntryTypes.Income,
                 FinancialEntryTypes.IncomeReversal));
     }
 
@@ -820,21 +1433,33 @@ public static class ReportService
             int? branchId = null)
     {
         var balances = await db.InventoryBalances.AsNoTracking()
-            .Include(b => b.Warehouse)
-            .Include(b => b.Product)
-            .Include(b => b.StockBatch)
             .Where(b => b.Quantity > 0
                 && (branchId == null || b.Warehouse!.BranchId == branchId))
+            .Select(b => new
+            {
+                b.WarehouseId,
+                WarehouseCode = b.Warehouse != null ? b.Warehouse.Code : "",
+                WarehouseName = b.Warehouse != null ? b.Warehouse.Name : "",
+                WarehouseType = b.Warehouse != null ? b.Warehouse.Type : "",
+                b.ProductId,
+                ProductCode = b.Product != null ? b.Product.Code : "",
+                ProductName = b.Product != null ? b.Product.Name : "",
+                Unit = b.Product != null ? b.Product.Unit : "",
+                BatchCode = b.StockBatch != null
+                    ? b.StockBatch.BatchCode : "",
+                ExpiryDate = b.StockBatch != null
+                    ? b.StockBatch.ExpiryDate : null,
+                b.Quantity, b.ReservedQuantity,
+                UnitCost = b.StockBatch != null
+                    ? b.StockBatch.UnitCost : null
+            })
             .ToListAsync(ct);
         var rows = balances.Select(b => new InventoryValuationRow(
-                b.WarehouseId, b.Warehouse?.Code ?? "",
-                b.Warehouse?.Name ?? "", b.Warehouse?.Type ?? "",
-                b.ProductId, b.Product?.Code ?? "", b.Product?.Name ?? "",
-                b.Product?.Unit ?? "", b.StockBatch?.BatchCode ?? "",
-                b.StockBatch?.ExpiryDate, b.Quantity, b.ReservedQuantity,
-                b.StockBatch?.UnitCost,
-                b.StockBatch?.UnitCost is { } cost
-                    ? Money(b.Quantity * cost) : null))
+                b.WarehouseId, b.WarehouseCode, b.WarehouseName,
+                b.WarehouseType, b.ProductId, b.ProductCode, b.ProductName,
+                b.Unit, b.BatchCode, b.ExpiryDate, b.Quantity,
+                b.ReservedQuantity, b.UnitCost,
+                b.UnitCost is { } cost ? Money(b.Quantity * cost) : null))
             .OrderBy(r => r.WarehouseName).ThenBy(r => r.ProductName)
             .ThenBy(r => r.BatchCode).ToList();
         var byWarehouse = rows.GroupBy(r => r.WarehouseId)
@@ -846,6 +1471,37 @@ public static class ReportService
             rows.Sum(r => r.Value ?? 0m),
             rows.Where(r => r.UnitCost is null).Sum(r => r.Quantity),
             rows.Count(r => r.UnitCost is null), byWarehouse);
+    }
+
+    // فقط جمع‌های ارزش انبار برای داشبورد، بدون ساخت ردیف‌های گزارش؛
+    // گرد کردن ارزش هر ردیف مثل گزارش کامل است (Money به‌ازای هر مانده).
+    public static async Task<(
+        decimal TotalValue, decimal UnknownCostQuantity,
+        int UnknownCostRowCount)> InventoryValuationTotalsAsync(
+            HasebDbContext db, CancellationToken ct = default)
+    {
+        var balances = await db.InventoryBalances.AsNoTracking()
+            .Where(b => b.Quantity > 0)
+            .Select(b => new
+            {
+                b.Quantity,
+                UnitCost = b.StockBatch != null
+                    ? b.StockBatch.UnitCost : null
+            })
+            .ToListAsync(ct);
+        decimal total = 0m, unknownQty = 0m;
+        var unknownRows = 0;
+        foreach (var balance in balances)
+        {
+            if (balance.UnitCost is { } cost)
+                total += Money(balance.Quantity * cost);
+            else
+            {
+                unknownQty += balance.Quantity;
+                unknownRows++;
+            }
+        }
+        return (total, unknownQty, unknownRows);
     }
 
     // ---- خلاصه‌ی گردش انبار ----
@@ -914,9 +1570,10 @@ public static class ReportService
             .Where(i => i.IssuedAt >= range.From
                 && i.IssuedAt < range.ToExclusive)
             .SumAsync(i => (decimal?)i.TaxTotal, ct) ?? 0m;
-        var salesReturns = await ApprovedSalesReturnsAsync(db, range, ct);
+        var (_, salesReturnLines) =
+            await ApprovedSalesReturnsAsync(db, range, null, ct);
         var (_, salesReturnTax) =
-            await SalesReturnTaxSplitAsync(db, salesReturns, ct);
+            await SalesReturnTaxSplitAsync(db, salesReturnLines, ct);
 
         var purchaseDocuments = await db.PurchaseInvoices.AsNoTracking()
             .Where(i => i.IssueDate >= range.FromDate

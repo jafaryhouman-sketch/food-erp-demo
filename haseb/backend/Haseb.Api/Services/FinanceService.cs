@@ -135,19 +135,27 @@ public static class FinanceService
                 Count = g.Count()
             })
             .ToDictionaryAsync(x => x.AccountId, ct);
-        var result = new List<TreasuryAccountBalance>();
-        foreach (var account in accounts)
+        // مانده‌ی پس از آخرین ردیف هر حساب با یک کوئری دسته‌ای (قبلاً
+        // به‌ازای هر حساب یک کوئری جدا زده می‌شد).
+        var lastEntryIds = await db.FinancialEntries.AsNoTracking()
+            .GroupBy(e => e.TreasuryAccountId)
+            .Select(g => g.Max(e => e.Id))
+            .ToListAsync(ct);
+        var lastBalances = lastEntryIds.Count == 0
+            ? new Dictionary<int, decimal>()
+            : await db.FinancialEntries.AsNoTracking()
+                .Where(e => lastEntryIds.Contains(e.Id))
+                .Select(e => new { e.TreasuryAccountId, e.BalanceAfter })
+                .ToDictionaryAsync(
+                    e => e.TreasuryAccountId, e => e.BalanceAfter, ct);
+        return accounts.Select(account =>
         {
             sums.TryGetValue(account.Id, out var sum);
-            var last = await db.FinancialEntries.AsNoTracking()
-                .Where(e => e.TreasuryAccountId == account.Id)
-                .OrderByDescending(e => e.Id)
-                .Select(e => (decimal?)e.BalanceAfter)
-                .FirstOrDefaultAsync(ct);
-            result.Add(new TreasuryAccountBalance(
-                account, sum?.Balance ?? 0m, sum?.Count ?? 0, last));
-        }
-        return result;
+            return new TreasuryAccountBalance(
+                account, sum?.Balance ?? 0m, sum?.Count ?? 0,
+                lastBalances.TryGetValue(account.Id, out var last)
+                    ? last : null);
+        }).ToList();
     }
 
     // انتخاب حساب سند دریافت/پرداخت: حساب صریح یا حساب پیش‌فرض فعال؛
