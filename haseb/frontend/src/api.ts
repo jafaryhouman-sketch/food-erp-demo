@@ -19,6 +19,7 @@ export type CurrentUser = {
   username: string
   displayName: string
   mustChangePassword: boolean
+  customerId?: number | null
   roles: { code: string; name: string }[]
   permissions: string[]
 }
