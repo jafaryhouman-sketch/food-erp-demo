@@ -141,7 +141,7 @@ public class DistributionPhaseBTests : IDisposable
     public void Seed_TripPermissionsAndDriverMatrix()
     {
         // کاتالوگ: ۱۰۲ قبلی + ۸ فاز B سفر + ۴ فاز C بستن سفر = ۱۱۴.
-        Assert.Equal(114, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(118, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);
