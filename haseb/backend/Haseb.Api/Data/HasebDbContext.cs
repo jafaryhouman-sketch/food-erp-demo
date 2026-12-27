@@ -76,12 +76,22 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<DriverHandoverLine> DriverHandoverLines =>
         Set<DriverHandoverLine>();
 
+    public DbSet<PosShift> PosShifts => Set<PosShift>();
+    public DbSet<PosSale> PosSales => Set<PosSale>();
+    public DbSet<PosSaleLine> PosSaleLines => Set<PosSaleLine>();
+    public DbSet<ShelfSlot> ShelfSlots => Set<ShelfSlot>();
+    public DbSet<VisualCountSession> VisualCountSessions => Set<VisualCountSession>();
+    public DbSet<VisualCountLine> VisualCountLines => Set<VisualCountLine>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Product>(entity =>
         {
             entity.HasKey(p => p.Id);
             entity.HasIndex(p => p.Code).IsUnique();
+            entity.HasIndex(p => p.Barcode).IsUnique()
+                .HasFilter("\"Barcode\" IS NOT NULL");
+            entity.Property(p => p.Barcode).HasMaxLength(64);
             entity.Property(p => p.Code).HasMaxLength(50).IsRequired();
             entity.Property(p => p.Name).HasMaxLength(200).IsRequired();
             entity.Property(p => p.Category).HasMaxLength(100);
@@ -1651,6 +1661,69 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+
+        modelBuilder.Entity<PosShift>(entity =>
+        {
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.HasIndex(x => new { x.CashierUserId, x.Status });
+            entity.Property(x => x.OpeningCash).HasPrecision(18, 2);
+            entity.Property(x => x.CountedCash).HasPrecision(18, 2);
+            entity.Property(x => x.ExpectedCash).HasPrecision(18, 2);
+            entity.Property(x => x.CashDifference).HasPrecision(18, 2);
+            entity.HasOne(x => x.Warehouse).WithMany()
+                .HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<PosSale>(entity =>
+        {
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.HasIndex(x => x.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(x => new { x.ShiftId, x.CreatedAt });
+            foreach (var name in new[] { "Subtotal", "DiscountAmount", "TaxAmount", "Total", "CashAmount", "CardAmount", "ChangeAmount" })
+                entity.Property(name).HasPrecision(18, 2);
+            entity.HasOne(x => x.Shift).WithMany()
+                .HasForeignKey(x => x.ShiftId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<PosSaleLine>(entity =>
+        {
+            entity.Property(x => x.Quantity).HasPrecision(18, 3);
+            entity.Property(x => x.UnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.LineTotal).HasPrecision(18, 2);
+            entity.HasOne(x => x.PosSale).WithMany(x => x.Lines)
+                .HasForeignKey(x => x.PosSaleId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Product).WithMany()
+                .HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<ShelfSlot>(entity =>
+        {
+            entity.HasIndex(x => new { x.WarehouseId, x.Code }).IsUnique();
+            entity.Property(x => x.Capacity).HasPrecision(18, 3);
+            entity.Property(x => x.LowThreshold).HasPrecision(18, 3);
+            entity.HasOne(x => x.Warehouse).WithMany()
+                .HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Product).WithMany()
+                .HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<VisualCountSession>(entity =>
+        {
+            entity.HasIndex(x => x.Number).IsUnique();
+            entity.HasOne(x => x.Warehouse).WithMany()
+                .HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<VisualCountLine>(entity =>
+        {
+            entity.HasIndex(x => new { x.VisualCountSessionId, x.ShelfSlotId }).IsUnique();
+            entity.Property(x => x.Capacity).HasPrecision(18, 3);
+            entity.Property(x => x.ExpectedQuantity).HasPrecision(18, 3);
+            entity.Property(x => x.ObservedQuantity).HasPrecision(18, 3);
+            entity.Ignore(x => x.Variance);
+            entity.HasOne(x => x.VisualCountSession).WithMany(x => x.Lines)
+                .HasForeignKey(x => x.VisualCountSessionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.ShelfSlot).WithMany()
+                .HasForeignKey(x => x.ShelfSlotId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Product).WithMany()
+                .HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+        });
 
     }
 }

@@ -156,6 +156,16 @@ public static class AuthSeed
         ("portal.orders.view", "مشاهده سفارش‌های من در درگاه مشتری", "درگاه مشتری"),
         ("portal.invoices.view", "مشاهده فاکتورهای من در درگاه مشتری", "درگاه مشتری"),
         ("portal.balance.view", "مشاهده مانده حساب من در درگاه مشتری", "درگاه مشتری"),
+        // صندوق فروشگاهی و انبارگردانی تصویری؛ فقط به انتهای کاتالوگ اضافه شده‌اند.
+        ("pos.view", "مشاهده صندوق فروشگاهی و فروش‌ها", "صندوق فروشگاهی"),
+        ("pos.sell", "ثبت فروش صندوق", "صندوق فروشگاهی"),
+        ("pos.return", "ثبت برگشت فروش صندوق", "صندوق فروشگاهی"),
+        ("pos.shift.manage", "باز و بستن شیفت صندوق", "صندوق فروشگاهی"),
+        ("pos.report.view", "گزارش فروش صندوق و بستن روز", "صندوق فروشگاهی"),
+        ("visual.view", "مشاهده قفسه‌ها و انبارگردانی تصویری", "انبارگردانی تصویری"),
+        ("visual.manage", "تعریف قفسه و ظرفیت پلانوگرام", "انبارگردانی تصویری"),
+        ("visual.count", "ثبت مشاهده و شمارش روزانه", "انبارگردانی تصویری"),
+        ("visual.approve", "تأیید مغایرت و سند اصلاحی انبارگردانی", "انبارگردانی تصویری"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -180,6 +190,8 @@ public static class AuthSeed
         // حساب خودِ مشتری در درگاه؛ فقط داده‌ی همان مشتری، فقط خواندنی،
         // و با هیچ نقش داخلی ترکیب نمی‌شود (در UserAdminService اجبار می‌شود).
         ("customer-portal", "مشتری", "مشاهده سفارش، فاکتور و مانده‌ی حساب خود در درگاه مشتری"),
+        ("pos-cashier", "صندوق‌دار", "فروش سریع، برگشت با دلیل و بستن شیفت صندوق"),
+        ("shop-manager", "مدیر مغازه", "صندوق، گزارش روز و تأیید انبارگردانی تصویری"),
     ];
 
     // ماتریس پیش‌فرض؛ مدیر سیستم همه‌ی دسترسی‌ها را دارد.
@@ -404,6 +416,21 @@ public static class AuthSeed
         [
             "portal.me.view", "portal.orders.view",
             "portal.invoices.view", "portal.balance.view",
+        ],
+        ["pos-cashier"] =
+        [
+            "products.view", "inventory.view",
+            "pos.view", "pos.sell", "pos.return", "pos.shift.manage",
+            "visual.view", "visual.count",
+        ],
+        ["shop-manager"] =
+        [
+            "products.view", "inventory.view", "inventory.alerts.view",
+            "warehouses.view", "customers.view", "invoices.view",
+            "pos.view", "pos.sell", "pos.return", "pos.shift.manage",
+            "pos.report.view",
+            "visual.view", "visual.manage", "visual.count", "visual.approve",
+            "finance.reports.view", "finance.dashboard.view",
         ],
     };
 
