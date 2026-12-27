@@ -180,12 +180,19 @@ public static class AuthSeed
         ("accounting.post", "ثبت و برگشت سند حسابداری", "حسابداری"),
         ("payroll.view", "مشاهده حقوق و دستمزد", "حقوق و دستمزد"),
         ("payroll.manage", "مدیریت کارکنان، حضور و محاسبه حقوق", "حقوق و دستمزد"),
-        ("payroll.approve", "تأیید و پرداخت حقوق", "حقوق و دستمزد"),
+        ("payroll.approve", "تأیید حقوق محاسبه‌شده", "حقوق و دستمزد"),
         ("tax.view", "مشاهده صورتحساب الکترونیکی", "سامانه مودیان"),
         ("tax.manage", "آماده‌سازی صورتحساب الکترونیکی", "سامانه مودیان"),
         ("gps.ping", "ثبت موقعیت سفر خودم", "GPS و مسیر"),
         ("gps.view", "مشاهده موقعیت و پیشنهاد مسیر", "GPS و مسیر"),
         ("visual.ai", "شمارش تصویری آزمایشی", "انبارگردانی تصویری"),
+        // تأیید تخفیف صندوق بالاتر از سقف (ممیزی امنیتی): جدا از فروش تا
+        // صندوق‌دار نتواند تخفیف بزرگ خودش را تأیید کند.
+        ("pos.discount.approve", "تأیید تخفیف صندوق بالاتر از سقف", "صندوق فروشگاهی"),
+        // پرداخت حقوق از تأیید آن جداست (تفکیک سازنده/تأییدکننده/
+        // پرداخت‌کننده)؛ به انتهای کاتالوگ اضافه شده تا شناسه‌ی
+        // دسترسی‌های قبلی جابه‌جا نشود.
+        ("payroll.pay", "پرداخت حقوق تأییدشده", "حقوق و دستمزد"),
     ];
 
     // (کد، نام فارسی، شرح)
@@ -333,7 +340,7 @@ public static class AuthSeed
             // سفارش‌ها برداشته شد تا تحویل سفارش دیگران ممکن نباشد.
             "distribution.my-trips.view",
             "distribution.my-trips.deliver",
-            "distribution.my-trips.collect", "gps.ping", "gps.ping",
+            "distribution.my-trips.collect", "gps.ping",
         ],
         ["finance-manager"] =
         [
@@ -364,7 +371,7 @@ public static class AuthSeed
             "finance.cheques.view", "finance.cheques.manage",
             "finance.reports.view",
             // داشبورد مدیریتی و هشدارهای مالی فاز C با مدیر مالی است.
-            "finance.dashboard.view", "finance.alerts.view", "accounting.view", "accounting.manage", "accounting.post", "payroll.view", "payroll.manage", "payroll.approve", "tax.view", "tax.manage", "gps.view",
+            "finance.dashboard.view", "finance.alerts.view", "accounting.view", "accounting.manage", "accounting.post", "payroll.view", "payroll.manage", "payroll.approve", "payroll.pay", "tax.view", "tax.manage", "gps.view",
             // مانده‌ی وصول راننده‌ها برای تحویل وجه به خزانه (فاز C).
             "distribution.trips.view", "distribution.collections.view",
             // تحویل وجه/چک راننده به خزانه و گزارش توزیع با مدیر مالی.
@@ -390,6 +397,8 @@ public static class AuthSeed
             // کارشناس مالی تحویل وجه راننده به خزانه را ثبت می‌کند.
             "distribution.handovers.create",
         ],
+        // مشاهده‌گر مالی strictly فقط‌خواندنی است: هیچ دسترسی نوشتنی
+        // (حسابداری/حقوق/مودیان و مانند آن) ندارد؛ فقط مشاهده.
         ["finance-viewer"] =
         [
             "invoices.view", "payments.view",
@@ -397,7 +406,11 @@ public static class AuthSeed
             "finance.accounts.view", "finance.entries.view",
             "finance.documents.view",
             "finance.cheques.view", "finance.reports.view",
-            "finance.dashboard.view", "finance.alerts.view", "accounting.view", "accounting.manage", "accounting.post", "payroll.view", "payroll.manage", "payroll.approve", "tax.view", "tax.manage", "gps.view",
+            "finance.dashboard.view", "finance.alerts.view",
+            // مشاهده‌گر مالی در حسابداری، حقوق و مودیان فقط خواندنی است:
+            // نه کدینگ و دوره، نه ثبت سند، نه محاسبه/تأیید/پرداخت حقوق
+            // و نه آماده‌سازی صورتحساب الکترونیکی.
+            "accounting.view", "payroll.view", "tax.view", "gps.view",
         ],
         ["purchasing-manager"] =
         [
@@ -456,7 +469,7 @@ public static class AuthSeed
             "products.view", "inventory.view", "inventory.alerts.view",
             "warehouses.view", "customers.view", "invoices.view",
             "pos.view", "pos.sell", "pos.return", "pos.shift.manage",
-            "pos.report.view",
+            "pos.report.view", "pos.discount.approve",
             "visual.view", "visual.manage", "visual.count", "visual.approve",
             "import.products",
             "stocktake.view", "stocktake.create",

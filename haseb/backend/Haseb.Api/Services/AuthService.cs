@@ -41,7 +41,9 @@ public sealed record UserProfile(
     IReadOnlyList<RoleInfo> Roles, IReadOnlyList<string> Permissions,
     // مشتریِ وصل به حساب درگاه؛ برای کاربر داخلی خالی است تا رابط
     // کاربری مشتری را به درگاه و کارمند را به سامانه‌ی داخلی ببرد.
-    int? CustomerId = null);
+    int? CustomerId = null,
+    // شعبه‌ی کاربر داخلی (ایزولاسیون شعبه‌ای)؛ خالی یعنی همه‌ی شعبه‌ها.
+    int? BranchId = null);
 
 public sealed record TokenPair(
     string AccessToken, DateTime AccessTokenExpiresAtUtc,
@@ -378,6 +380,8 @@ public sealed class AuthService(
         claims.AddRange(profile.Permissions.Select(p => new Claim("perm", p)));
         if (user.MustChangePassword)
             claims.Add(new Claim("pwd_change_required", "true"));
+        if (user.BranchId is { } branchId)
+            claims.Add(new Claim("branch_id", branchId.ToString()));
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(settings.SigningKey));
         var jwt = new JwtSecurityToken(
@@ -427,7 +431,8 @@ public sealed class AuthService(
             .OrderBy(code => code)
             .ToListAsync();
         return new UserProfile(user.Id, user.Username, user.DisplayName,
-            user.MustChangePassword, roles, permissions, user.CustomerId);
+            user.MustChangePassword, roles, permissions, user.CustomerId,
+            user.BranchId);
     }
 
     private static string HashRefreshToken(string token) =>

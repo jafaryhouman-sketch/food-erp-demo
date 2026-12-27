@@ -29,7 +29,8 @@ public static class RetailEndpoints
     private static object SaleBody(PosSale s) => new
     {
         s.Id, s.Number, s.ShiftId, s.WarehouseId, s.Kind, s.OriginalSaleId,
-        s.Subtotal, s.DiscountAmount, s.TaxAmount, s.Total, s.CashAmount,
+        s.Subtotal, s.DiscountAmount, s.DiscountReason,
+        s.DiscountApprovedByUserId, s.TaxAmount, s.Total, s.CashAmount,
         s.CardAmount, s.ChangeAmount, s.Reason, s.CreatedAt,
         lines = s.Lines.Select(l => new
         {
@@ -38,11 +39,13 @@ public static class RetailEndpoints
         })
     };
 
-    public static void MapRetailEndpoints(this WebApplication app, decimal defaultTaxRate)
+    public static void MapRetailEndpoints(this WebApplication app, decimal defaultTaxRate,
+        decimal maxDiscountPercent = 10m)
     {
         app.MapGet("/api/v1/pos/products", async (string? q, int? warehouseId,
-            HasebDbContext db, CancellationToken ct) =>
+            HasebDbContext db, HttpContext context, CancellationToken ct) =>
         {
+            var actor = Actor(context);
             var query = db.Products.AsNoTracking().Where(p => p.IsActive);
             if (!string.IsNullOrWhiteSpace(q))
             {
@@ -53,6 +56,17 @@ public static class RetailEndpoints
             var products = await query.OrderBy(p => p.Name).Take(100).ToListAsync(ct);
             var warehouse = await InventoryService.ResolveWarehouseAsync(
                 db, warehouseId, ct);
+            // ایزولاسیون شعبه‌ای: انبار شعبه‌ی دیگر موجودی نشان نمی‌دهد؛
+            // بدون انبار مشخص، اولین انبار اصلی شعبه‌ی خود کاربر.
+            if (warehouse is not null && !actor.CanAccessBranch(warehouse.BranchId))
+                return Results.Json(
+                    new { error = "این انبار متعلق به شعبه‌ی شما نیست." },
+                    statusCode: 403);
+            if (warehouseId is null && actor.BranchId is not null)
+                warehouse = await db.Warehouses.AsNoTracking()
+                    .Where(w => w.BranchId == actor.BranchId.Value
+                        && w.IsActive && w.Type == WarehouseTypes.Main)
+                    .OrderBy(w => w.Id).FirstOrDefaultAsync(ct);
             var stock = warehouse is null
                 ? new Dictionary<int, decimal>()
                 : await db.InventoryBalances.AsNoTracking()
@@ -102,7 +116,8 @@ public static class RetailEndpoints
             HasebDbContext db, HttpContext context, CancellationToken ct) =>
         {
             var result = await RetailService.SellAsync(
-                db, input, defaultTaxRate, Actor(context), ct);
+                db, input, defaultTaxRate, maxDiscountPercent,
+                Actor(context), ct);
             return result.Value is null ? Error(result) : Results.Ok(SaleBody(result.Value));
         }).RequireAuthorization("perm:pos.sell");
 
@@ -111,30 +126,45 @@ public static class RetailEndpoints
             CancellationToken ct) =>
         {
             var result = await RetailService.ReturnAsync(
-                db, id, input.ShiftId, input.Reason, Actor(context), ct);
+                db, id, input.ShiftId, input.Reason, Actor(context), ct,
+                input.Lines, input.IdempotencyKey);
             return result.Value is null ? Error(result) : Results.Ok(SaleBody(result.Value));
         }).RequireAuthorization("perm:pos.return");
 
         app.MapGet("/api/v1/pos/sales", async (DateOnly? date,
-            HasebDbContext db, CancellationToken ct) =>
+            int? page, int? pageSize, HasebDbContext db,
+            HttpContext context, CancellationToken ct) =>
         {
+            var actor = Actor(context);
             var day = date ?? DateOnly.FromDateTime(DateTime.UtcNow);
             var from = day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
             var to = from.AddDays(1);
-            var sales = await db.PosSales.AsNoTracking().Include(s => s.Lines)
-                .Where(s => s.CreatedAt >= from && s.CreatedAt < to)
-                .OrderByDescending(s => s.Id).Take(500).ToListAsync(ct);
+            var query = db.PosSales.AsNoTracking().Include(s => s.Lines)
+                .Where(s => s.CreatedAt >= from && s.CreatedAt < to);
+            if (actor.BranchId is not null)
+            {
+                var branchWarehouseIds = await db.Warehouses.AsNoTracking()
+                    .Where(w => w.BranchId == actor.BranchId.Value)
+                    .Select(w => w.Id).ToListAsync(ct);
+                query = query.Where(s => branchWarehouseIds.Contains(s.WarehouseId));
+            }
+            var sales = await query
+                .OrderByDescending(s => s.Id).ToListAsync(ct);
             var signed = sales.Select(s => s.Kind == "Return" ? -1m : 1m).ToList();
+            // جمع‌ها روی کل روز است؛ صفحه‌بندی فقط ردیف‌های نمایشی را می‌برد.
+            var (pg, ps) = Pagination.Normalize(page, pageSize, 500, 500);
+            var pageSales = Pagination.Requested(page, pageSize)
+                ? Pagination.Slice(sales, pg, ps) : sales.Take(500).ToList();
             return Results.Ok(new
             {
-                date = day,
+                date = day, total = sales.Count, page = pg, pageSize = ps,
                 saleCount = sales.Count(s => s.Kind == "Sale"),
                 returnCount = sales.Count(s => s.Kind == "Return"),
                 grossTotal = sales.Zip(signed).Sum(x => x.Second * x.First.Total),
                 cashTotal = sales.Zip(signed).Sum(x => x.Second * x.First.CashAmount),
                 cardTotal = sales.Zip(signed).Sum(x => x.Second * x.First.CardAmount),
                 taxTotal = sales.Zip(signed).Sum(x => x.Second * x.First.TaxAmount),
-                items = sales.Select(SaleBody)
+                items = pageSales.Select(SaleBody)
             });
         }).RequireAuthorization("perm:pos.report.view");
 
@@ -147,10 +177,12 @@ public static class RetailEndpoints
             var slots = await db.ShelfSlots.AsNoTracking().Include(s => s.Product)
                 .Where(s => s.WarehouseId == warehouse.Id && s.IsActive)
                 .OrderBy(s => s.LocationName).ThenBy(s => s.Code).ToListAsync(ct);
+            var expectedMap = await RetailService
+                .ExpectedSlotQuantitiesAsync(db, slots, ct);
             var items = new List<object>();
             foreach (var slot in slots)
             {
-                var expected = await RetailService.ExpectedSlotQuantityAsync(db, slot, ct);
+                var expected = expectedMap.GetValueOrDefault(slot.Id);
                 items.Add(new
                 {
                     slot.Id, slot.WarehouseId, slot.Code, slot.LocationName,
@@ -158,10 +190,19 @@ public static class RetailEndpoints
                     slot.LowThreshold, slot.BaselineMediaReference,
                     productCode = slot.Product!.Code, productName = slot.Product.Name,
                     unit = slot.Product.Unit, expectedQuantity = expected,
+                    warehouseQuantity = await RetailService.WarehouseQuantityAsync(
+                        db, slot.WarehouseId, slot.ProductId, ct),
+                    expectedBasis = RetailService.ExpectedBasis,
+                    shelfLedgerAvailable = false, experimental = true,
                     isLow = expected <= slot.LowThreshold
                 });
             }
-            return Results.Ok(new { warehouseId = warehouse.Id, items });
+            return Results.Ok(new
+            {
+                warehouseId = warehouse.Id, items, total = items.Count,
+                experimental = true,
+                noteFa = "مورد انتظار، تخصیص موجودی انبار به قفسه‌هاست؛ دفتر قفسه هنوز وجود ندارد و مغایرت قفسه موجودی انبار را اصلاح نمی‌کند."
+            });
         }).RequireAuthorization("perm:visual.view");
 
         app.MapPost("/api/v1/visual/slots", async (ShelfSlotInput input,
@@ -172,6 +213,10 @@ public static class RetailEndpoints
                 || input.Capacity <= 0 || input.LowThreshold < 0
                 || input.LowThreshold > input.Capacity)
                 return Results.Json(new { error = "کد، محل، ظرفیت مثبت و آستانه معتبر الزامی است." }, statusCode: 400);
+            var mediaError = MediaReference.Validate(
+                input.BaselineMediaReference, false);
+            if (mediaError is not null)
+                return Results.Json(new { error = mediaError }, statusCode: 400);
             var warehouse = await InventoryService.ResolveWarehouseAsync(db, input.WarehouseId, ct);
             var product = await db.Products.SingleOrDefaultAsync(p => p.Id == input.ProductId, ct);
             if (warehouse is null || product is null)
@@ -212,13 +257,22 @@ public static class RetailEndpoints
         }).RequireAuthorization("perm:visual.count");
 
         app.MapGet("/api/v1/visual/sessions", async (
-            HasebDbContext db, CancellationToken ct) =>
+            int? page, int? pageSize, HasebDbContext db, CancellationToken ct) =>
         {
-            var sessions = await db.VisualCountSessions.AsNoTracking()
+            var query = db.VisualCountSessions.AsNoTracking()
                 .Include(s => s.Lines).ThenInclude(l => l.Product)
                 .Include(s => s.Lines).ThenInclude(l => l.ShelfSlot)
-                .OrderByDescending(s => s.Id).Take(100).ToListAsync(ct);
-            return Results.Ok(new { items = sessions.Select(SessionBody) });
+                .OrderByDescending(s => s.Id);
+            var (pg, ps) = Pagination.Normalize(page, pageSize);
+            var total = await query.CountAsync(ct);
+            var sessions = Pagination.Requested(page, pageSize)
+                ? await query.Skip((pg - 1) * ps).Take(ps).ToListAsync(ct)
+                : await query.Take(100).ToListAsync(ct);
+            return Results.Ok(new
+            {
+                items = sessions.Select(SessionBody),
+                total, page = pg, pageSize = ps, experimental = true
+            });
         }).RequireAuthorization("perm:visual.view");
 
         app.MapPost("/api/v1/visual/sessions/{id:int}/approve", async (int id,
@@ -244,6 +298,10 @@ public static class RetailEndpoints
     {
         s.Id, s.Number, s.WarehouseId, s.Status, s.MediaReference, s.Note,
         s.CreatedByUserId, s.ApprovedByUserId, s.CreatedAt, s.SubmittedAt, s.DecidedAt,
+        experimental = true, expectedBasis = RetailService.ExpectedBasis,
+        shelfLedgerAvailable = false, stockAdjustmentApplied = false,
+        imageStored = s.MediaReference is null
+            ? (bool?)null : !MediaReference.IsLocalFile(s.MediaReference),
         varianceCount = s.Lines.Count(l => l.Variance != 0),
         lines = s.Lines.Select(l => new
         {
@@ -251,7 +309,8 @@ public static class RetailEndpoints
             locationName = l.ShelfSlot?.LocationName, l.ProductId,
             productCode = l.Product?.Code, productName = l.Product?.Name,
             l.Capacity, l.ExpectedQuantity, l.ObservedQuantity, l.Variance,
-            l.CountMethod, l.ConfidencePercent, l.Note,
+            l.CountMethod, l.ConfidencePercent,
+            confidenceCalibrated = false, l.Note,
             status = l.ObservedQuantity == 0 ? "Empty"
                 : l.Variance < 0 ? "Shortage" : l.Variance > 0 ? "Surplus" : "Ok"
         })
@@ -259,7 +318,8 @@ public static class RetailEndpoints
 
     public record OpenShiftInput(int? WarehouseId, decimal OpeningCash);
     public record CloseShiftInput(decimal CountedCash);
-    public record PosReturnInput(int ShiftId, string? Reason);
+    public record PosReturnInput(int ShiftId, string? Reason,
+        List<PosLineInput>? Lines = null, string? IdempotencyKey = null);
     public record ShelfSlotInput(int? WarehouseId, string Code, string LocationName,
         string? LocationType, int ProductId, decimal Capacity, decimal LowThreshold,
         string? BaselineMediaReference);

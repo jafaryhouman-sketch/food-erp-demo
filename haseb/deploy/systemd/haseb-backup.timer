@@ -1,0 +1,12 @@
+# هر شب ساعت ۲ بامداد؛ اگر سرور خاموش بود، در اولین روشن‌شدن اجرا می‌شود.
+[Unit]
+Description=Run Haseb backup nightly
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+RandomizedDelaySec=10min
+Unit=haseb-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+# حاسب — نمونه‌ی cron برای سرور بدون systemd timer
+# نصب: مسیرها را اصلاح کنید، بعد: crontab haseb/deploy/cron/haseb-backup.cron
+# (یا خط‌ها را به crontab کاربری که به Docker دسترسی دارد اضافه کنید.)
+# متغیرها از /etc/haseb/backup.env خوانده می‌شوند (chmod 600)؛ رمز در
+# خود crontab نوشته نمی‌شود.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# هر شب ساعت ۲: پشتیبان رمزنگاری‌شده + کپی برون‌سروری + هشدار شکست
+0 2 * * * set -a; . /etc/haseb/backup.env; set +a; cd /opt/haseb/haseb && ./scripts/backup-automated.sh >> /var/log/haseb-backup.log 2>&1
+
+# روز اول هر ماه ساعت ۳: تمرین بازیابی در دیتابیس موقت
+0 3 1 * * set -a; . /etc/haseb/backup.env; set +a; cd /opt/haseb/haseb && ./scripts/restore-drill.sh >> /var/log/haseb-restore-drill.log 2>&1

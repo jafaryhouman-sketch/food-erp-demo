@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from './api'
+import { encodeCode128B } from './code128'
 
 // ابزارهای آماده‌سازی و بازبینی: ورود گروهی کالا/مشتری از اکسل و CSV،
 // انبارگردانی دوره‌ای با شمارش و مغایرت، و چاپ برچسب بارکد کالا.
@@ -72,24 +73,24 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(binary)
 }
 
-// میله‌های بارکد نمایشی از روی رقم‌های کد کالا (CSS خالص).
-// هر رقم الگوی ثابت پهنا دارد تا برچسب یک کالا همیشه یک شکل بماند.
-const digitBars: Record<string, number[]> = {
-  '0': [2, 1, 1, 2], '1': [1, 2, 1, 1], '2': [1, 1, 2, 1], '3': [2, 2, 1, 1],
-  '4': [1, 1, 1, 2], '5': [2, 1, 2, 1], '6': [1, 2, 2, 1], '7': [2, 1, 1, 1],
-  '8': [1, 1, 2, 2], '9': [2, 2, 2, 1],
-}
+// بارکد استاندارد Code 128 (مجموعه‌ی B) با رقم کنترل؛ اسکنر برچسب
+// چاپ‌شده را می‌خواند. کد غیر ASCII بارکد جعلی نمی‌گیرد و هشدار دارد.
 function BarcodeBars({ code }: { code: string }) {
-  const bars: { w: number; dark: boolean }[] = [{ w: 2, dark: true }, { w: 1, dark: false }]
-  for (const ch of code.replace(/\D/g, '') || '0')
-    digitBars[ch].forEach((w, i) => bars.push({ w, dark: i % 2 === 0 }))
-  bars.push({ w: 1, dark: false }, { w: 2, dark: true })
-  return (
-    <div className="barcode-bars" dir="ltr" aria-hidden="true">
-      {bars.map((b, i) => (
-        <span key={i} style={{ width: b.w * 2, background: b.dark ? '#111' : 'transparent' }} />
-      ))}
+  const encoded = encodeCode128B(code)
+  if (!encoded)
+    return <div className="barcode-bars" dir="rtl">
+      <small>این کد با Code 128 قابل چاپ نیست؛ کد انگلیسی/عددی بگذارید.</small>
     </div>
+  return (
+    <svg className="barcode-bars" role="img"
+      aria-label={`بارکد ${code}`}
+      viewBox={`0 0 ${encoded.totalWidth} 44`}
+      preserveAspectRatio="none">
+      <rect x={0} y={0} width={encoded.totalWidth} height={44} fill="#fff" />
+      {encoded.bars.map((b, i) => (
+        <rect key={i} x={b.x} y={0} width={b.width} height={44} fill="#111" />
+      ))}
+    </svg>
   )
 }
 

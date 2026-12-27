@@ -267,7 +267,7 @@ public class ImportStocktakeTests : IDisposable
         })
             Assert.Contains(code, codes);
         // شناسه‌ها به انتهای کاتالوگ اضافه شده‌اند (۱۲۸ تا ۱۳۳).
-        Assert.Equal(133, AuthSeed.Permissions.Max(p => p.Id));
+        Assert.Equal(145, AuthSeed.Permissions.Max(p => p.Id));
         var roleCode = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permCode = AuthSeed.Permissions.ToDictionary(p => p.Id, p => p.Code);
         var grants = AuthSeed.RolePermissions

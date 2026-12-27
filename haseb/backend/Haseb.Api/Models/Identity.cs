@@ -26,6 +26,10 @@ public class AppUser
     // درگاه در هر درخواست همین اتصال را از دیتابیس می‌خواند.
     public int? CustomerId { get; set; }
     public Customer? Customer { get; set; }
+    // شعبه‌ی کاربر داخلی برای ایزولاسیون شعبه‌ای (POS و گزارش‌ها)؛
+    // خالی یعنی دسترسی همه‌ی شعبه‌ها (مدیر مرکزی). در توکن claim می‌شود.
+    public int? BranchId { get; set; }
+    public Branch? Branch { get; set; }
 }
 
 public class Role

@@ -26,7 +26,9 @@ public sealed record AdminUserView(
     DateTime CreatedAtUtc, IReadOnlyList<string> RoleCodes,
     // مشتریِ وصل به حساب درگاه (فقط نقش «مشتری»)؛ داخلی‌ها خالی‌اند.
     int? CustomerId = null, string? CustomerCode = null,
-    string? CustomerName = null);
+    string? CustomerName = null,
+    // شعبه‌ی کاربر داخلی؛ خالی یعنی همه‌ی شعبه‌ها.
+    int? BranchId = null, string? BranchName = null);
 
 public sealed record AdminRoleView(
     int Id, string Code, string NameFa, string? DescriptionFa,
@@ -44,7 +46,7 @@ public sealed class UserAdminService(
     public async Task<AdminResult<AdminUserView>> CreateUserAsync(
         ActorContext actor, string? username, string? displayName,
         string? temporaryPassword, IReadOnlyList<string>? roleCodes,
-        int? customerId = null)
+        int? customerId = null, int? branchId = null)
     {
         if (AuthService.ValidateUsername(username) is { } usernameError)
             return AdminResult<AdminUserView>.Fail(
@@ -64,6 +66,10 @@ public sealed class UserAdminService(
                 roles.Select(r => r.Code).ToList(), customerId) is { } linkError)
             return AdminResult<AdminUserView>.Fail(
                 AdminStatus.BadRequest, linkError.Error, linkError.Code);
+        if (await ValidateBranchAsync(
+                roles.Select(r => r.Code).ToList(), branchId) is { } branchError)
+            return AdminResult<AdminUserView>.Fail(
+                AdminStatus.BadRequest, branchError.Error, branchError.Code);
         var normalized = AuthService.NormalizeUsername(username!);
         if (await db.Users.AnyAsync(u => u.UsernameNormalized == normalized))
             return AdminResult<AdminUserView>.Fail(AdminStatus.Conflict,
@@ -80,6 +86,7 @@ public sealed class UserAdminService(
             CreatedAtUtc = NowUtc,
             UpdatedAtUtc = NowUtc,
             CustomerId = customerId,
+            BranchId = branchId,
         };
         user.PasswordHash = AuthService.HashPassword(user, temporaryPassword!);
         db.Users.Add(user);
@@ -97,7 +104,8 @@ public sealed class UserAdminService(
                 username = user.Username,
                 displayName = user.DisplayName,
                 roles = roles.Select(r => r.Code).ToArray(),
-                customerId = user.CustomerId
+                customerId = user.CustomerId,
+                branchId = user.BranchId
             }));
         return AdminResult<AdminUserView>.Success(
             (await BuildUserViewsAsync([user]))[0], created: true);
@@ -106,7 +114,8 @@ public sealed class UserAdminService(
     public async Task<AdminResult<AdminUserView>> UpdateUserAsync(
         ActorContext actor, int userId, string? displayName,
         bool? isActive, IReadOnlyList<string>? roleCodes,
-        int? customerId = null)
+        int? customerId = null, int? branchId = null,
+        bool clearBranch = false)
     {
         var user = await db.Users.SingleOrDefaultAsync(u => u.Id == userId);
         if (user is null)
@@ -145,6 +154,12 @@ public sealed class UserAdminService(
                 effectiveRoleCodes, effectiveCustomerId) is { } linkError)
             return AdminResult<AdminUserView>.Fail(
                 AdminStatus.BadRequest, linkError.Error, linkError.Code);
+        var effectiveBranchId = clearBranch ? null
+            : branchId ?? user.BranchId;
+        if (await ValidateBranchAsync(
+                effectiveRoleCodes, effectiveBranchId) is { } branchError)
+            return AdminResult<AdminUserView>.Fail(
+                AdminStatus.BadRequest, branchError.Error, branchError.Code);
 
         var deactivating = isActive == false && user.IsActive;
         if (deactivating && user.Id == actor.UserId)
@@ -165,6 +180,7 @@ public sealed class UserAdminService(
         if (isActive is not null)
             user.IsActive = isActive.Value;
         user.CustomerId = effectiveCustomerId;
+        user.BranchId = effectiveBranchId;
         user.UpdatedAtUtc = NowUtc;
 
         if (roles is not null)
@@ -193,14 +209,16 @@ public sealed class UserAdminService(
                 displayName = before.DisplayName,
                 isActive = before.IsActive,
                 roles = before.RoleCodes,
-                customerId = before.CustomerId
+                customerId = before.CustomerId,
+                branchId = before.BranchId
             }),
             afterJson: AuditService.Json(new
             {
                 displayName = after.DisplayName,
                 isActive = after.IsActive,
                 roles = after.RoleCodes,
-                customerId = after.CustomerId
+                customerId = after.CustomerId,
+                branchId = after.BranchId
             }));
         return AdminResult<AdminUserView>.Success(after);
     }
@@ -428,6 +446,20 @@ public sealed class UserAdminService(
         await db.SaveChangesAsync();
     }
 
+    // شعبه فقط برای کاربر داخلی و باید فعال و موجود باشد.
+    private async Task<(string Error, string Code)?> ValidateBranchAsync(
+        IReadOnlyList<string> roleCodes, int? branchId)
+    {
+        if (branchId is null) return null;
+        if (roleCodes.Contains("customer-portal"))
+            return ("حساب درگاه مشتری شعبه نمی‌گیرد.", "portal_branch");
+        var branch = await db.Branches.AsNoTracking()
+            .SingleOrDefaultAsync(b => b.Id == branchId.Value);
+        return branch is null || !branch.IsActive
+            ? ("شعبه‌ی انتخاب‌شده وجود ندارد یا غیرفعال است.", "unknown_branch")
+            : null;
+    }
+
     private async Task<List<AdminUserView>> BuildUserViewsAsync(
         List<AppUser> users)
     {
@@ -444,6 +476,13 @@ public sealed class UserAdminService(
             : await db.Customers.AsNoTracking()
                 .Where(c => customerIds.Contains(c.Id))
                 .ToDictionaryAsync(c => c.Id, c => (c.Code, c.Name));
+        var branchIds = users.Where(u => u.BranchId is not null)
+            .Select(u => u.BranchId!.Value).Distinct().ToList();
+        var branches = branchIds.Count == 0
+            ? new Dictionary<int, string>()
+            : await db.Branches.AsNoTracking()
+                .Where(b => branchIds.Contains(b.Id))
+                .ToDictionaryAsync(b => b.Id, b => b.Name);
         return users.Select(u => new AdminUserView(
             u.Id, u.Username, u.DisplayName, u.IsActive,
             u.MustChangePassword, u.LastLoginAtUtc, u.CreatedAtUtc,
@@ -455,6 +494,10 @@ public sealed class UserAdminService(
                 ? linked.Code : null,
             u.CustomerId is not null
                 && customers.TryGetValue(u.CustomerId.Value, out var linked2)
-                ? linked2.Name : null)).ToList();
+                ? linked2.Name : null,
+            u.BranchId,
+            u.BranchId is not null
+                && branches.TryGetValue(u.BranchId.Value, out var branchName)
+                ? branchName : null)).ToList();
     }
 }

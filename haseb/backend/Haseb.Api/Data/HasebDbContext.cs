@@ -104,6 +104,8 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(p => p.Code).IsUnique();
             entity.HasIndex(p => p.Barcode).IsUnique()
                 .HasFilter("\"Barcode\" IS NOT NULL");
+            // فهرست صندوق/کالای فعال با مرتب‌سازی نام (فاز D کارایی).
+            entity.HasIndex(p => new { p.IsActive, p.Name });
             entity.Property(p => p.Barcode).HasMaxLength(64);
             entity.Property(p => p.Code).HasMaxLength(50).IsRequired();
             entity.Property(p => p.Name).HasMaxLength(200).IsRequired();
@@ -175,6 +177,10 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(b => new { b.ProductId, b.BatchCode })
                 .IsUnique()
                 .HasFilter("\"ExpiryDate\" IS NULL");
+            // هشدار نزدیک انقضا و فهرست بچ‌ها بر اساس تاریخ انقضا مرتب/
+            // فیلتر می‌شوند و ایندکس‌های بالا با ProductId شروع می‌شوند.
+            entity.HasIndex(b => b.ExpiryDate)
+                .HasFilter("\"ExpiryDate\" IS NOT NULL");
             entity.HasOne(b => b.Product).WithMany()
                 .HasForeignKey(b => b.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
@@ -235,6 +241,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(m => new { m.ProductId, m.CreatedAt });
             entity.HasIndex(m => new { m.WarehouseId, m.ProductId, m.StockBatchId });
+            // گزارش گردش انبار در بازه‌ی زمانی (و محدود به انبارهای شعبه).
+            entity.HasIndex(m => m.CreatedAt);
+            entity.HasIndex(m => new { m.WarehouseId, m.CreatedAt });
             // هر کلید Idempotency فقط یک بار ثبت می‌شود؛ ردیف‌های بدون کلید آزادند.
             entity.HasIndex(m => m.IdempotencyKey)
                 .IsUnique()
@@ -439,6 +448,8 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(o => new { o.CustomerId, o.Status });
             entity.HasIndex(o => o.Status);
+            // فهرست سفارش با فیلتر انبار+وضعیت.
+            entity.HasIndex(o => new { o.WarehouseId, o.Status });
             // مشتری و انبار دارای سفارش حذف نمی‌شوند؛ سابقه‌ی فروش حفظ می‌شود.
             entity.HasOne(o => o.Customer).WithMany()
                 .HasForeignKey(o => o.CustomerId)
@@ -463,6 +474,7 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.Property(l => l.Unit).HasMaxLength(30).IsRequired();
             entity.Property(l => l.BaseQuantity).HasPrecision(18, 3);
             entity.Property(l => l.UnitPrice).HasPrecision(18, 2);
+            entity.Property(l => l.ApprovedUnitPrice).HasPrecision(18, 2);
             entity.Property(l => l.PriceSource).HasMaxLength(30).IsRequired();
             entity.Property(l => l.DiscountPercent).HasPrecision(9, 4);
             entity.Property(l => l.TaxRatePercent).HasPrecision(9, 4);
@@ -588,6 +600,9 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(i => i.SalesDeliveryId).IsUnique();
             entity.HasIndex(i => new { i.CustomerId, i.DueDate });
             entity.HasIndex(i => i.SalesOrderId);
+            // گزارش فروش در بازه‌ی صدور و فهرست سررسیدگذشته‌ها.
+            entity.HasIndex(i => i.IssuedAt);
+            entity.HasIndex(i => i.DueDate);
             entity.HasOne(i => i.Customer).WithMany()
                 .HasForeignKey(i => i.CustomerId)
                 .OnDelete(DeleteBehavior.Restrict);
@@ -744,6 +759,11 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(u => u.CustomerId);
             entity.HasOne(u => u.Customer).WithMany()
                 .HasForeignKey(u => u.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // شعبه‌ی دارای کاربر حذف نمی‌شود تا ایزولاسیون بی‌صاحب نماند.
+            entity.HasIndex(u => u.BranchId);
+            entity.HasOne(u => u.Branch).WithMany()
+                .HasForeignKey(u => u.BranchId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -1027,6 +1047,8 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(i => new { i.SupplierId, i.Status });
             entity.HasIndex(i => i.DueDate);
+            // گزارش خرید در بازه‌ی تاریخ صدور فاکتور تأمین‌کننده.
+            entity.HasIndex(i => i.IssueDate);
             entity.HasOne(i => i.Supplier).WithMany()
                 .HasForeignKey(i => i.SupplierId)
                 .OnDelete(DeleteBehavior.Restrict);
@@ -1692,6 +1714,12 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasIndex(x => x.IdempotencyKey).IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(x => new { x.ShiftId, x.CreatedAt });
+            entity.HasIndex(x => new { x.OriginalSaleId, x.Kind });
+            // گزارش روزانه‌ی صندوق: بازه‌ی روز + انبارهای شعبه.
+            entity.HasIndex(x => new { x.CreatedAt, x.WarehouseId });
+            entity.Property(x => x.DiscountReason).HasMaxLength(500);
+            entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(100);
             foreach (var name in new[] { "Subtotal", "DiscountAmount", "TaxAmount", "Total", "CashAmount", "CardAmount", "ChangeAmount" })
                 entity.Property(name).HasPrecision(18, 2);
             entity.HasOne(x => x.Shift).WithMany()
@@ -1777,6 +1805,131 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
             entity.HasOne(x => x.StockBatch).WithMany()
                 .HasForeignKey(x => x.StockBatchId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+
+        // حسابداری/حقوق/مودیان (اصلاح ممیزی B): یکتایی‌ها در خود دیتابیس
+        // اجبار می‌شوند تا مسابقه‌ی دو درخواست سند یا اجرای تکراری نسازد.
+        modelBuilder.Entity<ChartAccount>(entity =>
+        {
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Code).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Type).HasMaxLength(20).IsRequired();
+        });
+        modelBuilder.Entity<AccountingPeriod>(entity =>
+        {
+            entity.HasIndex(x => x.Name).IsUnique();
+            entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
+        });
+        modelBuilder.Entity<JournalEntry>(entity =>
+        {
+            entity.HasIndex(x => x.Number).IsUnique()
+                .HasFilter("\"Number\" <> ''");
+            entity.HasIndex(x => x.IdempotencyKey).IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            // یک سند خودکار برای هر سند واقعی؛ سند دستی SourceId ندارد.
+            entity.HasIndex(x => new { x.SourceType, x.SourceId }).IsUnique()
+                .HasFilter("\"SourceId\" IS NOT NULL");
+            // تراز و گزارش حسابداری در بازه‌ی تاریخ سند.
+            entity.HasIndex(x => new { x.Date, x.Status });
+            entity.Property(x => x.Number).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Description).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.SourceType).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.SourceId).HasMaxLength(50);
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(200);
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            entity.HasMany(x => x.Lines).WithOne(l => l.JournalEntry)
+                .HasForeignKey(l => l.JournalEntryId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<JournalLine>(entity =>
+        {
+            entity.Property(x => x.Debit).HasPrecision(18, 2);
+            entity.Property(x => x.Credit).HasPrecision(18, 2);
+            entity.Property(x => x.Description).HasMaxLength(500);
+            entity.HasOne(x => x.ChartAccount).WithMany()
+                .HasForeignKey(x => x.ChartAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<Employee>(entity =>
+        {
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Code).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.FullName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.BaseSalary).HasPrecision(18, 2);
+        });
+        modelBuilder.Entity<Attendance>(entity =>
+        {
+            entity.HasIndex(x => new { x.EmployeeId, x.Date }).IsUnique();
+            entity.Property(x => x.Hours).HasPrecision(9, 2);
+            entity.Property(x => x.OvertimeHours).HasPrecision(9, 2);
+            entity.HasOne<Employee>().WithMany()
+                .HasForeignKey(x => x.EmployeeId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<PayrollRun>(entity =>
+        {
+            // یک اجرا برای هر دوره: هم نام دوره، هم بازه‌ی واقعی آن
+            // (اجراهای قدیمی بدون بازه از ایندکس بازه بیرون‌اند).
+            entity.HasIndex(x => x.PeriodName).IsUnique();
+            entity.HasIndex(x => new { x.PeriodFrom, x.PeriodTo }).IsUnique()
+                .HasFilter("\"PeriodFrom\" <> '0001-01-01'");
+            entity.Property(x => x.PeriodName).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.TotalGross).HasPrecision(18, 2);
+            entity.Property(x => x.TotalDeductions).HasPrecision(18, 2);
+            entity.Property(x => x.TotalNet).HasPrecision(18, 2);
+            entity.Property(x => x.TotalEmployerInsurance).HasPrecision(18, 2);
+            entity.Property(x => x.InsuranceRatePercent).HasPrecision(9, 4);
+            entity.Property(x => x.EmployerInsuranceRatePercent).HasPrecision(9, 4);
+            entity.Property(x => x.TaxExemptThreshold).HasPrecision(18, 2);
+            entity.Property(x => x.TaxRatePercent).HasPrecision(9, 4);
+            entity.Property(x => x.OvertimeMultiplier).HasPrecision(9, 4);
+            entity.Property(x => x.StandardMonthlyHours).HasPrecision(9, 2);
+            entity.HasMany(x => x.Payslips).WithOne(p => p.PayrollRun)
+                .HasForeignKey(p => p.PayrollRunId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<Payslip>(entity =>
+        {
+            entity.HasIndex(x => new { x.PayrollRunId, x.EmployeeId }).IsUnique();
+            entity.Property(x => x.Gross).HasPrecision(18, 2);
+            entity.Property(x => x.Insurance).HasPrecision(18, 2);
+            entity.Property(x => x.EmployerInsurance).HasPrecision(18, 2);
+            entity.Property(x => x.Tax).HasPrecision(18, 2);
+            entity.Property(x => x.OtherDeductions).HasPrecision(18, 2);
+            entity.Property(x => x.Net).HasPrecision(18, 2);
+            entity.HasOne<Employee>().WithMany()
+                .HasForeignKey(x => x.EmployeeId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<EInvoice>(entity =>
+        {
+            // یک صورتحساب الکترونیکی برای هر فاکتور فروش واقعی.
+            entity.HasIndex(x => x.SalesInvoiceId).IsUnique()
+                .HasFilter("\"SalesInvoiceId\" IS NOT NULL");
+            entity.Property(x => x.BuyerName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Subtotal).HasPrecision(18, 2);
+            entity.Property(x => x.TaxAmount).HasPrecision(18, 2);
+            entity.Property(x => x.Total).HasPrecision(18, 2);
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            entity.HasOne<SalesInvoice>().WithMany()
+                .HasForeignKey(x => x.SalesInvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<DriverLocation>(entity =>
+        {
+            // مسیر سفر به ترتیب زمان و پاک‌سازی موقعیت‌های قدیمی.
+            entity.HasIndex(x => new { x.DistributionTripId, x.RecordedAt });
+            entity.HasIndex(x => x.RecordedAt);
+            entity.Property(x => x.Latitude).HasPrecision(12, 8);
+            entity.Property(x => x.Longitude).HasPrecision(12, 8);
+        });
+        modelBuilder.Entity<AiCountSuggestion>(entity =>
+        {
+            entity.Property(x => x.Confidence).HasPrecision(9, 4);
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
         });
 
     }

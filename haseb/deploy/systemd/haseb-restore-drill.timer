@@ -1,0 +1,12 @@
+# روز اول هر ماه، ساعت ۳ بامداد (بعد از پشتیبان شبانه‌ی همان شب).
+[Unit]
+Description=Run Haseb restore drill monthly
+
+[Timer]
+OnCalendar=*-*-01 03:00:00
+Persistent=true
+RandomizedDelaySec=15min
+Unit=haseb-restore-drill.service
+
+[Install]
+WantedBy=timers.target

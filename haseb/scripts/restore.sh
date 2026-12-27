@@ -17,6 +17,10 @@
 #   --yes          تأیید صریح بدون پرسش تعاملی
 #   --no-snapshot  نگرفتن پشتیبان پیش از بازیابی (توصیه نمی‌شود)
 #
+# پشتیبان رمزنگاری‌شده (.dump.age با HASEB_BACKUP_AGE_IDENTITY_FILE و
+# .dump.enc با HASEB_BACKUP_PASSPHRASE_FILE) اول در فایل موقت رمزگشایی
+# و بعد از بازیابی حذف می‌شود؛ چک‌سام روی فایل رمزنگاری‌شده بررسی می‌شود.
+#
 # متغیرهای محیطی همان‌های backup.sh هستند (HASEB_DB_MODE، HASEB_COMPOSE_FILE،
 # HASEB_ENV_FILE، POSTGRES_DB، POSTGRES_USER و در حالت مستقیم PGHOST/PGPORT/PGPASSWORD).
 # رمز دیتابیس هرگز چاپ نمی‌شود.
@@ -114,6 +118,39 @@ else
   log "هشدار: فایل چک‌سام (.sha256) کنار پشتیبان نیست؛ سلامت فایل بررسی نشد."
 fi
 
+# ۱٫۵) رمزگشایی پشتیبان رمزنگاری‌شده به فایل موقت (حذف در پایان).
+DECRYPTED_FILE=""
+cleanup_decrypted() {
+  [ -n "$DECRYPTED_FILE" ] && rm -f "$DECRYPTED_FILE"
+}
+case "$BACKUP_FILE" in
+  *.dump.age)
+    command -v age >/dev/null 2>&1 || fail "ابزار age نصب نیست."
+    [ -n "${HASEB_BACKUP_AGE_IDENTITY_FILE:-}" ] || fail "برای بازیابی .age باید HASEB_BACKUP_AGE_IDENTITY_FILE (کلید خصوصی age) تنظیم شود."
+    [ -f "$HASEB_BACKUP_AGE_IDENTITY_FILE" ] || fail "فایل کلید خصوصی age پیدا نشد."
+    DECRYPTED_FILE="$(mktemp "${TMPDIR:-/tmp}/haseb-restore-XXXXXX.dump")"
+    chmod 600 "$DECRYPTED_FILE"
+    trap cleanup_decrypted EXIT
+    age -d -i "$HASEB_BACKUP_AGE_IDENTITY_FILE" -o "$DECRYPTED_FILE" "$BACKUP_FILE" \
+      || fail "رمزگشایی age ناموفق بود؛ بازیابی انجام نشد."
+    BACKUP_FILE="$DECRYPTED_FILE"
+    ;;
+  *.dump.enc)
+    command -v openssl >/dev/null 2>&1 || fail "ابزار openssl نصب نیست."
+    [ -n "${HASEB_BACKUP_PASSPHRASE_FILE:-}" ] || fail "برای بازیابی .enc باید HASEB_BACKUP_PASSPHRASE_FILE تنظیم شود."
+    [ -f "$HASEB_BACKUP_PASSPHRASE_FILE" ] || fail "فایل رمز عبور پشتیبان پیدا نشد."
+    DECRYPTED_FILE="$(mktemp "${TMPDIR:-/tmp}/haseb-restore-XXXXXX.dump")"
+    chmod 600 "$DECRYPTED_FILE"
+    trap cleanup_decrypted EXIT
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+      -pass "file:$HASEB_BACKUP_PASSPHRASE_FILE" \
+      -in "$BACKUP_FILE" -out "$DECRYPTED_FILE" \
+      || fail "رمزگشایی openssl ناموفق بود (رمز عبور اشتباه؟)؛ بازیابی انجام نشد."
+    BACKUP_FILE="$DECRYPTED_FILE"
+    ;;
+esac
+[ -s "$BACKUP_FILE" ] || fail "فایل پشتیبان پس از رمزگشایی خالی است؛ بازیابی انجام نشد."
+
 # ۲) تأیید صریح: بازیابی مخرب است و برگشت خودکار ندارد.
 log ""
 log "⚠️  بازیابی دیتابیس «$DB_NAME» از فایل:"
@@ -146,7 +183,7 @@ restart_api() {
     compose start api >/dev/null 2>&1 || compose up -d api >/dev/null 2>&1 || true
   fi
 }
-trap restart_api EXIT
+trap 'restart_api; cleanup_decrypted' EXIT
 
 log "در حال بازیابی ... (این کار ممکن است چند دقیقه طول بکشد)"
 if [ "$MODE" = "docker" ]; then
@@ -177,6 +214,7 @@ fi
 
 restart_api
 trap - EXIT
+cleanup_decrypted
 log "بازیابی تمام شد."
 log "حالا سلامت سیستم را بررسی کنید:"
 log "  curl http://127.0.0.1:8080/health/ready"

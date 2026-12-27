@@ -337,7 +337,7 @@ tbody tr:hover td { background: #e8f3f0; }
 .barcode-label strong { font-size: 13px; color: #173a4d; }
 .barcode-label span { font-size: 12px; letter-spacing: .08em; }
 .barcode-label small { color: #555b73; font-size: 11px; }
-.barcode-bars { display: flex; align-items: stretch; height: 44px; max-width: 100%; overflow: hidden; }
+.barcode-bars { display: block; height: 44px; width: 100%; max-width: 260px; }
 .barcode-bars span { display: block; height: 100%; flex: none; }
 @media (max-width: 760px) {
   .review-page .tabs button { flex: 1 1 30%; }
@@ -366,7 +366,7 @@ tbody tr:hover td { background: #e8f3f0; }
   .receipt button { display: none !important; }
   .labels-sheet { grid-template-columns: repeat(3, 1fr); gap: 6mm; }
   .barcode-label { border: 1px solid #999; break-inside: avoid; }
-  .barcode-bars span { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .barcode-bars { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
 
 /* صفحه امکانات بعدی: حسابداری، حقوق، مودیان، GPS، شمارش تصویری */

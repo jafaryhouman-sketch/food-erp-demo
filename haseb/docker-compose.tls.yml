@@ -1,0 +1,44 @@
+# حاسب — لایه‌ی TLS (Caddy) روی اجرای تولیدی
+#
+# استفاده (دامنه باید به IP همین سرور اشاره کند و پورت‌های 80/443 باز باشند):
+#   در .env.production بگذارید:  HASEB_DOMAIN=haseb.example.com
+#                                 WEB_PORT=127.0.0.1:8081
+#   docker compose --env-file .env.production \
+#     -f docker-compose.prod.yml -f docker-compose.tls.yml up -d --build
+#
+# Caddy گواهی Let's Encrypt را خودکار می‌گیرد و تمدید می‌کند، http را
+# به https می‌فرستد و هدرهای X-Forwarded-For/Proto را تنظیم می‌کند تا
+# API (HASEB_TRUST_PROXY=true در compose تولیدی) https را درست ببیند و
+# کوکی امن و HSTS فعال شوند. وب داخلی فقط روی localhost می‌ماند.
+# بدون دامنه‌ی واقعی این لایه را روشن نکنید؛ برای شبکه‌ی داخلی بدون
+# دامنه، همان docker-compose.prod.yml تنها کافی است.
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      HASEB_DOMAIN: ${HASEB_DOMAIN:?HASEB_DOMAIN را در .env.production تنظیم کنید (مثل haseb.example.com)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./tls/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [frontend]
+
+volumes:
+  caddy_data:
+  caddy_config:

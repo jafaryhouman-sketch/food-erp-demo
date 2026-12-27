@@ -9,14 +9,15 @@
 #   ۱) تست‌های جاوااسکریپت ریشه‌ی مخزن (test/order-engine.test.js)
 #   ۲) ساخت بک‌اند .NET و اجرای تست‌های خودکار آن
 #   ۳) نصب و ساخت فرانت‌اند React
-#   ۴) معتبر بودن فایل‌های Docker Compose توسعه و تولید
-#   ۵) بالا آوردن کل سیستم با Docker و تست دود سرتاسری
-#      (ورود مدیر تا فاکتور و وصول و پشتیبان‌گیری)
+#   ۴) معتبر بودن فایل‌های Docker Compose توسعه، تولید و لایه‌ی TLS
+#      و سالم بودن اسکریپت‌های shell (shellcheck)
+#   ۵) بالا آوردن کل سیستم با Docker و PostgreSQL واقعی و تست دود
+#      سرتاسری (ورود مدیر تا فاکتور و وصول و پشتیبان‌گیری)
 name: ERP Automated Tests
 
 on:
   push:
-    branches: [implementation-v0.1]
+    branches: [implementation-v0.1, 'fix/**', 'feature/**']
   pull_request:
     branches: [implementation-v0.1]
   workflow_dispatch:
@@ -83,14 +84,22 @@ jobs:
       POSTGRES_USER: haseb
       POSTGRES_PASSWORD: ci-dummy-password-not-a-secret
       HASEB_JWT_SIGNING_KEY: ci-dummy-signing-key-at-least-32-characters
+      HASEB_DOMAIN: haseb.example.com
     steps:
       - uses: actions/checkout@v4
+      - name: Shellcheck scripts
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck haseb/scripts/backup.sh haseb/scripts/restore.sh haseb/scripts/smoke-test.sh
       - name: Validate dev compose
         working-directory: haseb
         run: docker compose -f docker-compose.yml config --quiet
       - name: Validate prod compose
         working-directory: haseb
         run: docker compose -f docker-compose.prod.yml config --quiet
+      - name: Validate prod + TLS compose
+        working-directory: haseb
+        run: docker compose -f docker-compose.prod.yml -f docker-compose.tls.yml config --quiet
 
   docker-smoke:
     name: تست دود سرتاسری (Docker)
@@ -121,7 +130,7 @@ jobs:
         run: docker compose up -d --build
       - name: Wait for API health
         run: |
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8080/health/ready; then exit 0; fi
             sleep 5
           done

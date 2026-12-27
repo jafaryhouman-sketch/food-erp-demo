@@ -38,12 +38,16 @@ namespace Haseb.Api.Migrations
 
                     b.Property<string>("Name")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<DateOnly>("To")
                         .HasColumnType("date");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
 
                     b.ToTable("AccountingPeriods");
                 });
@@ -57,7 +61,8 @@ namespace Haseb.Api.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
                     b.Property<decimal>("Confidence")
-                        .HasColumnType("numeric");
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
 
                     b.Property<int?>("ConfirmedCount")
                         .HasColumnType("integer");
@@ -74,7 +79,8 @@ namespace Haseb.Api.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<int>("SuggestedCount")
                         .HasColumnType("integer");
@@ -91,6 +97,9 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("integer");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("BranchId")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -141,6 +150,8 @@ namespace Haseb.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("BranchId");
+
                     b.HasIndex("CustomerId");
 
                     b.HasIndex("UsernameNormalized")
@@ -164,15 +175,20 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal>("Hours")
-                        .HasColumnType("numeric");
+                        .HasPrecision(9, 2)
+                        .HasColumnType("numeric(9,2)");
 
                     b.Property<decimal>("OvertimeHours")
-                        .HasColumnType("numeric");
+                        .HasPrecision(9, 2)
+                        .HasColumnType("numeric(9,2)");
 
                     b.Property<bool>("Present")
                         .HasColumnType("boolean");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("EmployeeId", "Date")
+                        .IsUnique();
 
                     b.ToTable("Attendances");
                 });
@@ -296,23 +312,29 @@ namespace Haseb.Api.Migrations
 
                     b.Property<string>("Code")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
                     b.Property<string>("Name")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<int?>("ParentId")
                         .HasColumnType("integer");
 
                     b.Property<string>("Type")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
 
                     b.ToTable("ChartAccounts");
                 });
@@ -1183,15 +1205,21 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal>("Latitude")
-                        .HasColumnType("numeric");
+                        .HasPrecision(12, 8)
+                        .HasColumnType("numeric(12,8)");
 
                     b.Property<decimal>("Longitude")
-                        .HasColumnType("numeric");
+                        .HasPrecision(12, 8)
+                        .HasColumnType("numeric(12,8)");
 
                     b.Property<DateTime>("RecordedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("RecordedAt");
+
+                    b.HasIndex("DistributionTripId", "RecordedAt");
 
                     b.ToTable("DriverLocations");
                 });
@@ -1206,13 +1234,17 @@ namespace Haseb.Api.Migrations
 
                     b.Property<string>("BuyerName")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("BuyerTaxId")
                         .HasColumnType("text");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
 
                     b.Property<string>("PayloadJson")
                         .IsRequired()
@@ -1223,21 +1255,29 @@ namespace Haseb.Api.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<decimal>("Subtotal")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("TaxAmount")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("Total")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("ValidationErrors")
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SalesInvoiceId")
+                        .IsUnique()
+                        .HasFilter("\"SalesInvoiceId\" IS NOT NULL");
 
                     b.ToTable("EInvoices");
                 });
@@ -1251,15 +1291,18 @@ namespace Haseb.Api.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
                     b.Property<decimal>("BaseSalary")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("Code")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("FullName")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
@@ -1271,6 +1314,9 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
 
                     b.ToTable("Employees");
                 });
@@ -1702,30 +1748,50 @@ namespace Haseb.Api.Migrations
 
                     b.Property<string>("Description")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<string>("IdempotencyKey")
-                        .HasColumnType("text");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("Number")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<int?>("ReversalOfId")
                         .HasColumnType("integer");
 
                     b.Property<string>("SourceId")
-                        .HasColumnType("text");
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("SourceType")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("Number")
+                        .IsUnique()
+                        .HasFilter("\"Number\" <> ''");
+
+                    b.HasIndex("Date", "Status");
+
+                    b.HasIndex("SourceType", "SourceId")
+                        .IsUnique()
+                        .HasFilter("\"SourceId\" IS NOT NULL");
 
                     b.ToTable("JournalEntries");
                 });
@@ -1742,13 +1808,16 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal>("Credit")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("Debit")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("Description")
-                        .HasColumnType("text");
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<int>("JournalEntryId")
                         .HasColumnType("integer");
@@ -1797,30 +1866,91 @@ namespace Haseb.Api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<DateTime?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ApprovedByUserId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("EmployerInsuranceRatePercent")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
+
+                    b.Property<decimal>("InsuranceRatePercent")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
 
                     b.Property<int?>("JournalEntryId")
                         .HasColumnType("integer");
 
+                    b.Property<decimal>("OvertimeMultiplier")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
+
+                    b.Property<DateTime?>("PaidAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("PaidByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("PeriodFrom")
+                        .HasColumnType("date");
+
                     b.Property<string>("PeriodName")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateOnly>("PeriodTo")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("StandardMonthlyHours")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("numeric(9,2)");
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<decimal>("TaxExemptThreshold")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("TaxRatePercent")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)");
 
                     b.Property<decimal>("TotalDeductions")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("TotalEmployerInsurance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("TotalGross")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("TotalNet")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PeriodName")
+                        .IsUnique();
+
+                    b.HasIndex("PeriodFrom", "PeriodTo")
+                        .IsUnique()
+                        .HasFilter("\"PeriodFrom\" <> '0001-01-01'");
 
                     b.ToTable("PayrollRuns");
                 });
@@ -1840,27 +1970,39 @@ namespace Haseb.Api.Migrations
                     b.Property<int>("EmployeeId")
                         .HasColumnType("integer");
 
+                    b.Property<decimal>("EmployerInsurance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<decimal>("Gross")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("Insurance")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("Net")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("OtherDeductions")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<int>("PayrollRunId")
                         .HasColumnType("integer");
 
                     b.Property<decimal>("Tax")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("PayrollRunId");
+                    b.HasIndex("EmployeeId");
+
+                    b.HasIndex("PayrollRunId", "EmployeeId")
+                        .IsUnique();
 
                     b.ToTable("Payslips");
                 });
@@ -2867,7 +3009,7 @@ namespace Haseb.Api.Migrations
                             Id = 139,
                             CategoryFa = "حقوق و دستمزد",
                             Code = "payroll.approve",
-                            NameFa = "تأیید و پرداخت حقوق"
+                            NameFa = "تأیید حقوق محاسبه‌شده"
                         },
                         new
                         {
@@ -2903,6 +3045,20 @@ namespace Haseb.Api.Migrations
                             CategoryFa = "انبارگردانی تصویری",
                             Code = "visual.ai",
                             NameFa = "شمارش تصویری آزمایشی"
+                        },
+                        new
+                        {
+                            Id = 145,
+                            CategoryFa = "صندوق فروشگاهی",
+                            Code = "pos.discount.approve",
+                            NameFa = "تأیید تخفیف صندوق بالاتر از سقف"
+                        },
+                        new
+                        {
+                            Id = 146,
+                            CategoryFa = "حقوق و دستمزد",
+                            Code = "payroll.pay",
+                            NameFa = "پرداخت حقوق تأییدشده"
                         });
                 });
 
@@ -2936,8 +3092,16 @@ namespace Haseb.Api.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<int?>("DiscountApprovedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DiscountReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("IdempotencyKey")
-                        .HasColumnType("text");
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<string>("Kind")
                         .IsRequired()
@@ -2951,7 +3115,8 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("Reason")
-                        .HasColumnType("text");
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<int>("ShiftId")
                         .HasColumnType("integer");
@@ -2979,6 +3144,10 @@ namespace Haseb.Api.Migrations
 
                     b.HasIndex("Number")
                         .IsUnique();
+
+                    b.HasIndex("CreatedAt", "WarehouseId");
+
+                    b.HasIndex("OriginalSaleId", "Kind");
 
                     b.HasIndex("ShiftId", "CreatedAt");
 
@@ -3261,6 +3430,8 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("Code")
                         .IsUnique();
 
+                    b.HasIndex("IsActive", "Name");
+
                     b.ToTable("Products");
                 });
 
@@ -3412,6 +3583,8 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("InvoiceNumber")
                         .IsUnique()
                         .HasFilter("\"InvoiceNumber\" <> ''");
+
+                    b.HasIndex("IssueDate");
 
                     b.HasIndex("PurchaseOrderId");
 
@@ -5133,6 +5306,16 @@ namespace Haseb.Api.Migrations
                         },
                         new
                         {
+                            RoleId = 1,
+                            PermissionId = 145
+                        },
+                        new
+                        {
+                            RoleId = 1,
+                            PermissionId = 146
+                        },
+                        new
+                        {
                             RoleId = 2,
                             PermissionId = 1
                         },
@@ -6099,6 +6282,11 @@ namespace Haseb.Api.Migrations
                         new
                         {
                             RoleId = 8,
+                            PermissionId = 146
+                        },
+                        new
+                        {
+                            RoleId = 8,
                             PermissionId = 140
                         },
                         new
@@ -6524,37 +6712,12 @@ namespace Haseb.Api.Migrations
                         new
                         {
                             RoleId = 13,
-                            PermissionId = 135
-                        },
-                        new
-                        {
-                            RoleId = 13,
-                            PermissionId = 136
-                        },
-                        new
-                        {
-                            RoleId = 13,
                             PermissionId = 137
                         },
                         new
                         {
                             RoleId = 13,
-                            PermissionId = 138
-                        },
-                        new
-                        {
-                            RoleId = 13,
-                            PermissionId = 139
-                        },
-                        new
-                        {
-                            RoleId = 13,
                             PermissionId = 140
-                        },
-                        new
-                        {
-                            RoleId = 13,
-                            PermissionId = 141
                         },
                         new
                         {
@@ -6675,6 +6838,11 @@ namespace Haseb.Api.Migrations
                         {
                             RoleId = 16,
                             PermissionId = 123
+                        },
+                        new
+                        {
+                            RoleId = 16,
+                            PermissionId = 145
                         },
                         new
                         {
@@ -6889,9 +7057,13 @@ namespace Haseb.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DueDate");
+
                     b.HasIndex("InvoiceNumber")
                         .IsUnique()
                         .HasFilter("\"InvoiceNumber\" <> ''");
+
+                    b.HasIndex("IssuedAt");
 
                     b.HasIndex("SalesDeliveryId")
                         .IsUnique();
@@ -7234,9 +7406,9 @@ namespace Haseb.Api.Migrations
 
                     b.HasIndex("Status");
 
-                    b.HasIndex("WarehouseId");
-
                     b.HasIndex("CustomerId", "Status");
+
+                    b.HasIndex("WarehouseId", "Status");
 
                     b.ToTable("SalesOrders");
                 });
@@ -7248,6 +7420,10 @@ namespace Haseb.Api.Migrations
                         .HasColumnType("integer");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("ApprovedUnitPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("BaseQuantity")
                         .HasPrecision(18, 3)
@@ -7601,6 +7777,9 @@ namespace Haseb.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ExpiryDate")
+                        .HasFilter("\"ExpiryDate\" IS NOT NULL");
+
                     b.HasIndex("SupplierId");
 
                     b.HasIndex("ProductId", "BatchCode")
@@ -7688,6 +7867,8 @@ namespace Haseb.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("IdempotencyKey")
                         .IsUnique()
                         .HasFilter("\"IdempotencyKey\" IS NOT NULL");
@@ -7695,6 +7876,8 @@ namespace Haseb.Api.Migrations
                     b.HasIndex("StockBatchId");
 
                     b.HasIndex("ProductId", "CreatedAt");
+
+                    b.HasIndex("WarehouseId", "CreatedAt");
 
                     b.HasIndex("WarehouseId", "ProductId", "StockBatchId");
 
@@ -8793,12 +8976,28 @@ namespace Haseb.Api.Migrations
 
             modelBuilder.Entity("Haseb.Api.Models.AppUser", b =>
                 {
+                    b.HasOne("Haseb.Api.Models.Branch", "Branch")
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Haseb.Api.Models.Customer", "Customer")
                         .WithMany()
                         .HasForeignKey("CustomerId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.Navigation("Branch");
+
                     b.Navigation("Customer");
+                });
+
+            modelBuilder.Entity("Haseb.Api.Models.Attendance", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Haseb.Api.Models.Branch", b =>
@@ -9083,6 +9282,14 @@ namespace Haseb.Api.Migrations
                     b.Navigation("DriverHandover");
                 });
 
+            modelBuilder.Entity("Haseb.Api.Models.EInvoice", b =>
+                {
+                    b.HasOne("Haseb.Api.Models.SalesInvoice", null)
+                        .WithMany()
+                        .HasForeignKey("SalesInvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Haseb.Api.Models.FinancialDocument", b =>
                 {
                     b.HasOne("Haseb.Api.Models.TreasuryAccount", "CounterTreasuryAccount")
@@ -9197,13 +9404,13 @@ namespace Haseb.Api.Migrations
                     b.HasOne("Haseb.Api.Models.ChartAccount", "ChartAccount")
                         .WithMany()
                         .HasForeignKey("ChartAccountId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.HasOne("Haseb.Api.Models.JournalEntry", "JournalEntry")
                         .WithMany("Lines")
                         .HasForeignKey("JournalEntryId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("ChartAccount");
@@ -9232,10 +9439,16 @@ namespace Haseb.Api.Migrations
 
             modelBuilder.Entity("Haseb.Api.Models.Payslip", b =>
                 {
+                    b.HasOne("Haseb.Api.Models.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("Haseb.Api.Models.PayrollRun", "PayrollRun")
                         .WithMany("Payslips")
                         .HasForeignKey("PayrollRunId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("PayrollRun");

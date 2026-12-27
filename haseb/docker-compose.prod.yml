@@ -60,10 +60,16 @@ services:
       HASEB_TRUST_PROXY: "true"
       # خالی یعنی خودکار: پشت HTTPS کوکی refresh امن می‌شود.
       Auth__RefreshCookieSecure: ${HASEB_REFRESH_COOKIE_SECURE:-}
+      # refresh token در بدنه فقط برای اپ موبایل با هدر X-Haseb-Client: mobile؛
+      # پیش‌فرض خاموش است و وب هرگز آن را در بدنه نمی‌گیرد.
+      Auth__AllowMobileRefreshTokenInBody: ${HASEB_ALLOW_MOBILE_REFRESH_TOKEN_IN_BODY:-false}
       # تنظیمات اختیاری خرید (پیش‌فرض‌ها همان پیش‌فرض کدند).
       Purchasing__TaxRatePercent: ${Purchasing__TaxRatePercent:-10}
       Purchasing__DefaultPaymentTermsDays: ${Purchasing__DefaultPaymentTermsDays:-30}
       Purchasing__InvoicePriceTolerancePercent: ${Purchasing__InvoicePriceTolerancePercent:-2}
+      # حریم خصوصی GPS: نگهداری موقعیت (روز) و محدوده‌ی شعبه‌ی مجاز.
+      HASEB_GPS_RETENTION_DAYS: ${HASEB_GPS_RETENTION_DAYS:-90}
+      HASEB_GPS_ALLOWED_BRANCH_IDS: ${HASEB_GPS_ALLOWED_BRANCH_IDS:-}
     ports:
       # فقط localhost: از بیرون سرور به API مستقیم نمی‌شود وصل شد.
       - "127.0.0.1:${API_PORT:-8080}:8080"

@@ -30,6 +30,9 @@ public class PosSale
     public int? OriginalSaleId { get; set; }
     public decimal Subtotal { get; set; }
     public decimal DiscountAmount { get; set; }
+    // دلیل تخفیف و تأییدکننده‌ی تخفیف بالاتر از سقف (ممیزی امنیتی).
+    public string? DiscountReason { get; set; }
+    public int? DiscountApprovedByUserId { get; set; }
     public decimal TaxAmount { get; set; }
     public decimal Total { get; set; }
     public decimal CashAmount { get; set; }

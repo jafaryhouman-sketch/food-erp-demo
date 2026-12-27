@@ -153,6 +153,10 @@ export async function logout() {
 function withAuth(init: RequestInit): RequestInit {
   const headers = new Headers(init.headers)
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+  // بدنه‌ی رشته‌ای JSON است؛ بدون این سربرگ سرور درخواست را 415 رد
+  // می‌کند. صفحه‌ها دیگر لازم نیست دستی سربرگ بگذارند.
+  if (typeof init.body === 'string' && !headers.has('Content-Type'))
+    headers.set('Content-Type', 'application/json')
   return { ...init, headers, credentials: 'same-origin' }
 }
 

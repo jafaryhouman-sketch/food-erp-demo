@@ -1,21 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import {
   apiFetch, getCurrentUser, logout as apiLogout, onAuthEvent,
   refreshSession, type CurrentUser,
 } from './api'
 import { ChangePasswordScreen, LoginScreen } from './AuthScreens'
-import AdminPage from './AdminPage'
-import PurchasingPage from './PurchasingPage'
-import FinancePage, { loadTreasuryAccounts, type TreasuryAccount } from './FinancePage'
-import ReportsPage from './ReportsPage'
-import DashboardPage, { FinanceAlertsPanel, type DashboardTarget } from './DashboardPage'
-import { PortalPage } from './PortalPage'
-import { RetailPage } from './RetailPage'
-import ReviewToolsPage from './ReviewToolsPage'
-import { NextFeaturesPage } from './NextFeaturesPage'
-import FleetPage from './FleetPage'
-import TripsPage, { DriverTripsPage } from './TripsPage'
+// کد-اسپلیت صفحه‌ها (فاز D کارایی): هر صفحه chunk جدا دارد و فقط هنگام
+// بازشدن بارگذاری می‌شود؛ بار اول برنامه (ورود + صفحه‌ی اصلی) سبک‌تر است
+// و chunkهای هش‌دار در nginx یک سال کش می‌شوند. نوع‌ها با import type
+// می‌آیند تا هیچ وابستگی اجرایی به chunk صفحه ساخته نشود.
+import type { TreasuryAccount } from './FinancePage'
+import type { DashboardTarget } from './DashboardPage'
+const AdminPage = lazy(() => import('./AdminPage'))
+const PurchasingPage = lazy(() => import('./PurchasingPage'))
+const FinancePage = lazy(() => import('./FinancePage'))
+const ReportsPage = lazy(() => import('./ReportsPage'))
+const DashboardPage = lazy(() => import('./DashboardPage'))
+const FinanceAlertsPanel = lazy(() =>
+  import('./DashboardPage').then(m => ({ default: m.FinanceAlertsPanel })))
+const PortalPage = lazy(() =>
+  import('./PortalPage').then(m => ({ default: m.PortalPage })))
+const RetailPage = lazy(() =>
+  import('./RetailPage').then(m => ({ default: m.RetailPage })))
+const ReviewToolsPage = lazy(() => import('./ReviewToolsPage'))
+const NextFeaturesPage = lazy(() =>
+  import('./NextFeaturesPage').then(m => ({ default: m.NextFeaturesPage })))
+const FleetPage = lazy(() => import('./FleetPage'))
+const TripsPage = lazy(() => import('./TripsPage'))
+const DriverTripsPage = lazy(() =>
+  import('./TripsPage').then(m => ({ default: m.DriverTripsPage })))
 import { parseJalaliInput } from './jalali'
 
 type UnitConversion = { id?: number; unitName: string; factorToBase: number; isDefaultForPurchase: boolean; isDefaultForSale: boolean }
@@ -2025,7 +2038,10 @@ export default function App() {
     if (customerResponse.ok)
       setCustomers((await customerResponse.json()).items as Customer[])
     if (can('finance.accounts.view')) {
-      try { setTreasuryAccounts(await loadTreasuryAccounts()) }
+      try {
+        const { loadTreasuryAccounts } = await import('./FinancePage')
+        setTreasuryAccounts(await loadTreasuryAccounts())
+      }
       catch { setTreasuryAccounts([]) }
     }
     setApiConnected(true)
@@ -2250,6 +2266,7 @@ export default function App() {
       </aside>
 
       <main className="main-content">
+        <Suspense fallback={<div className="empty-state">در حال بارگذاری صفحه…</div>}>
         <header className="topbar">
           <div className="breadcrumb">{breadcrumbs[activePage][0]} <span>/</span> {breadcrumbs[activePage][1]}</div>
           <div className="topbar-left">
@@ -3361,6 +3378,7 @@ export default function App() {
         </section>
         <section className="table-card"><div className="table-heading"><div><h2>آخرین گردش‌های انبار</h2><span>{money(visibleMovements.length)} رویداد</span></div><select aria-label="فیلتر نوع گردش" value={movementFilter} onChange={e=>setMovementFilter(e.target.value as 'all'|'in'|'out')}><option value="all">همه گردش‌ها</option><option value="in">ورودها</option><option value="out">خروج‌ها</option></select></div><div className="table-wrap"><table><thead><tr><th>زمان</th><th>کد کالا</th><th>کالا</th><th>انبار / بچ</th><th>نوع</th><th>مقدار</th><th>مانده</th><th>شرح</th></tr></thead><tbody>{visibleMovements.length === 0 ? <tr><td colSpan={8} className="empty-state">گردشی برای نمایش وجود ندارد.</td></tr> : visibleMovements.map(m=><tr key={m.id}><td>{new Date(m.createdAt).toLocaleString('fa-IR')}</td><td>{m.productCode}</td><td>{m.productName}</td><td>{m.warehouseName || '—'}{m.batchCode ? ` / ${m.batchCode}` : ''}</td><td>{movementTypeLabel(m.movementType)} ({m.type==='in'?'ورود':'خروج'})</td><td>{money(m.quantity)} {m.unit}</td><td>{money(m.balanceAfter)} {m.unit}</td><td>{m.description||'—'}</td></tr>)}</tbody></table></div></section>
       </section>}
+        </Suspense>
       </main>
 
       {customerModalOpen && (

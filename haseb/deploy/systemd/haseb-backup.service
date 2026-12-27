@@ -1,0 +1,25 @@
+# حاسب — پشتیبان خودکار شبانه (systemd)
+# نصب (روی سرور، با کاربر root):
+#   sudo cp haseb/deploy/systemd/haseb-backup.{service,timer} /etc/systemd/system/
+#   sudo cp haseb/deploy/backup.env.example /etc/haseb/backup.env  # و ویرایش + chmod 600
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now haseb-backup.timer
+# مسیر WorkingDirectory و User را با سرور خودتان یکی کنید.
+[Unit]
+Description=Haseb nightly encrypted backup with off-server copy
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# کاربری که به Docker و پوشه‌ی پروژه دسترسی دارد (root نباشد بهتر است؛
+# عضو گروه docker بودن عملاً دسترسی root می‌دهد، پس این کاربر را
+# اختصاصی نگه دارید).
+User=haseb
+WorkingDirectory=/opt/haseb/haseb
+EnvironmentFile=/etc/haseb/backup.env
+ExecStart=/opt/haseb/haseb/scripts/backup-automated.sh
+# پشتیبان بزرگ ممکن است طول بکشد؛ سقف سخاوتمندانه ولی محدود.
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

@@ -618,14 +618,18 @@ public static class DistributionEndpoints
         // ---- برنامه‌ریزی و مدیریت سفر ----
         app.MapGet("/api/v1/distribution/trips", async (
             string? status, DateOnly? date, int? driverId, int? vehicleId,
+            int? page, int? pageSize,
             HasebDbContext db, HttpContext context) =>
         {
             var trips = await TripService.ListTripsAsync(db,
                 ManagerActor(context), status, date, driverId, vehicleId);
+            var (pg, ps) = Pagination.Normalize(page, pageSize);
+            var pageTrips = Pagination.Requested(page, pageSize)
+                ? Pagination.Slice(trips, pg, ps) : trips;
             return Results.Ok(new
             {
-                items = trips.Select(TripSummaryBody).ToList(),
-                total = trips.Count
+                items = pageTrips.Select(TripSummaryBody).ToList(),
+                total = trips.Count, page = pg, pageSize = ps
             });
         }).RequirePermission("distribution.trips.view");
 

@@ -147,11 +147,15 @@ public static class ReportService
 
     // ---- سن طلب مشتریان و سن بدهی تأمین‌کنندگان ----
 
+    // branchId: ایزولاسیون شعبه‌ای؛ خالی یعنی همه‌ی شعبه‌ها.
     public static async Task<AgingReport> CustomerAgingAsync(
-        HasebDbContext db, DateOnly asOf, CancellationToken ct = default)
+        HasebDbContext db, DateOnly asOf, CancellationToken ct = default,
+        int? branchId = null)
     {
         var invoices = await db.SalesInvoices.AsNoTracking()
-            .Include(i => i.Customer).ToListAsync(ct);
+            .Include(i => i.Customer)
+            .Where(i => branchId == null || i.Customer!.BranchId == branchId)
+            .ToListAsync(ct);
         var paid = await FulfillmentService.InvoicePaidAmountsAsync(
             db, invoices.Select(i => i.Id).ToList(), ct);
         var open = invoices
@@ -171,7 +175,8 @@ public static class ReportService
                 .Select(r => r.CustomerId).Distinct().ToListAsync(ct))
             .ToList();
         var customers = await db.Customers.AsNoTracking()
-            .Where(c => candidateIds.Contains(c.Id))
+            .Where(c => candidateIds.Contains(c.Id)
+                && (branchId == null || c.BranchId == branchId))
             .ToDictionaryAsync(c => c.Id, ct);
 
         var rows = new List<AgingRow>();
@@ -267,12 +272,13 @@ public static class ReportService
     // فاکتورهای باز سررسیدگذشته و نزدیک سررسید (تا N روز آینده).
     public static async Task<List<DueInvoiceRow>> CustomerDueAsync(
         HasebDbContext db, DateOnly asOf, int withinDays,
-        CancellationToken ct = default)
+        CancellationToken ct = default, int? branchId = null)
     {
         var limit = asOf.AddDays(Math.Clamp(withinDays, 0, 365));
         var invoices = await db.SalesInvoices.AsNoTracking()
             .Include(i => i.Customer)
-            .Where(i => i.DueDate < limit.AddDays(1)
+            .Where(i => (branchId == null || i.Customer!.BranchId == branchId)
+                && i.DueDate < limit.AddDays(1)
                 .ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc))
             .ToListAsync(ct);
         var paid = await FulfillmentService.InvoicePaidAmountsAsync(
@@ -375,15 +381,18 @@ public static class ReportService
 
     public static async Task<SalesReport> SalesAsync(
         HasebDbContext db, ReportRange range, string groupBy,
-        CancellationToken ct = default)
+        CancellationToken ct = default, int? branchId = null)
     {
         var invoices = await db.SalesInvoices.AsNoTracking()
             .Include(i => i.Customer)
             .Include(i => i.Lines).ThenInclude(l => l.Product)
             .Where(i => i.IssuedAt >= range.From
-                && i.IssuedAt < range.ToExclusive)
+                && i.IssuedAt < range.ToExclusive
+                && (branchId == null || i.Customer!.BranchId == branchId))
             .ToListAsync(ct);
-        var returns = await ApprovedSalesReturnsAsync(db, range, ct);
+        var returns = (await ApprovedSalesReturnsAsync(db, range, ct))
+            .Where(r => branchId == null || r.Customer?.BranchId == branchId)
+            .ToList();
         var (returnsExTax, _) =
             await SalesReturnTaxSplitAsync(db, returns, ct);
 
@@ -807,13 +816,15 @@ public static class ReportService
 
     public static async Task<InventoryValuationReport>
         InventoryValuationAsync(
-            HasebDbContext db, CancellationToken ct = default)
+            HasebDbContext db, CancellationToken ct = default,
+            int? branchId = null)
     {
         var balances = await db.InventoryBalances.AsNoTracking()
             .Include(b => b.Warehouse)
             .Include(b => b.Product)
             .Include(b => b.StockBatch)
-            .Where(b => b.Quantity > 0)
+            .Where(b => b.Quantity > 0
+                && (branchId == null || b.Warehouse!.BranchId == branchId))
             .ToListAsync(ct);
         var rows = balances.Select(b => new InventoryValuationRow(
                 b.WarehouseId, b.Warehouse?.Code ?? "",
@@ -859,12 +870,18 @@ public static class ReportService
 
     public static async Task<StockMovementReport> StockMovementsAsync(
         HasebDbContext db, ReportRange range,
-        CancellationToken ct = default)
+        CancellationToken ct = default, int? branchId = null)
     {
+        var branchWarehouseIds = branchId is null ? null
+            : await db.Warehouses.AsNoTracking()
+                .Where(w => w.BranchId == branchId.Value)
+                .Select(w => w.Id).ToListAsync(ct);
         var movements = await db.StockMovements.AsNoTracking()
             .Include(m => m.Product)
             .Where(m => m.CreatedAt >= range.From
-                && m.CreatedAt < range.ToExclusive)
+                && m.CreatedAt < range.ToExclusive
+                && (branchWarehouseIds == null
+                    || branchWarehouseIds.Contains(m.WarehouseId)))
             .ToListAsync(ct);
         var byType = movements
             .GroupBy(m => (m.MovementType, m.Type))
@@ -971,7 +988,8 @@ public static class ReportService
     public static async Task<(string FileName, string Content)?> CsvAsync(
         HasebDbContext db, string report, ReportRange range,
         string groupBy, DateOnly asOf, int withinDays,
-        int? treasuryAccountId, CancellationToken ct = default)
+        int? treasuryAccountId, CancellationToken ct = default,
+        int? branchId = null)
     {
         switch (report)
         {
@@ -979,7 +997,7 @@ public static class ReportService
             case "supplier-aging":
             {
                 var aging = report == "customer-aging"
-                    ? await CustomerAgingAsync(db, asOf, ct)
+                    ? await CustomerAgingAsync(db, asOf, ct, branchId)
                     : await SupplierAgingAsync(db, asOf, ct);
                 var party = report == "customer-aging"
                     ? "مشتری" : "تأمین‌کننده";
@@ -1002,7 +1020,7 @@ public static class ReportService
             case "supplier-due":
             {
                 var due = report == "customer-due"
-                    ? await CustomerDueAsync(db, asOf, withinDays, ct)
+                    ? await CustomerDueAsync(db, asOf, withinDays, ct, branchId)
                     : await SupplierDueAsync(db, asOf, withinDays, ct);
                 var party = report == "customer-due"
                     ? "مشتری" : "تأمین‌کننده";
@@ -1018,7 +1036,7 @@ public static class ReportService
             }
             case "sales":
             {
-                var sales = await SalesAsync(db, range, groupBy, ct);
+                var sales = await SalesAsync(db, range, groupBy, ct, branchId);
                 object?[] Row(SalesReportRow r) =>
                 [
                     r.Label, r.DocumentCount, r.Quantity, r.Gross,
@@ -1073,7 +1091,7 @@ public static class ReportService
             }
             case "inventory-valuation":
             {
-                var valuation = await InventoryValuationAsync(db, ct);
+                var valuation = await InventoryValuationAsync(db, ct, branchId);
                 return ($"inventory-valuation-{asOf:yyyy-MM-dd}.csv", Csv(
                     ["انبار", "کد کالا", "کالا", "واحد", "بچ", "انقضا",
                      "موجودی فیزیکی", "رزروشده", "بهای واحد بچ",
@@ -1093,7 +1111,7 @@ public static class ReportService
             }
             case "stock-movements":
             {
-                var movements = await StockMovementsAsync(db, range, ct);
+                var movements = await StockMovementsAsync(db, range, ct, branchId);
                 return ($"stock-movements-{range.FromDate:yyyy-MM-dd}-{range.ToDate:yyyy-MM-dd}.csv",
                     Csv(["نوع گردش", "جهت", "تعداد گردش", "مقدار کل"],
                         movements.ByType.Select(r =>

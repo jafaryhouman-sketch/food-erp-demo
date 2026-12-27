@@ -166,7 +166,7 @@ public class DistributionPhaseCTests : IDisposable
     [Fact]
     public void Seed_ClosingPermissionsAndMatrix()
     {
-        Assert.Equal(118, AuthSeed.PermissionCodes.Count);
+        Assert.Equal(145, AuthSeed.PermissionCodes.Count);
         var roleCodes = AuthSeed.Roles.ToDictionary(r => r.Id, r => r.Code);
         var permissionCodes = AuthSeed.Permissions
             .ToDictionary(p => p.Id, p => p.Code);

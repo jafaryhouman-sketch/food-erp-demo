@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using Haseb.Api.Data;
 using Haseb.Api.Models;
@@ -18,6 +19,14 @@ public static class TabularFile
 {
     public const int MaxBytes = 5 * 1024 * 1024;
     public const int MaxRows = 5000;
+    // محافظ منابع (zip-bomb و فایل بدساخت): سقف ستون/سلول، تعداد
+    // مدخل‌های zip، حجم بازشده‌ی کل و هر مدخل و نسبت فشرده‌سازی.
+    public const int MaxColumns = 64;
+    public const int MaxCellChars = 2000;
+    public const int MaxZipEntries = 200;
+    public const long MaxUncompressedBytes = 25L * 1024 * 1024;
+    public const long MaxEntryUncompressedBytes = 25L * 1024 * 1024;
+    public const int MaxSharedStrings = 200_000;
 
     public sealed record ParseResult(
         List<string[]>? Rows, string? Error)
@@ -45,11 +54,17 @@ public static class TabularFile
             if (rows.Count - 1 > MaxRows)
                 return new(null,
                     $"تعداد ردیف‌ها بیشتر از {MaxRows} است؛ فایل را بخش‌بندی کنید.");
+            if (rows.Any(r => r.Length > MaxColumns))
+                return new(null,
+                    $"تعداد ستون‌ها بیشتر از {MaxColumns} است.");
+            if (rows.Any(r => r.Any(c => c.Length > MaxCellChars)))
+                return new(null, "یکی از سلول‌ها بیش از حد طولانی است.");
             return new(rows, null);
         }
         catch (Exception ex) when (ex is InvalidDataException
             or System.Xml.XmlException or FormatException
-            or KeyNotFoundException)
+            or KeyNotFoundException or OverflowException
+            or InvalidOperationException)
         {
             return new(null,
                 "فایل خوانده نشد؛ قالب CSV یا Excel (.xlsx) معتبر بفرستید.");
@@ -82,7 +97,11 @@ public static class TabularFile
                 else if (ch == '"')
                     quoted = false;
                 else
+                {
+                    if (cell.Length >= MaxCellChars)
+                        throw new InvalidDataException("cell too long");
                     cell.Append(ch);
+                }
             }
             else if (ch == '"' && cell.Length == 0)
                 quoted = true;
@@ -95,13 +114,21 @@ public static class TabularFile
             {
                 if (ch == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
                     i++;
+                if (row.Count >= MaxColumns)
+                    throw new InvalidDataException("too many columns");
                 row.Add(cell.ToString());
                 cell.Clear();
+                if (rows.Count > MaxRows + 1)
+                    throw new InvalidDataException("too many rows");
                 rows.Add(row.ToArray());
                 row = new List<string>();
             }
             else
+            {
+                if (cell.Length >= MaxCellChars)
+                    throw new InvalidDataException("cell too long");
                 cell.Append(ch);
+            }
         }
         if (cell.Length > 0 || row.Count > 0)
         {
@@ -113,55 +140,114 @@ public static class TabularFile
 
     // XLSX ساده: برگه‌ی اول از workbook، رشته‌های مشترک و inline.
     // سلول تاریخی/فرمولی پشتیبانی نمی‌شود (ستون‌های ورود تاریخ ندارند).
+    // محافظ zip-bomb: پیش از خواندن، تعداد مدخل و حجم بازشده‌ی اعلامی
+    // و نسبت فشرده‌سازی بررسی می‌شود و هنگام خواندن هم سقف واقعی
+    // اعمال می‌شود (حجم اعلامی zip قابل جعل است). XML بدون DTD و
+    // بدون resolver خوانده می‌شود (XXE/billion-laughs).
     public static List<string[]> ParseXlsx(byte[] bytes)
     {
         using var archive = new ZipArchive(
             new MemoryStream(bytes), ZipArchiveMode.Read);
+        if (archive.Entries.Count > MaxZipEntries)
+            throw new InvalidDataException("too many zip entries");
+        long totalUncompressed = 0;
+        foreach (var entry in archive.Entries)
+        {
+            if (entry.Length > MaxEntryUncompressedBytes)
+                throw new InvalidDataException("zip entry too large");
+            totalUncompressed += entry.Length;
+            if (totalUncompressed > MaxUncompressedBytes)
+                throw new InvalidDataException("uncompressed too large");
+            if (entry.Length > 1024 * 1024
+                && entry.CompressedLength > 0
+                && entry.Length > entry.CompressedLength * 100)
+                throw new InvalidDataException("compression ratio too high");
+        }
+
         string? ReadEntry(string name)
         {
             var entry = archive.GetEntry(name);
             if (entry is null) return null;
-            using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
-            return reader.ReadToEnd();
+            using var stream = entry.Open();
+            using var limited = new MemoryStream();
+            var buffer = new byte[81920];
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if (limited.Length + read > MaxEntryUncompressedBytes)
+                    throw new InvalidDataException("zip entry too large");
+                limited.Write(buffer, 0, read);
+            }
+            // BOM ابتدای مدخل XML را حذف می‌کنیم (StreamReader قبلی خودکار حذفش می‌کرد).
+            return Encoding.UTF8.GetString(limited.ToArray()).TrimStart('\uFEFF');
+        }
+
+        static XDocument ParseXml(string xml)
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = MaxUncompressedBytes,
+            };
+            using var reader = XmlReader.Create(
+                new StringReader(xml), settings);
+            return XDocument.Load(reader);
         }
 
         var shared = new List<string>();
         if (ReadEntry("xl/sharedStrings.xml") is { } sharedXml)
-            foreach (var si in XDocument.Parse(sharedXml).Root!.Elements())
-                shared.Add(string.Concat(si.Descendants()
+            foreach (var si in ParseXml(sharedXml).Root!.Elements())
+            {
+                if (shared.Count >= MaxSharedStrings)
+                    throw new InvalidDataException("too many shared strings");
+                var text = string.Concat(si.Descendants()
                     .Where(e => e.Name.LocalName == "t")
-                    .Select(e => e.Value)));
+                    .Select(e => e.Value));
+                if (text.Length > MaxCellChars)
+                    throw new InvalidDataException("cell too long");
+                shared.Add(text);
+            }
 
         var sheetPath = "xl/worksheets/sheet1.xml";
         if (ReadEntry("xl/workbook.xml") is { } workbookXml
             && ReadEntry("xl/_rels/workbook.xml.rels") is { } relsXml)
         {
-            var firstSheet = XDocument.Parse(workbookXml).Descendants()
+            var firstSheet = ParseXml(workbookXml).Descendants()
                 .FirstOrDefault(e => e.Name.LocalName == "sheet");
             var relId = firstSheet?.Attributes()
                 .FirstOrDefault(a => a.Name.LocalName == "id")?.Value;
-            var target = XDocument.Parse(relsXml).Descendants()
+            var target = ParseXml(relsXml).Descendants()
                 .FirstOrDefault(e => e.Name.LocalName == "Relationship"
                     && (string?)e.Attribute("Id") == relId)
                 ?.Attribute("Target")?.Value;
             if (!string.IsNullOrWhiteSpace(target))
+            {
+                // مسیر برگه نباید از داخل بسته بیرون بزند.
+                if (target.Contains("..") || target.Contains('\\'))
+                    throw new InvalidDataException("bad sheet path");
                 sheetPath = target.StartsWith('/')
                     ? target.TrimStart('/')
                     : "xl/" + target.TrimStart('.', '/');
+            }
         }
 
         var sheetXml = ReadEntry(sheetPath)
             ?? throw new InvalidDataException("sheet not found");
         var rows = new List<string[]>();
-        foreach (var rowElement in XDocument.Parse(sheetXml).Descendants()
+        foreach (var rowElement in ParseXml(sheetXml).Descendants()
             .Where(e => e.Name.LocalName == "row"))
         {
+            if (rows.Count > MaxRows + 1)
+                throw new InvalidDataException("too many rows");
             var cells = new List<string>();
             foreach (var cell in rowElement.Elements()
                 .Where(e => e.Name.LocalName == "c"))
             {
                 var index = ColumnIndex(
                     (string?)cell.Attribute("r") ?? "");
+                if (index >= MaxColumns)
+                    throw new InvalidDataException("too many columns");
                 while (cells.Count < index) cells.Add("");
                 var type = (string?)cell.Attribute("t");
                 var value = cell.Elements()
@@ -177,6 +263,8 @@ public static class TabularFile
                     "b" => value == "1" ? "true" : "false",
                     _ => value ?? ""
                 };
+                if (text.Length > MaxCellChars)
+                    throw new InvalidDataException("cell too long");
                 if (cells.Count == index) cells.Add(text);
                 else cells[index] = text;
             }
@@ -192,6 +280,8 @@ public static class TabularFile
         {
             if (!char.IsLetter(ch)) break;
             index = index * 26 + (char.ToUpperInvariant(ch) - 'A' + 1);
+            if (index > MaxColumns)
+                throw new InvalidDataException("too many columns");
         }
         return Math.Max(0, index - 1);
     }
@@ -862,6 +952,11 @@ public static class ImportStocktakeEndpoints
                     error = "فایلی فرستاده نشده است؛ فایل CSV یا Excel را با نام file بفرستید."
                 }));
             fileName = file.FileName;
+            if (file.Length > TabularFile.MaxBytes)
+                return (null, Results.BadRequest(new
+                {
+                    error = "حجم فایل بیشتر از ۵ مگابایت است."
+                }));
             using var stream = new MemoryStream();
             await file.CopyToAsync(stream, ct);
             bytes = stream.ToArray();
@@ -886,6 +981,14 @@ public static class ImportStocktakeEndpoints
                     error = "بدنه باید فایل (multipart) یا JSON با contentBase64 یا csvText باشد."
                 }));
             fileName = input.FileName;
+            // پیش از decode سقف حجم: base64 حدود ۴/۳ حجم فایل است.
+            if ((input.ContentBase64?.Length ?? 0)
+                    > (TabularFile.MaxBytes / 3 + 1) * 4 + 1024
+                || (input.CsvText?.Length ?? 0) > TabularFile.MaxBytes)
+                return (null, Results.BadRequest(new
+                {
+                    error = "حجم فایل بیشتر از ۵ مگابایت است."
+                }));
             try
             {
                 bytes = input.ContentBase64 is not null
@@ -1050,8 +1153,8 @@ public static class ImportStocktakeEndpoints
             .RequireAuthorization("perm:stocktake.create");
 
         app.MapGet("/api/v1/stocktakes", async (
-            int? warehouseId, string? status, HasebDbContext db,
-            CancellationToken ct) =>
+            int? warehouseId, string? status, int? page, int? pageSize,
+            HasebDbContext db, CancellationToken ct) =>
         {
             var query = db.StocktakeSessions.AsNoTracking()
                 .Include(s => s.Warehouse).Include(s => s.Lines)
@@ -1060,9 +1163,21 @@ public static class ImportStocktakeEndpoints
                 query = query.Where(s => s.WarehouseId == warehouseId);
             if (!string.IsNullOrWhiteSpace(status))
                 query = query.Where(s => s.Status == status);
-            var sessions = await query.OrderByDescending(s => s.Id)
-                .Take(200).ToListAsync(ct);
-            return Results.Ok(sessions.Select(SessionBody));
+            var ordered = query.OrderByDescending(s => s.Id);
+            if (!Pagination.Requested(page, pageSize))
+            {
+                var legacy = await ordered.Take(200).ToListAsync(ct);
+                return Results.Ok(legacy.Select(SessionBody));
+            }
+            var (pg, ps) = Pagination.Normalize(page, pageSize);
+            var total = await query.CountAsync(ct);
+            var sessions = await ordered
+                .Skip((pg - 1) * ps).Take(ps).ToListAsync(ct);
+            return Results.Ok(new
+            {
+                items = sessions.Select(SessionBody),
+                total, page = pg, pageSize = ps
+            });
         }).RequireAuthorization("perm:stocktake.view");
 
         app.MapGet("/api/v1/stocktakes/{id:int}", async (
