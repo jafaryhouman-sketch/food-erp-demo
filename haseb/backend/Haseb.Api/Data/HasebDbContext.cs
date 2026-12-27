@@ -84,6 +84,17 @@ public class HasebDbContext(DbContextOptions<HasebDbContext> options)
     public DbSet<VisualCountLine> VisualCountLines => Set<VisualCountLine>();
     public DbSet<StocktakeSession> StocktakeSessions => Set<StocktakeSession>();
     public DbSet<StocktakeLine> StocktakeLines => Set<StocktakeLine>();
+    public DbSet<ChartAccount> ChartAccounts => Set<ChartAccount>();
+    public DbSet<AccountingPeriod> AccountingPeriods => Set<AccountingPeriod>();
+    public DbSet<JournalEntry> JournalEntries => Set<JournalEntry>();
+    public DbSet<JournalLine> JournalLines => Set<JournalLine>();
+    public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<Attendance> Attendances => Set<Attendance>();
+    public DbSet<PayrollRun> PayrollRuns => Set<PayrollRun>();
+    public DbSet<Payslip> Payslips => Set<Payslip>();
+    public DbSet<EInvoice> EInvoices => Set<EInvoice>();
+    public DbSet<DriverLocation> DriverLocations => Set<DriverLocation>();
+    public DbSet<AiCountSuggestion> AiCountSuggestions => Set<AiCountSuggestion>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
