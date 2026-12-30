@@ -276,6 +276,7 @@ var allowMobileRefreshTokenInBody = builder.Configuration.GetValue(
 
 builder.Services.AddSingleton(authSettings);
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<HeavyOperationLimiter>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<UserAdminService>();
 builder.Services
@@ -364,10 +365,14 @@ builder.Services.AddRateLimiter(options =>
     {
         context.HttpContext.Response.StatusCode =
             StatusCodes.Status429TooManyRequests;
+        if (context.Lease.TryGetMetadata(
+                MetadataName.RetryAfter, out var retryAfter))
+            context.HttpContext.Response.Headers.RetryAfter =
+                ((int)retryAfter.TotalSeconds).ToString();
         await context.HttpContext.Response.WriteAsJsonAsync(new
         {
-            error = "تلاش‌های ورود بیش از حد مجاز است؛ یک دقیقه دیگر دوباره تلاش کنید.",
-            code = "too_many_login_attempts"
+            error = "درخواست‌های شما بیش از حد مجاز است؛ کمی صبر کنید و دوباره تلاش کنید.",
+            code = "too_many_requests"
         }, cancellationToken);
     };
 });
@@ -456,8 +461,42 @@ if (!app.Environment.IsDevelopment())
 if (corsOrigins.Length > 0)
     app.UseCors("haseb-web");
 
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter();
+
+// سقف نرخ عملیات گران به‌ازای کاربر واردشده (نه IP): واردات اکسل
+// ۵/دقیقه، گزارش و CSV ‏۳۰/دقیقه، GPS ‏۶۰/دقیقه، شمارش تصویری
+// ۳۰/دقیقه، ارسال مودیان و پاک‌سازی GPS ‏۱۰/دقیقه؛ واردات و CSV
+// سقف هم‌زمانی ۲ هم دارند. بعد از احراز هویت اجرا می‌شود تا شناسه‌ی
+// کاربر از توکن خوانده شود.
+app.Use(async (context, next) =>
+{
+    var rule = HeavyOperationLimiter.Classify(
+        context.Request.Method, context.Request.Path.Value ?? "");
+    var userId = context.User.FindFirstValue("sub");
+    if (rule is null || string.IsNullOrEmpty(userId))
+    {
+        await next();
+        return;
+    }
+    var limiter = context.RequestServices
+        .GetRequiredService<HeavyOperationLimiter>();
+    if (!limiter.TryAcquire(userId, rule, DateTimeOffset.UtcNow,
+            out var lease, out var retryAfter))
+    {
+        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.Response.Headers.RetryAfter = retryAfter.ToString();
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "درخواست‌های شما بیش از حد مجاز است؛ کمی صبر کنید و دوباره تلاش کنید.",
+            code = "too_many_requests",
+            retryAfterSeconds = retryAfter
+        });
+        return;
+    }
+    using (lease)
+        await next();
+});
 
 // ایزولاسیون شعبه‌ای: محدوده‌ی شعبه از claim توکن روی DbContext
 // درخواست تنظیم می‌شود تا فیلترهای سراسری، داده‌ی شعبه‌ی دیگر را در
